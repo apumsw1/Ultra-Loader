@@ -7,4 +7,4 @@
     android:canRetrieveWindowContent="true"
     android:description="@string/vpn_auto_connect_service_description"
     android:notificationTimeout="150"
-    android:packageNames="com.fast.free.unblock.thunder.vpn,com.android.vpndialogs" />
+    android:packageNames="com.fast.free.unblock.thunder.vpn,com.android.vpndialogs,com.android.chrome,com.chrome.beta,com.chrome.dev,com.sec.android.app.sbrowser,org.mozilla.firefox,com.microsoft.emmx,com.brave.browser,com.opera.browser,com.opera.mini.native,com.duckduckgo.mobile.android,com.google.android.youtube" />

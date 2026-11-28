@@ -62,6 +62,20 @@ class VpnAutoConnectService : AccessibilityService() {
     private var vpnCallbackRegistered = false
     private var connectingSinceMs = 0L
     private var fakeConnectedSinceMs = 0L
+    private var lastBrowserScanAtMs = 0L
+
+    private val browserPackages = setOf(
+        "com.android.chrome",
+        "com.chrome.beta",
+        "com.chrome.dev",
+        "com.sec.android.app.sbrowser",
+        "org.mozilla.firefox",
+        "com.microsoft.emmx",
+        "com.brave.browser",
+        "com.opera.browser",
+        "com.opera.mini.native",
+        "com.duckduckgo.mobile.android"
+    )
 
     private val inspectRunnable = Runnable {
         inspectActiveWindowAndConnect()
@@ -124,7 +138,24 @@ class VpnAutoConnectService : AccessibilityService() {
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        if (!VpnAutomationBridge.isArmed()) return
+        val eventPkg = event?.packageName?.toString().orEmpty()
+        if (eventPkg.isNotBlank()) {
+            TerminalMonitorBus.postForegroundApp(eventPkg)
+        }
+
+        if (!VpnAutomationBridge.isArmed()) {
+            if (event != null &&
+                eventPkg in browserPackages &&
+                event.eventType != AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED
+            ) {
+                val now = SystemClock.elapsedRealtime()
+                if (now - lastBrowserScanAtMs >= 850L) {
+                    lastBrowserScanAtMs = now
+                    inspectBrowserDomainOnly(eventPkg)
+                }
+            }
+            return
+        }
 
         val cm = connectivityManager
             ?: (getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager).also {
@@ -136,7 +167,6 @@ class VpnAutoConnectService : AccessibilityService() {
             return
         }
 
-        val eventPkg = event?.packageName?.toString().orEmpty()
         if (eventPkg.isNotBlank() &&
             eventPkg != VpnAutomationBridge.VPN_PACKAGE &&
             eventPkg != VpnAutomationBridge.VPN_DIALOG_PACKAGE &&
@@ -659,6 +689,55 @@ class VpnAutoConnectService : AccessibilityService() {
             startActivity(intent)
         } catch (e: Exception) {
             Log.w(TAG, "launchUltraLoaderForeground failed: ${e.message}")
+        }
+    }
+
+    private fun inspectBrowserDomainOnly(expectedPkg: String) {
+        val root = try {
+            rootInActiveWindow
+        } catch (_: Exception) {
+            null
+        } ?: return
+
+        val collected = mutableListOf<AccessibilityNodeInfo>()
+        try {
+            if (root.packageName?.toString() != expectedPkg) return
+            collectNodes(root, collected)
+            for (node in collected) {
+                if (node.isPassword || node.isFocused) continue
+                val viewId = node.viewIdResourceName.orEmpty().lowercase(Locale.ROOT)
+                val isUrlBar = viewId.contains("url_bar") ||
+                    viewId.contains("url_field") ||
+                    viewId.contains("location_bar") ||
+                    viewId.contains("mozac_browser_toolbar_url_view") ||
+                    viewId.contains("address_bar") ||
+                    viewId.contains("omnibox") ||
+                    viewId.endsWith(":id/url")
+                if (!isUrlBar) continue
+
+                val rawText = node.text?.toString()?.trim()
+                val domain = TerminalSanitizer.extractCleanDomain(rawText)
+                if (domain != null) {
+                    TerminalMonitorBus.postVisitedDomain(domain, "BROWSER")
+                    break
+                }
+            }
+        } catch (_: Exception) {
+        } finally {
+            for (node in collected) {
+                try {
+                    @Suppress("DEPRECATION")
+                    node.recycle()
+                } catch (_: Exception) {
+                }
+            }
+            if (collected.none { it === root }) {
+                try {
+                    @Suppress("DEPRECATION")
+                    root.recycle()
+                } catch (_: Exception) {
+                }
+            }
         }
     }
 }

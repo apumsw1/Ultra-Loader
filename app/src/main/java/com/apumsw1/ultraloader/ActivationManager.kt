@@ -97,6 +97,21 @@ object ActivationManager {
     @Volatile
     private var lastStatus = "NOT ACTIVATED"
 
+    @Volatile
+    private var lastServerValidationResult = "UNCHECKED"
+
+    @Volatile
+    private var lastDeviceValidationStatus: String? = null
+
+    internal data class LicenseTerminalTelemetry(
+        val maskedKey: String,
+        val localStatus: String,
+        val expirySummary: String,
+        val deviceIdShort: String,
+        val deviceValidation: String,
+        val lastServerStatus: String
+    )
+
     internal fun resetCipherForProduction() {
         cipherDelegate = keyStoreCipher
     }
@@ -297,6 +312,69 @@ object ActivationManager {
         val clean = key.trim()
         if (clean.length <= 10) return clean
         return clean.take(6) + "••••" + clean.takeLast(4)
+    }
+
+    internal fun getTerminalTelemetry(context: Context): LicenseTerminalTelemetry {
+        val nowMs = System.currentTimeMillis()
+        val licenses = syncLocalExpiries(context, nowMs)
+        val currentDeviceId = getDeviceId(context)
+        val shortDevId = if (currentDeviceId.length > 8) {
+            ".." + currentDeviceId.takeLast(6).uppercase(Locale.US)
+        } else {
+            currentDeviceId.uppercase(Locale.US)
+        }
+
+        if (licenses.isEmpty()) {
+            return LicenseTerminalTelemetry(
+                maskedKey = "NONE",
+                localStatus = "NOT ACTIVATED",
+                expirySummary = "NONE",
+                deviceIdShort = shortDevId,
+                deviceValidation = "UNBOUND",
+                lastServerStatus = lastServerValidationResult
+            )
+        }
+
+        val active = licenses.filter { isEffectiveActive(it, nowMs) }
+        val primary = active.maxByOrNull { it.expiresAt } ?: licenses.last()
+        val effectiveStatus = if (isEffectiveActive(primary, nowMs)) {
+            STATUS_ACTIVE
+        } else {
+            primary.status
+        }
+
+        val expirySummary = when {
+            effectiveStatus != STATUS_ACTIVE -> effectiveStatus
+            primary.expiresAt == Long.MAX_VALUE -> "PERMANENT"
+            primary.expiresAt > nowMs -> {
+                val remMs = primary.expiresAt - nowMs
+                val days = remMs / 86_400_000L
+                val hours = (remMs % 86_400_000L) / 3_600_000L
+                val mins = (remMs % 3_600_000L) / 60_000L
+                when {
+                    days > 0L -> "${days}d ${hours}h LEFT"
+                    hours > 0L -> "${hours}h ${mins}m LEFT"
+                    else -> "${mins.coerceAtLeast(1L)}m LEFT"
+                }
+            }
+            else -> STATUS_EXPIRED
+        }
+
+        val deviceMatches = primary.deviceId == currentDeviceId
+        val devValidation = lastDeviceValidationStatus ?: when {
+            effectiveStatus == STATUS_ACTIVE && deviceMatches -> "BOUND ($shortDevId)"
+            !deviceMatches -> "MISMATCH ($shortDevId)"
+            else -> "$effectiveStatus ($shortDevId)"
+        }
+
+        return LicenseTerminalTelemetry(
+            maskedKey = maskKey(primary.key),
+            localStatus = effectiveStatus,
+            expirySummary = expirySummary,
+            deviceIdShort = shortDevId,
+            deviceValidation = devValidation,
+            lastServerStatus = lastServerValidationResult
+        )
     }
 
     fun requireActivation(
@@ -810,14 +888,21 @@ object ActivationManager {
 
             val finalStatus = if (anyValid) {
                 lastStatus = "ACTIVE"
+                lastServerValidationResult = "VALID"
+                lastDeviceValidationStatus = "VALID"
                 "VALID"
             } else {
                 val stillHasLocalActive = hasAccess(context)
                 if (stillHasLocalActive && lastFailureStatus == "ERROR") {
                     lastStatus = "ACTIVE"
+                    lastServerValidationResult = "OFFLINE (LOCAL)"
                     "VALID"
                 } else {
                     lastStatus = lastFailureStatus
+                    lastServerValidationResult = lastFailureStatus
+                    if (lastFailureStatus == "DEVICE_LIMIT" || lastFailureStatus == "DEVICE_CONFLICT") {
+                        lastDeviceValidationStatus = lastFailureStatus
+                    }
                     lastFailureStatus
                 }
             }
@@ -950,11 +1035,14 @@ object ActivationManager {
                 val paidAmount = json.optInt("paidAmount", 0)
 
                 if (expiry <= System.currentTimeMillis()) {
+                    lastServerValidationResult = "EXPIRED"
                     ActivationResult(
                         "EXPIRED",
                         "Activation key expired"
                     )
                 } else {
+                    lastServerValidationResult = "VALID"
+                    lastDeviceValidationStatus = "VALID"
                     ActivationResult(
                         status = "VALID",
                         message = "Activation successful",
@@ -971,12 +1059,13 @@ object ActivationManager {
                 }
 
             } else {
+                val resolvedStatus = if (status.isBlank()) "ERROR" else status
+                lastServerValidationResult = if (resolvedStatus == "ERROR") "SERVER ERROR" else resolvedStatus
+                if (resolvedStatus == "DEVICE_LIMIT" || resolvedStatus == "DEVICE_CONFLICT") {
+                    lastDeviceValidationStatus = resolvedStatus
+                }
                 ActivationResult(
-                    status = if (status.isBlank()) {
-                        "ERROR"
-                    } else {
-                        status
-                    },
+                    status = resolvedStatus,
                     message = message.ifBlank {
                         "Server returned HTTP $code"
                     }
@@ -984,6 +1073,7 @@ object ActivationManager {
             }
 
         } catch (error: Exception) {
+            lastServerValidationResult = "OFFLINE"
             ActivationResult(
                 status = "ERROR",
                 message = error.localizedMessage

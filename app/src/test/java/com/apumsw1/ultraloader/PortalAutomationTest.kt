@@ -875,6 +875,144 @@ class PortalAutomationTest {
         }
     }
 
+    @Test
+    fun hackingTerminalViewReplacesFakeCommandsWithRealMonitoringAndSanitization() {
+        ActivationManager.cipherDelegate = object : ActivationManager.CipherDelegate {
+            override fun encrypt(plain: ByteArray): ByteArray = plain
+            override fun decrypt(payload: ByteArray): ByteArray = payload
+        }
+        try {
+            TerminalMonitorBus.resetForTesting()
+            ActivationManager.clearAllLicensesForTesting(context)
+            ActivationManager.upsertLicense(
+                context,
+                ActivationManager.License(
+                    key = "ULTR-REAL-9876",
+                    deviceId = "test-dev",
+                    expiresAt = System.currentTimeMillis() + 5 * 86_400_000L,
+                    status = ActivationManager.STATUS_ACTIVE,
+                    durationDays = 5,
+                    paidAmount = 150
+                )
+            )
+
+            // 1. Strict auth & PORTAL-word sanitization
+            assertNull(TerminalSanitizer.sanitize("LOGIN FORM SEARCHING", allowPortalWord = false))
+            assertNull(TerminalSanitizer.sanitize("PORTAL LOGIN VERIFIED", allowPortalWord = true))
+            assertNull(TerminalSanitizer.sanitize("CLICKING PORTAL LOGOUT", allowPortalWord = true))
+            assertNull(TerminalSanitizer.sanitize("PORTAL RUNNING", allowPortalWord = false))
+            assertEquals("PORTAL LOADING...", TerminalSanitizer.sanitize("PORTAL LOADING...", allowPortalWord = true))
+            assertEquals("WAIT PROCESSING...", TerminalSanitizer.sanitize("WAIT PROCESSING...", allowPortalWord = false))
+            assertEquals(
+                "VPN CONNECTED — NOW NEXT STEP RUNNING",
+                TerminalSanitizer.sanitize("VPN CONNECTED — NOW NEXT STEP RUNNING", allowPortalWord = false)
+            )
+
+            // 2. Clean domain-only extraction (no query strings, search terms, or private paths)
+            assertEquals("youtube.com", TerminalSanitizer.extractCleanDomain("https://m.youtube.com/watch?v=dQw4w9WgXcQ"))
+            assertEquals("google.com", TerminalSanitizer.extractCleanDomain("https://www.google.com/search?q=private+query"))
+            assertNull(TerminalSanitizer.extractCleanDomain("how to login wifi"))
+            assertNull(TerminalSanitizer.extractCleanDomain("about:blank"))
+            assertNull(TerminalSanitizer.extractCleanDomain("chrome-error://chromewebdata/"))
+            assertNull(TerminalSanitizer.extractCleanDomain("https://user:secret@example.com/"))
+
+            // 3. RealTerminalFeed emits zero fake commands and cycles real telemetry + live VPN timer
+            val feed = RealTerminalFeed(Color.CYAN, Color.GREEN, Color.RED)
+            val seedAndTicker = mutableListOf<String>()
+            seedAndTicker.addAll(feed.getSeedLines().map { it.first })
+            repeat(10) {
+                seedAndTicker.add(feed.nextLine(nowWallMs = 1_700_000_000_000L, nowElapsedMs = 10_000L).first)
+            }
+            val forbiddenFakeFragments = listOf("init --matrix", "AES-256", "iptables", "0x1000", "sha256sum", "pkt_frame", "dns_doh")
+            for (line in seedAndTicker) {
+                for (fake in forbiddenFakeFragments) {
+                    assertFalse("Terminal line must not contain fake command '$fake': $line", line.contains(fake, ignoreCase = true))
+                }
+                assertFalse("Terminal line must not contain forbidden auth words: $line", TerminalSanitizer.containsForbiddenAuthWords(line))
+            }
+
+            // 4. Activity integration: workflow, VPN connect/disconnect, IP pre/post, browser domain, license telemetry
+            val controller = Robolectric.buildActivity(MainActivity::class.java)
+            val activity = controller.create().get()
+            callPrivateMethod(activity, "createScreen")
+            setPrivateField(activity, "appInitialized", true)
+
+            callPrivateMethod(activity, "syncTerminalLicenseMetrics", arrayOf(Boolean::class.javaPrimitiveType!!), true)
+            callPrivateMethod(activity, "refreshSystemMetrics", arrayOf(Intent::class.java), null as Intent?)
+
+            // Set Pre-VPN IP, then simulate VPN connect -> VPN IP -> VPN disconnect
+            val termFeed = getPrivateField<RealTerminalFeed>(activity, "terminalFeed")
+            termFeed.preVpnPublicIp = "203.0.113.10"
+            callPrivateMethod(
+                activity,
+                "syncTerminalVpnState",
+                arrayOf(Boolean::class.javaPrimitiveType!!, Boolean::class.javaPrimitiveType!!),
+                false,
+                false
+            )
+            callPrivateMethod(
+                activity,
+                "syncTerminalVpnState",
+                arrayOf(Boolean::class.javaPrimitiveType!!, Boolean::class.javaPrimitiveType!!),
+                true,
+                false
+            )
+            termFeed.vpnPublicIp = "198.51.100.42"
+
+            // Emit workflow & browser domain events
+            callPrivateMethod(
+                activity,
+                "pushTerminalEvent",
+                arrayOf(String::class.java, Int::class.javaPrimitiveType!!, Boolean::class.javaPrimitiveType!!),
+                "PORTAL LOADING...",
+                Color.CYAN,
+                true
+            )
+            callPrivateMethod(
+                activity,
+                "pushTerminalEvent",
+                arrayOf(String::class.java, Int::class.javaPrimitiveType!!, Boolean::class.javaPrimitiveType!!),
+                "INTERNET NEXT PROCESS RUNNING",
+                Color.CYAN,
+                false
+            )
+            callPrivateMethod(
+                activity,
+                "pushTerminalEvent",
+                arrayOf(String::class.java, Int::class.javaPrimitiveType!!, Boolean::class.javaPrimitiveType!!),
+                "NEXT STEP: GOOGLE REFRESH",
+                Color.CYAN,
+                false
+            )
+            TerminalMonitorBus.postVisitedDomain("https://www.youtube.com/watch?v=123", "BROWSER")
+            shadowOf(Looper.getMainLooper()).idle()
+
+            val collected = mutableListOf<String>()
+            repeat(20) {
+                collected.add(termFeed.nextLine().first)
+            }
+
+            assertTrue("Expected PORTAL LOADING... in feed: $collected", collected.contains("PORTAL LOADING..."))
+            assertTrue("Expected VPN CONNECTED — NOW NEXT STEP RUNNING in feed: $collected", collected.contains("VPN CONNECTED — NOW NEXT STEP RUNNING"))
+            assertTrue("Expected INTERNET NEXT PROCESS RUNNING in feed: $collected", collected.contains("INTERNET NEXT PROCESS RUNNING"))
+            assertTrue("Expected NEXT STEP: GOOGLE REFRESH in feed: $collected", collected.contains("NEXT STEP: GOOGLE REFRESH"))
+            assertTrue("Expected Pre-VPN & Post-VPN IP line in feed: $collected", collected.any { it.contains("203.0.113.10") && it.contains("198.51.100.42") })
+            assertTrue("Expected real license masked key in feed: $collected", collected.any { it.contains("ULTR-R••••9876") })
+            assertTrue("Expected VPN live timer UP: in feed: $collected", collected.any { it.startsWith("VPN:ON @") && it.contains("UP:") })
+
+            // Verify zero forbidden auth words anywhere in history
+            for (line in termFeed.snapshotHistory()) {
+                assertFalse("Forbidden auth keyword leaked in terminal history: $line", TerminalSanitizer.containsForbiddenAuthWords(line))
+            }
+
+            controller.destroy()
+        } finally {
+            TerminalMonitorBus.resetForTesting()
+            ActivationManager.clearAllLicensesForTesting(context)
+            ActivationManager.resetCipherForProduction()
+        }
+    }
+
     private fun findTextViewWithExactText(view: View, text: String): TextView? {
         if (view is TextView && view.text?.toString() == text) return view
         if (view is ViewGroup) {

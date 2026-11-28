@@ -4,6 +4,7 @@ import android.Manifest
 import android.animation.ObjectAnimator
 import android.animation.ValueAnimator
 import android.app.Activity
+import android.app.ActivityManager
 import android.app.AlertDialog
 import android.content.BroadcastReceiver
 import android.content.Context
@@ -19,11 +20,13 @@ import android.net.NetworkCapabilities
 import android.net.NetworkRequest
 import android.net.TrafficStats
 import android.net.Uri
+import android.os.BatteryManager
 import android.os.Build
 import android.os.Bundle
 import androidx.appcompat.app.AppCompatActivity
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
 import android.os.SystemClock
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
@@ -285,12 +288,26 @@ private var wifiCallbackRegistered = false
 private var vpnCallbackRegistered = false
 private var wifiPortalReceiverRegistered = false
 private var wifiStateReceiverRegistered = false
+private var systemBatteryReceiverRegistered = false
 private var lastWifiCapabilities: NetworkCapabilities? = null
 private var lastAutoTriggerAt = 0L
 private var autoLoginLinkClicks = 0
 private var lastLicenseNetworkState = false
 private var lastIpFetchAt = 0L
 private var lastKnownVpnForIp = false
+
+private val terminalFeed = RealTerminalFeed(cyan, green, red)
+private var preVpnPublicIp: String? = null
+private var vpnPublicIp: String? = null
+private var vpnConnectedWallMs: Long = 0L
+private var vpnConnectedElapsedMs: Long = 0L
+private var lastObservedVpnForTerminal: Boolean? = null
+private var lastObservedTransportLabel: String? = null
+private var lastObservedInternetValidated: Boolean? = null
+private var lastBatteryPct: Int = -1
+private var lastChargingLabel: String = ""
+private var lastBatteryLowLogged: Boolean = false
+private var extBrowserNoticeLogged: Boolean = false
 
 private val wifiPortalReceiver = object : BroadcastReceiver() {
     override fun onReceive(context: Context?, intent: Intent?) {
@@ -307,6 +324,37 @@ private val wifiStateReceiver = object : BroadcastReceiver() {
         handler.post {
             lastWifiCapabilities = null
             updateRouterInfo()
+            refreshNetworkTelemetry(emitOnChange = true)
+        }
+    }
+}
+
+private val systemBatteryReceiver = object : BroadcastReceiver() {
+    override fun onReceive(context: Context?, intent: Intent?) {
+        handler.post {
+            when (intent?.action) {
+                Intent.ACTION_POWER_CONNECTED -> {
+                    refreshSystemMetrics(intent)
+                    pushTerminalEvent("SYS: POWER CONNECTED (${terminalFeed.chargingStatus})", green)
+                }
+                Intent.ACTION_POWER_DISCONNECTED -> {
+                    refreshSystemMetrics(intent)
+                    pushTerminalEvent("SYS: POWER DISCONNECTED", cyan)
+                }
+                Intent.ACTION_BATTERY_LOW -> {
+                    refreshSystemMetrics(intent)
+                    if (!lastBatteryLowLogged) {
+                        lastBatteryLowLogged = true
+                        pushTerminalEvent("SYS: BATTERY LOW (${terminalFeed.batteryPercent}%)", red)
+                    }
+                }
+                Intent.ACTION_BATTERY_OKAY -> {
+                    lastBatteryLowLogged = false
+                    refreshSystemMetrics(intent)
+                    pushTerminalEvent("SYS: BATTERY OKAY (${terminalFeed.batteryPercent}%)", green)
+                }
+                else -> refreshSystemMetrics(intent)
+            }
         }
     }
 }
@@ -451,7 +499,10 @@ private val vpnNetworkCallback =
     object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) {
             handler.post {
-                if (isVpnConnected()) {
+                val connected = isVpnConnected()
+                syncTerminalVpnState(connected)
+                refreshNetworkTelemetry(emitOnChange = true)
+                if (connected) {
                     onVpnStateChanged(true)
                 }
             }
@@ -463,6 +514,8 @@ private val vpnNetworkCallback =
         ) {
             if (capabilities.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) {
                 handler.post {
+                    syncTerminalVpnState(true)
+                    refreshNetworkTelemetry(emitOnChange = true)
                     onVpnStateChanged(true)
                 }
             }
@@ -470,7 +523,10 @@ private val vpnNetworkCallback =
 
         override fun onLost(network: Network) {
             handler.post {
-                onVpnStateChanged(isVpnConnected())
+                val connected = isVpnConnected()
+                syncTerminalVpnState(connected)
+                refreshNetworkTelemetry(emitOnChange = true)
+                onVpnStateChanged(connected)
             }
         }
     }
@@ -480,6 +536,7 @@ private val licenseNetworkCallback =
 
         override fun onAvailable(network: Network) {
             handler.post {
+                refreshNetworkTelemetry(emitOnChange = true)
                 updateInternetStatus()
                 verifyLicenseWhenOnline()
                 refreshIpLocationIfNeeded()
@@ -495,6 +552,7 @@ private val licenseNetworkCallback =
             )
 
             handler.post {
+                refreshNetworkTelemetry(emitOnChange = true)
                 updateInternetStatus()
 
                 if (validated) {
@@ -507,6 +565,7 @@ private val licenseNetworkCallback =
         override fun onLost(network: Network) {
             handler.post {
                 lastLicenseNetworkState = false
+                refreshNetworkTelemetry(emitOnChange = true)
                 updateInternetStatus()
                 refreshIpLocationIfNeeded(force = true)
             }
@@ -775,6 +834,7 @@ private fun initializeApplication() {
     registerLicenseNetworkCallback()
     registerWifiPortalReceiver()
     registerWifiStateReceiver()
+    registerSystemBatteryReceiver()
     restorePersistedLogoutControl()
 
     handler.post(updater)
@@ -783,6 +843,21 @@ private fun initializeApplication() {
     requestStartupPermissions()
     startMonitorService()
     requestWifiNotificationAccess()
+
+    TerminalMonitorBus.visitedDomainEvent.observe(this) { entry ->
+        if (entry != null) {
+            val (domain, source) = entry
+            terminalFeed.lastVisitedDomain = domain
+            terminalFeed.lastDomainSource = source
+            pushTerminalEvent("BROWSER: $domain [$source]", green)
+        }
+    }
+    TerminalMonitorBus.foregroundAppEvent.observe(this) { appLabel ->
+        if (!appLabel.isNullOrBlank()) {
+            terminalFeed.appActivityStatus = "APP: $appLabel"
+            pushTerminalEvent("APP ACTIVE: $appLabel", cyan)
+        }
+    }
 
     NetworkStatusManager.captivePortalDetected.observe(this) { detected ->
         updateWebViewStatusDisplay()
@@ -825,6 +900,7 @@ private fun initializeApplication() {
     }
     NetworkStatusManager.vpnConnected.observe(this) { vpnActive ->
         updateWebViewStatusDisplay()
+        syncTerminalVpnState(vpnActive || isVpnConnected())
         if (vpnActive) {
             updateInternetStatus()
         }
@@ -833,6 +909,16 @@ private fun initializeApplication() {
     val handledIncoming = handleIncomingLaunchIntent(intent)
     if (!handledIncoming && stage == Stage.IDLE) {
         checkExistingWifiPortalOnStartup()
+    }
+
+    refreshSystemMetrics(null)
+    refreshNetworkTelemetry(emitOnChange = true)
+    syncTerminalVpnState(isVpnConnected(), isInitialSeed = true)
+    syncTerminalLicenseMetrics(emitEvent = true)
+    terminalFeed.extMonitorPermissionGranted = isVpnAutoConnectEnabled()
+    if (!terminalFeed.extMonitorPermissionGranted && !extBrowserNoticeLogged) {
+        extBrowserNoticeLogged = true
+        pushTerminalEvent("EXT BROWSER: PERMISSION REQ", cyan)
     }
 
     updateRouterInfo()
@@ -1040,27 +1126,37 @@ private fun verifyLicenseWhenOnline() {
 
     lastLicenseNetworkState = true  
 
-    ActivationManager.verifySavedLicense(this) { result ->  
-        runOnUiThread {  
-            updateActivationStatus()  
+    ActivationManager.verifySavedLicense(this) { result ->
+        runOnUiThread {
+            updateActivationStatus()
+            syncTerminalLicenseMetrics(emitEvent = false)
 
-            when (result) {  
-                "INVALID", "REVOKED", "EXPIRED" -> {
+            when (result) {
+                "INVALID", "REVOKED", "EXPIRED", "DEVICE_LIMIT", "DEVICE_CONFLICT" -> {
                     Log.w(TAG, "Online license verification returned: $result")
+                    pushTerminalEvent("SERVER LIC: $result", red)
+                    if (result == "DEVICE_LIMIT" || result == "DEVICE_CONFLICT") {
+                        pushTerminalEvent("DEV VALIDATION: $result", red)
+                    }
                 }
 
                 "VALID" -> {
                     Log.i(TAG, "Activation key verified online")
+                    pushTerminalEvent("SERVER LIC: VALID", green)
+                    pushTerminalEvent("DEV VALIDATION: VALID", green)
                 }
 
-                else -> {  
-                    // Network/server failure:  
-                    // local license is not removed.  
-                }  
-            }  
-        }  
-    }  
-}  
+                "NO_LICENSE" -> {
+                    pushTerminalEvent("SERVER LIC: NO LICENSE", red)
+                }
+
+                else -> {
+                    pushTerminalEvent("SERVER LIC: OFFLINE/ERR", cyan)
+                }
+            }
+        }
+    }
+}
 
 private fun createScreen() {
     val density = resources.displayMetrics.density
@@ -1552,6 +1648,10 @@ private fun createScreen() {
                 netCheckPageHasError = false
                 webViewPageProgress = 0
                 Log.d(TAG, "WebView onPageStarted stage=$stage url=$url")
+                val domain = TerminalSanitizer.extractCleanDomain(url)
+                if (domain != null) {
+                    TerminalMonitorBus.postVisitedDomain(domain, "WEBVIEW")
+                }
                 if (
                     stage == Stage.CHECK_INTERNET &&
                     !netWorkingVerified &&
@@ -1565,6 +1665,7 @@ private fun createScreen() {
                 if (stage == Stage.LOGIN && !loginSubmitted) {
                     handler.removeCallbacks(portalLoadWatchdogRunnable)
                     handler.postDelayed(portalLoadWatchdogRunnable, PORTAL_LOAD_WATCHDOG_MS)
+                    pushTerminalEvent("PORTAL LOADING...", cyan, allowPortalWord = true)
                 }
                 if (!dashboardShown && stage != Stage.IDLE && !netWorkingVerified) {
                     workflowStatus("PORTAL PAGE LOADING...")
@@ -1641,6 +1742,10 @@ private fun createScreen() {
                 webViewPageProgress = 100
                 handler.removeCallbacks(portalLoadWatchdogRunnable)
                 Log.d(TAG, "WebView onPageFinished stage=$stage url=$url err=$netCheckPageHasError")
+                val finishedDomain = TerminalSanitizer.extractCleanDomain(url)
+                if (finishedDomain != null && !netCheckPageHasError) {
+                    TerminalMonitorBus.postVisitedDomain(finishedDomain, "WEBVIEW")
+                }
                 if (
                     !url.isNullOrBlank() &&
                     !url.startsWith("about:", ignoreCase = true) &&
@@ -2044,6 +2149,7 @@ private fun updateActivationStatus() {
                 "STATUS: INACTIVE"  
             }  
     }  
+    syncTerminalLicenseMetrics(emitEvent = false)
 }  
 
 private fun refreshIpLocationIfNeeded(force: Boolean = false) {
@@ -2152,6 +2258,35 @@ private fun updateIpDetails() {
                     if (success && vpnConnected) green else cyan
                 )
             }
+
+            if (success && ip != "Unavailable") {
+                terminalFeed.ipFetchUnavailable = false
+                if (vpnConnected) {
+                    val changed = vpnPublicIp != ip
+                    vpnPublicIp = ip
+                    terminalFeed.vpnPublicIp = ip
+                    terminalFeed.vpnGeo = countryCode.ifBlank { country }
+                    if (changed) {
+                        val geoTag = countryCode.takeIf { it.isNotBlank() }?.let { " ($it)" }.orEmpty()
+                        pushTerminalEvent("VPN IP: $ip$geoTag", green)
+                    }
+                } else {
+                    val changed = preVpnPublicIp != ip
+                    preVpnPublicIp = ip
+                    terminalFeed.preVpnPublicIp = ip
+                    terminalFeed.preVpnGeo = countryCode.ifBlank { country }
+                    if (changed) {
+                        val geoTag = countryCode.takeIf { it.isNotBlank() }?.let { " ($it)" }.orEmpty()
+                        pushTerminalEvent("PRE-VPN IP: $ip$geoTag", cyan)
+                    }
+                }
+            } else {
+                terminalFeed.ipFetchUnavailable = true
+                pushTerminalEvent(
+                    if (vpnConnected) "VPN IP: UNAVAILABLE" else "PRE-VPN IP: UNAVAILABLE",
+                    red
+                )
+            }
         }  
     }  
 }  
@@ -2202,6 +2337,14 @@ private fun updateDeviceDataUsage() {
     }
 
     val vpnNow = isVpnConnected()
+    syncTerminalVpnState(vpnNow)
+    refreshNetworkTelemetry(emitOnChange = true)
+    refreshSystemMetrics(null)
+    syncTerminalLicenseMetrics(emitEvent = false)
+    terminalFeed.totalDownloadBytes = download
+    terminalFeed.totalUploadBytes = upload
+    terminalFeed.extMonitorPermissionGranted = isVpnAutoConnectEnabled()
+
     if (::hackingTerminalView.isInitialized) {
         hackingTerminalView.updateLiveTelemetry(rxSpeed, txSpeed, vpnNow, netWorkingVerified)
     }
@@ -2890,6 +3033,7 @@ private fun startPortalProcess(userInitiated: Boolean = false) {
     }
 
     workflowStatus("CONNECTING, PLEASE WAIT...")
+    pushTerminalEvent("PORTAL LOADING...", cyan, allowPortalWord = true)
 
     discoverPortalUrl(currentSession)
 }  
@@ -3018,6 +3162,7 @@ private fun discoverPortalUrl(expectedSessionId: Long = workflowSessionId) {
                 } else {
                     workflowStatus("WAITING FOR PORTAL LINK...")
                 }
+                pushTerminalEvent("PORTAL: WAITING FOR LINK", cyan, allowPortalWord = true)
                 handler.removeCallbacks(portalDiscoveryRetryRunnable)
                 handler.postDelayed(portalDiscoveryRetryRunnable, 2000L)
                 return@runOnUiThread
@@ -3036,6 +3181,7 @@ private fun discoverPortalUrl(expectedSessionId: Long = workflowSessionId) {
             portalUrl = found
 
             workflowStatus("ORIGINAL PORTAL URL DETECTED")
+            pushTerminalEvent("PORTAL LOADING...", cyan, allowPortalWord = true)
             Log.i(TAG, "Loading detected portalUrl=$portalUrl (session=$expectedSessionId)")
 
             handler.removeCallbacks(portalLoadWatchdogRunnable)
@@ -3103,22 +3249,26 @@ private fun tryAutoLogin() {
                 if (pageLoadingWaitCount < 35) {
                     autoLoginAttempts = (autoLoginAttempts - 1).coerceAtLeast(0)
                     workflowStatus("PORTAL PAGE LOADING...")
+                    pushTerminalEvent("PORTAL LOADING...", cyan, allowPortalWord = true)
                     handler.postDelayed(autoLoginRetryRunnable, 300)
                 } else {
                     Log.w(TAG, "Portal stuck in readyState=loading after $pageLoadingWaitCount checks")
                     stage = Stage.IDLE
                     statusText("● PORTAL LOAD TIMEOUT", red)
+                    pushTerminalEvent("PORTAL: LOAD TIMEOUT", red, allowPortalWord = true)
                 }
             }
 
             result?.contains("LOGIN_BUTTON_DISABLED") == true -> {
                 if (autoLoginAttempts < 12) {
                     workflowStatus("WAITING FOR LOGIN BUTTON ENABLE...")
+                    pushTerminalEvent("WAIT PROCESSING...", cyan, allowPortalWord = false)
                     handler.postDelayed(autoLoginRetryRunnable, 400)
                 } else {
                     Log.w(TAG, "Login submit button remained disabled")
                     stage = Stage.IDLE
                     statusText("● LOGIN BUTTON DISABLED", red)
+                    pushTerminalEvent("PORTAL: ACTION TIMEOUT", red, allowPortalWord = true)
                 }
             }
 
@@ -3127,6 +3277,7 @@ private fun tryAutoLogin() {
                 stage = Stage.CHECK_LOGIN
                 loginVerifyAttempts = 0
                 workflowStatus("LOGIN SUBMITTED — VERIFYING...")
+                pushTerminalEvent("WAIT PROCESSING...", cyan, allowPortalWord = false)
                 handler.removeCallbacks(checkLoginRunnable)
                 handler.postDelayed(checkLoginRunnable, 700)
             }
@@ -3138,11 +3289,13 @@ private fun tryAutoLogin() {
                 logoutDetectAttempts = 0
                 logoutDetectRunning = false
                 workflowStatus("PORTAL LOGGED IN — INSPECTING LOGOUT...")
+                pushTerminalEvent("WAIT PROCESSING...", cyan, allowPortalWord = false)
                 detectLogoutControl()
             }
 
             result?.contains("CREDENTIALS_REQUIRED") == true -> {
                 workflowStatus("PORTAL CREDENTIALS REQUIRED")
+                pushTerminalEvent("PORTAL: INPUT REQUIRED", red, allowPortalWord = true)
                 showCredentialDialog(resumeLoginAfterSave = true)
             }
 
@@ -3150,6 +3303,7 @@ private fun tryAutoLogin() {
                 autoLoginLinkClicks++
                 pageLoadingWaitCount = 0
                 workflowStatus("OPENING PORTAL LOGIN...")
+                pushTerminalEvent("PORTAL LOADING...", cyan, allowPortalWord = true)
                 handler.postDelayed(autoLoginRetryRunnable, 800)
             }
 
@@ -3157,10 +3311,12 @@ private fun tryAutoLogin() {
             result?.contains("NO_SUBMIT_BUTTON") == true -> {
                 if (autoLoginAttempts < 8) {
                     workflowStatus("INSPECTING PORTAL PAGE... $autoLoginAttempts/8")
+                    pushTerminalEvent("PORTAL LOADING...", cyan, allowPortalWord = true)
                     handler.postDelayed(autoLoginRetryRunnable, 500)
                 } else {
                     Log.w(TAG, "No login form after $autoLoginAttempts attempts ($result); checking if Logout control exists")
                     workflowStatus("CHECKING PORTAL STATUS / LOGOUT...")
+                    pushTerminalEvent("WAIT PROCESSING...", cyan, allowPortalWord = false)
                     stage = Stage.DETECT_LOGOUT
                     logoutDetectAttempts = 0
                     logoutDetectRunning = false
@@ -3171,11 +3327,13 @@ private fun tryAutoLogin() {
             else -> {
                 if (autoLoginAttempts < 10) {
                     workflowStatus("CHECKING PORTAL FORM...")
+                    pushTerminalEvent("WAIT PROCESSING...", cyan, allowPortalWord = false)
                     handler.postDelayed(autoLoginRetryRunnable, 500)
                 } else {
                     Log.w(TAG, "Portal form detection exhausted ($result)")
                     stage = Stage.IDLE
                     statusText("● PORTAL FORM NOT FOUND", red)
+                    pushTerminalEvent("PORTAL: CONTROL MISSING", red, allowPortalWord = true)
                 }
             }
         }
@@ -3201,6 +3359,7 @@ private fun checkPortalLogin() {
             result?.contains("LOGIN_OK_") == true -> {
                 stepLoginCompleted = true
                 workflowStatus("PORTAL LOGIN VERIFIED — DETECTING LOGOUT")
+                pushTerminalEvent("WAIT PROCESSING...", cyan, allowPortalWord = false)
                 stage = Stage.DETECT_LOGOUT
                 logoutDetectAttempts = 0
                 logoutDetectRunning = false
@@ -3211,16 +3370,19 @@ private fun checkPortalLogin() {
                 Log.w(TAG, "Portal login rejected with explicit error banner")
                 stage = Stage.IDLE
                 statusText("● PORTAL LOGIN FAILED", red)
+                pushTerminalEvent("PORTAL: AUTH REJECTED", red, allowPortalWord = true)
             }
 
             result?.contains("LOGIN_FORM_STILL_HERE") == true -> {
                 if (loginVerifyAttempts < 15) {
                     workflowStatus("WAITING FOR LOGIN CONFIRMATION...")
+                    pushTerminalEvent("WAIT PROCESSING...", cyan, allowPortalWord = false)
                     handler.postDelayed(checkLoginRunnable, 700)
                 } else {
                     Log.w(TAG, "Portal verification timed out with login form still present")
                     stage = Stage.IDLE
                     statusText("● PORTAL VERIFICATION FAILED — CHECK DETAILS", red)
+                    pushTerminalEvent("PORTAL: VERIFY TIMEOUT", red, allowPortalWord = true)
                 }
             }
 
@@ -3231,6 +3393,7 @@ private fun checkPortalLogin() {
                     Log.w(TAG, "Portal login verification did not confirm authenticated state ($result)")
                     stage = Stage.IDLE
                     statusText("● PORTAL VERIFICATION TIMEOUT", red)
+                    pushTerminalEvent("PORTAL: VERIFY TIMEOUT", red, allowPortalWord = true)
                 }
             }
         }
@@ -3260,6 +3423,7 @@ private fun detectLogoutControl() {
     logoutDetectAttempts++
 
     workflowStatus("DETECTING PORTAL LOGOUT... $logoutDetectAttempts/60")
+    pushTerminalEvent("WAIT PROCESSING...", cyan, allowPortalWord = false)
 
     val script = PortalJsScripts.buildDetectLogoutScript()
 
@@ -3361,6 +3525,7 @@ private fun openThunderVpn() {
     try {
         Log.i(TAG, "Launching Thunder VPN ($VPN_PACKAGE)")
         workflowStatus("OPENING THUNDER VPN...")
+        pushTerminalEvent("INTERNET NEXT PROCESS RUNNING", cyan, allowPortalWord = false)
         launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         startActivity(launch)
         handler.postDelayed(vpnWaitPollRunnable, 1200L)
@@ -3368,6 +3533,7 @@ private fun openThunderVpn() {
         VpnAutomationBridge.disarm()
         Log.e(TAG, "Failed to launch Thunder VPN", e)
         statusText("● VPN OPEN FAILED", red)
+        pushTerminalEvent("VPN: LAUNCH FAILED", red, allowPortalWord = false)
         showVpnDialog()
     }
 }
@@ -3382,6 +3548,7 @@ private fun isVpnConnected(): Boolean {
 
 private fun onVpnStateChanged(connected: Boolean) {
     vpnConnectedConfirmed = connected
+    syncTerminalVpnState(connected)
     Log.d(TAG, "onVpnStateChanged(connected=$connected, stage=$stage, foreground=$isActivityInForeground)")
 
     if (::ipDetails.isInitialized) {
@@ -3445,6 +3612,7 @@ private fun proceedToLogoutAfterVpnConfirmed() {
     if (!isVpnConnected()) return
     if (vpnReturnDelayPending) return
 
+    syncTerminalVpnState(true)
     stepVpnConnectedConfirmed = true
     handler.removeCallbacks(vpnWaitPollRunnable)
     VpnAutomationBridge.disarm()
@@ -3469,6 +3637,8 @@ private fun proceedToLogoutAfterVpnConfirmed() {
     // Mandatory exact 3-second delay after returning to Ultra Loader's existing WebView.
     Log.i(TAG, "OS VPN confirmed; waiting exact ${VPN_RETURN_LOGOUT_DELAY_MS}ms before clicking Portal Logout")
     workflowStatus("VPN CONNECTED")
+    pushTerminalEvent("VPN CONNECTED — NOW NEXT STEP RUNNING", green, allowPortalWord = false)
+    pushTerminalEvent("WAIT PROCESSING...", cyan, allowPortalWord = false)
     handler.removeCallbacks(vpnReturnLogoutDelayRunnable)
     handler.postDelayed(vpnReturnLogoutDelayRunnable, VPN_RETURN_LOGOUT_DELAY_MS)
 }
@@ -3646,6 +3816,7 @@ private fun clickPortalLogout() {
     logoutSearchAttempts++
 
     workflowStatus("CLICKING PORTAL LOGOUT... (${elapsedMs / 1000L}s/60s)")
+    pushTerminalEvent("WAIT PROCESSING...", cyan, allowPortalWord = false)
 
     val cm = connectivityManager
         ?: (getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager).also {
@@ -3734,6 +3905,7 @@ private fun verifyPortalLogout() {
             result?.contains("LOGOUT_VERIFIED_") == true -> {
                 stepLogoutVerified = true
                 workflowStatus("PORTAL LOGOUT SUCCESS")
+                pushTerminalEvent("INTERNET NEXT PROCESS RUNNING", cyan, allowPortalWord = false)
                 stage = Stage.WAIT_SECOND_LOGIN
                 loginActionSearchAttempts = 0
                 loginActionSearchRunning = false
@@ -3928,6 +4100,8 @@ private fun startInAppInternetRefreshCheck() {
     }
 
     workflowStatus("REFRESHING TO CHECK INTERNET...")
+    pushTerminalEvent("INTERNET NEXT PROCESS RUNNING", cyan, allowPortalWord = false)
+    terminalFeed.lastGoogleRefreshResult = "RUNNING"
 
     netCheckRefreshAttempt = 0
     netCheckPageHasError = false
@@ -3974,6 +4148,8 @@ private fun loadNextNetCheckPage() {
 
     val checkUrl = "${googleCheckUrl}?ul_chk=${System.currentTimeMillis()}"
     workflowStatus("REFRESHING GOOGLE ($netCheckRefreshAttempt)...")
+    terminalFeed.lastGoogleRefreshResult = "REFRESH #$netCheckRefreshAttempt"
+    pushTerminalEvent("NEXT STEP: GOOGLE REFRESH", cyan, allowPortalWord = false)
 
     webView.stopLoading()
     webView.loadUrl(checkUrl)
@@ -4045,11 +4221,14 @@ private fun verifyCheckInternetPageLoaded(url: String?) {
         }
         if (result?.contains("PAGE_OPENED") == true) {
             googlePageLoadedInWebView = true
+            terminalFeed.lastGoogleRefreshResult = "LOADED OK"
+            pushTerminalEvent("GOOGLE REFRESH: LOADED OK", green, allowPortalWord = false)
             // Stop refreshing Google once it genuinely opened in WebView.
             handler.removeCallbacks(netCheckRefreshRunnable)
             handler.removeCallbacks(netCheckPageTimeoutRunnable)
             if (hasValidatedInternet()) {
                 realInternetProbeVerified = true
+                terminalFeed.lastInternetCheckResult = "VALIDATED"
             }
             Log.i(TAG, "Google loaded in WebView (realInternetProbeVerified=$realInternetProbeVerified, vpn=${isVpnConnected()})")
             if (realInternetProbeVerified && isVpnConnected()) {
@@ -4061,6 +4240,8 @@ private fun verifyCheckInternetPageLoaded(url: String?) {
                 }
             }
         } else {
+            terminalFeed.lastGoogleRefreshResult = "RETRY"
+            pushTerminalEvent("GOOGLE REFRESH: RETRY", red, allowPortalWord = false)
             scheduleNextNetCheckRefresh(1000L)
         }
     }
@@ -4101,6 +4282,8 @@ private fun markInternetConnected() {
     netCheckRunning = false
     stage = Stage.FINISHED
     completedSessionUrl = portalUrl
+    terminalFeed.lastInternetCheckResult = "VERIFIED"
+    pushTerminalEvent("STATUS: CONNECTED VERIFIED", green, allowPortalWord = false)
     Log.i(TAG, "Workflow FINISHED — internet & VPN verified (portal=$portalUrl)")
 
     if (::webView.isInitialized) {
@@ -4151,6 +4334,8 @@ private fun startLiveNetWorkingCheck() {
 
             if (working) {
                 realInternetProbeVerified = true
+                terminalFeed.lastInternetCheckResult = "204 OK"
+                pushTerminalEvent("INTERNET CHECK: 204 OK", green, allowPortalWord = false)
                 Log.i(TAG, "Real internet probe succeeded (googleLoaded=$googlePageLoadedInWebView, vpn=${isVpnConnected()})")
                 if (googlePageLoadedInWebView && isVpnConnected()) {
                     markInternetConnected()
@@ -4162,6 +4347,8 @@ private fun startLiveNetWorkingCheck() {
                     }
                 }
             } else {
+                terminalFeed.lastInternetCheckResult = "UNAVAILABLE"
+                pushTerminalEvent("INTERNET CHECK: UNAVAILABLE", red, allowPortalWord = false)
                 workflowStatus("CHECKING INTERNET CONNECTION...")
                 handler.postDelayed(liveNetCheckRunnable, 1000L)
             }
@@ -4216,6 +4403,7 @@ private fun updateInternetStatus() {
     if (!::internetStatus.isInitialized) return  
 
     val validated = hasValidatedInternet()  
+    refreshNetworkTelemetry(emitOnChange = true)
 
     internetStatus.text =  
         if (validated) "INTERNET: VERIFIED"  
@@ -4364,6 +4552,219 @@ private fun registerWifiStateReceiver() {
         wifiStateReceiverRegistered = true
     } catch (_: Exception) {
         wifiStateReceiverRegistered = false
+    }
+}
+
+private fun registerSystemBatteryReceiver() {
+    if (systemBatteryReceiverRegistered) return
+    try {
+        val filter = IntentFilter().apply {
+            addAction(Intent.ACTION_BATTERY_CHANGED)
+            addAction(Intent.ACTION_POWER_CONNECTED)
+            addAction(Intent.ACTION_POWER_DISCONNECTED)
+            addAction(Intent.ACTION_BATTERY_LOW)
+            addAction(Intent.ACTION_BATTERY_OKAY)
+        }
+        val sticky = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            registerReceiver(systemBatteryReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+        } else {
+            registerReceiver(systemBatteryReceiver, filter)
+        }
+        refreshSystemMetrics(sticky)
+        systemBatteryReceiverRegistered = true
+    } catch (_: Exception) {
+        systemBatteryReceiverRegistered = false
+    }
+}
+
+private fun pushTerminalEvent(
+    rawLine: String,
+    color: Int = cyan,
+    allowPortalWord: Boolean = false
+) {
+    terminalFeed.pushEvent(rawLine, color, allowPortalWord)
+}
+
+private fun syncTerminalVpnState(connected: Boolean, isInitialSeed: Boolean = false) {
+    val prev = lastObservedVpnForTerminal
+    lastObservedVpnForTerminal = connected
+    terminalFeed.vpnConnected = connected
+
+    if (connected) {
+        if (vpnConnectedWallMs == 0L || prev == false) {
+            vpnConnectedWallMs = System.currentTimeMillis()
+            vpnConnectedElapsedMs = SystemClock.elapsedRealtime()
+        }
+        terminalFeed.vpnConnectedAtWallMs = vpnConnectedWallMs
+        terminalFeed.vpnConnectedAtElapsedMs = vpnConnectedElapsedMs
+        if (prev == false) {
+            val atTime = TerminalSanitizer.formatWallTimeHms(vpnConnectedWallMs)
+            pushTerminalEvent("VPN CONNECTED AT $atTime", green, allowPortalWord = false)
+            pushTerminalEvent("VPN CONNECTED — NOW NEXT STEP RUNNING", green, allowPortalWord = false)
+            refreshIpLocationIfNeeded(force = true)
+        } else if (isInitialSeed) {
+            val atTime = TerminalSanitizer.formatWallTimeHms(vpnConnectedWallMs)
+            pushTerminalEvent("VPN STATUS: ON @$atTime", green, allowPortalWord = false)
+        }
+    } else {
+        vpnConnectedWallMs = 0L
+        vpnConnectedElapsedMs = 0L
+        vpnPublicIp = null
+        terminalFeed.vpnConnectedAtWallMs = 0L
+        terminalFeed.vpnConnectedAtElapsedMs = 0L
+        terminalFeed.vpnPublicIp = null
+        terminalFeed.vpnGeo = null
+        if (prev == true) {
+            val atTime = TerminalSanitizer.formatWallTimeHms(System.currentTimeMillis())
+            pushTerminalEvent("VPN DISCONNECTED AT $atTime", red, allowPortalWord = false)
+            refreshIpLocationIfNeeded(force = true)
+        } else if (isInitialSeed) {
+            pushTerminalEvent("VPN STATUS: DISCONNECTED", cyan, allowPortalWord = false)
+        }
+    }
+}
+
+private fun refreshNetworkTelemetry(emitOnChange: Boolean) {
+    val cm = connectivityManager
+        ?: (getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager)?.also {
+            connectivityManager = it
+        }
+    val active = cm?.activeNetwork
+    val caps = active?.let { cm.getNetworkCapabilities(it) }
+    val validated = caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true
+    val hasWifi = PortalNetworkHelper.findWifiNetwork(cm ?: return) != null ||
+        caps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
+    val hasCellular = caps?.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) == true
+    val hasEthernet = caps?.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) == true
+    val vpnOn = PortalNetworkHelper.isVpnConnected(cm)
+
+    val transportLabel = when {
+        vpnOn && hasWifi -> "VPN+WIFI"
+        vpnOn && hasCellular -> "VPN+MOBILE"
+        vpnOn -> "VPN"
+        hasWifi -> "WIFI"
+        hasCellular -> "MOBILE"
+        hasEthernet -> "ETHERNET"
+        else -> "NONE"
+    }
+
+    terminalFeed.networkTransport = transportLabel
+    terminalFeed.internetValidated = validated
+    if (validated && terminalFeed.lastInternetCheckResult == "PENDING") {
+        terminalFeed.lastInternetCheckResult = "VALIDATED"
+    }
+
+    if (emitOnChange) {
+        val prevTransport = lastObservedTransportLabel
+        if (prevTransport != null && prevTransport != transportLabel) {
+            if (transportLabel == "NONE") {
+                pushTerminalEvent("NET LOST: OFFLINE", red, allowPortalWord = false)
+            } else {
+                pushTerminalEvent("NET CHANGE: $prevTransport -> $transportLabel", cyan, allowPortalWord = false)
+            }
+        } else if (prevTransport == null) {
+            pushTerminalEvent("NET LINK: $transportLabel", if (transportLabel == "NONE") red else cyan, allowPortalWord = false)
+        }
+
+        val prevInet = lastObservedInternetValidated
+        if (prevInet != null && prevInet != validated) {
+            pushTerminalEvent(
+                if (validated) "INTERNET: CONNECTED" else "INTERNET: DISCONNECTED",
+                if (validated) green else red,
+                allowPortalWord = false
+            )
+        } else if (prevInet == null) {
+            pushTerminalEvent(
+                if (validated) "INTERNET: CONNECTED" else "INTERNET: DISCONNECTED",
+                if (validated) green else red,
+                allowPortalWord = false
+            )
+        }
+    }
+
+    lastObservedTransportLabel = transportLabel
+    lastObservedInternetValidated = validated
+}
+
+private fun refreshSystemMetrics(batteryIntent: Intent?) {
+    try {
+        val batIntent = batteryIntent ?: registerReceiver(
+            null,
+            IntentFilter(Intent.ACTION_BATTERY_CHANGED)
+        )
+        if (batIntent != null) {
+            val level = batIntent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
+            val scale = batIntent.getIntExtra(BatteryManager.EXTRA_SCALE, 100).coerceAtLeast(1)
+            val pct = if (level >= 0) ((level * 100f) / scale).toInt().coerceIn(0, 100) else -1
+            val statusInt = batIntent.getIntExtra(BatteryManager.EXTRA_STATUS, -1)
+            val plugged = batIntent.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0)
+            val plugTag = when (plugged) {
+                BatteryManager.BATTERY_PLUGGED_AC -> "AC"
+                BatteryManager.BATTERY_PLUGGED_USB -> "USB"
+                BatteryManager.BATTERY_PLUGGED_WIRELESS -> "WL"
+                else -> ""
+            }
+            val chargeStr = when (statusInt) {
+                BatteryManager.BATTERY_STATUS_CHARGING -> if (plugTag.isNotEmpty()) "CHG($plugTag)" else "CHARGING"
+                BatteryManager.BATTERY_STATUS_FULL -> "FULL"
+                BatteryManager.BATTERY_STATUS_DISCHARGING -> "DISCHG"
+                BatteryManager.BATTERY_STATUS_NOT_CHARGING -> "IDLE"
+                else -> "UNAVAILABLE"
+            }
+            terminalFeed.batteryPercent = pct
+            terminalFeed.chargingStatus = chargeStr
+            if (lastBatteryPct != -1 && pct != lastBatteryPct && pct >= 0 && (pct % 10 == 0 || kotlin.math.abs(pct - lastBatteryPct) >= 5)) {
+                pushTerminalEvent("SYS: BATTERY $pct% ($chargeStr)", cyan)
+            }
+            if (pct >= 0) lastBatteryPct = pct
+            lastChargingLabel = chargeStr
+        } else {
+            val bm = getSystemService(Context.BATTERY_SERVICE) as? BatteryManager
+            val pct = bm?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY) ?: -1
+            if (pct in 0..100) {
+                terminalFeed.batteryPercent = pct
+                terminalFeed.chargingStatus = if (bm?.isCharging == true) "CHARGING" else "DISCHG"
+            }
+        }
+    } catch (_: Exception) {
+    }
+
+    try {
+        val am = getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+        if (am != null) {
+            val mi = ActivityManager.MemoryInfo()
+            am.getMemoryInfo(mi)
+            terminalFeed.availRamMb = mi.availMem / (1024L * 1024L)
+            terminalFeed.totalRamMb = mi.totalMem / (1024L * 1024L)
+            terminalFeed.lowMemory = mi.lowMemory
+        }
+    } catch (_: Exception) {
+    }
+
+    try {
+        val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
+        if (pm != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+            terminalFeed.powerSaveMode = pm.isPowerSaveMode
+        }
+    } catch (_: Exception) {
+    }
+}
+
+private fun syncTerminalLicenseMetrics(emitEvent: Boolean = false) {
+    try {
+        val t = ActivationManager.getTerminalTelemetry(this)
+        terminalFeed.licenseMaskedKey = t.maskedKey
+        terminalFeed.licenseLocalStatus = t.localStatus
+        terminalFeed.licenseExpirySummary = t.expirySummary
+        terminalFeed.licenseServerStatus = t.lastServerStatus
+        terminalFeed.licenseDeviceStatus = t.deviceValidation
+        if (emitEvent) {
+            val statusColor = if (t.localStatus == ActivationManager.STATUS_ACTIVE) green else red
+            pushTerminalEvent("KEY CHECK: ${t.maskedKey} [${t.localStatus}]", statusColor)
+            pushTerminalEvent("EXPIRY CHECK: ${t.expirySummary}", statusColor)
+            pushTerminalEvent("DEV VALIDATION: ${t.deviceValidation}", cyan)
+        }
+    } catch (_: Exception) {
     }
 }
 
@@ -4589,6 +4990,11 @@ override fun onResume() {
         webView.onResume()
     }
 
+    terminalFeed.appActivityStatus = "APP: ULTRA LOADER [FG]"
+    terminalFeed.extMonitorPermissionGranted = isVpnAutoConnectEnabled()
+    refreshSystemMetrics(null)
+    refreshNetworkTelemetry(emitOnChange = true)
+    syncTerminalVpnState(isVpnConnected())
     updateRouterInfo()
     updateActivationStatus()
     updateNotificationAccessButton()
@@ -4660,6 +5066,7 @@ override fun onResume() {
 override fun onPause() {
     isActivityInForeground = false
     VpnAutomationBridge.appInForeground = false
+    terminalFeed.appActivityStatus = "APP: ULTRA LOADER [BG]"
     super.onPause()
 }
 
@@ -4698,6 +5105,14 @@ override fun onDestroy() {
         } catch (_: Exception) {
         }
         wifiStateReceiverRegistered = false
+    }
+
+    if (systemBatteryReceiverRegistered) {
+        try {
+            unregisterReceiver(systemBatteryReceiver)
+        } catch (_: Exception) {
+        }
+        systemBatteryReceiverRegistered = false
     }
 
     if (networkCallbackRegistered) {
@@ -5624,53 +6039,43 @@ private inner class HackingTerminalView(context: Context) : View(context) {
         typeface = Typeface.MONOSPACE
     }
 
-    private var rxSpeed = 0L
-    private var txSpeed = 0L
-    private var vpnLocked = false
-    private var netReady = false
-
     private val visibleLines = ArrayDeque<Pair<String, Int>>()
-    private var commandIndex = 0
     private var currentCommand = ""
+    private var currentColor = cyan
     private var typedLength = 0
     private var tickCounter = 0
 
     init {
-        val seedLines = listOf(
-            "root@ultra:~# init --matrix" to cyan,
-            " > cipher AES-256-GCM ready" to green,
-            " > net.tun0 monitor [LIVE]" to cyan
-        )
-        for (line in seedLines) {
+        for (line in terminalFeed.getSeedLines()) {
             visibleLines.addLast(line)
         }
-        currentCommand = nextCommandLine()
+        val first = terminalFeed.nextLine()
+        currentCommand = first.first
+        currentColor = first.second
     }
 
     fun updateLiveTelemetry(rxBps: Long, txBps: Long, vpn: Boolean, connected: Boolean) {
-        rxSpeed = rxBps
-        txSpeed = txBps
-        vpnLocked = vpn
-        netReady = connected
+        terminalFeed.rxSpeedBps = rxBps
+        terminalFeed.txSpeedBps = txBps
+        terminalFeed.vpnConnected = vpn
+        if (connected) {
+            terminalFeed.internetValidated = true
+        }
     }
 
-    private fun nextCommandLine(): String {
-        commandIndex++
-        val rxStr = formatSize(rxSpeed)
-        val txStr = formatSize(txSpeed)
-        val seqHex = Integer.toHexString(0x1000 + ((commandIndex * 137) % 0xEFFF)).uppercase(Locale.US)
-        return when (commandIndex % 10) {
-            0 -> "> tun0::handshake [0x$seqHex]"
-            1 -> "crypto AES-256-GCM: OK"
-            2 -> "rx=$rxStr/s tx=$txStr/s"
-            3 -> "probe clients3.google: 204"
-            4 -> if (vpnLocked) "route tun0 0.0.0.0/0 [ON]" else "bind wlan0 iface [SYNC]"
-            5 -> "dns_doh --quic 1.1.1.1:443"
-            6 -> "sha256sum /dev/tun #$seqHex"
-            7 -> if (netReady) "status::LINK_VERIFIED [100%]" else "stream::KEEPALIVE_TICK"
-            8 -> "iptables -A FWD -i tun0 -j OK"
-            else -> "pkt_frame #$commandIndex -> SYNC"
+    private fun drawFittedLine(canvas: Canvas, text: String, x: Float, y: Float, maxW: Float, baseSizePx: Float, color: Int) {
+        textPaint.color = color
+        textPaint.textSize = baseSizePx
+        val measured = textPaint.measureText(text)
+        if (measured > maxW && maxW > 0f) {
+            val scaled = (baseSizePx * (maxW / measured)).coerceAtLeast(baseSizePx * 0.72f)
+            textPaint.textSize = scaled
         }
+        var displayText = text
+        while (displayText.length > 4 && textPaint.measureText(displayText) > maxW && maxW > 0f) {
+            displayText = displayText.dropLast(4) + "..."
+        }
+        canvas.drawText(displayText, x, y, textPaint)
     }
 
     override fun onDraw(canvas: Canvas) {
@@ -5693,35 +6098,39 @@ private inner class HackingTerminalView(context: Context) : View(context) {
         if (tickCounter % 2 == 0) {
             if (typedLength < currentCommand.length) {
                 typedLength = (typedLength + 2).coerceAtMost(currentCommand.length)
-            } else if (tickCounter % 10 == 0) {
-                val color = when {
-                    currentCommand.contains("OK") || currentCommand.contains("VERIFIED") || currentCommand.contains("[ON]") -> green
-                    currentCommand.startsWith("rx=") || currentCommand.startsWith("sha256") -> Color.rgb(125, 255, 210)
-                    else -> cyan
-                }
+            } else if (tickCounter % 10 == 0 || terminalFeed.pendingEventCount() > 0) {
                 if (visibleLines.size >= 4) visibleLines.removeFirst()
-                visibleLines.addLast(currentCommand to color)
-                currentCommand = nextCommandLine()
+                visibleLines.addLast(currentCommand to currentColor)
+                val next = terminalFeed.nextLine()
+                currentCommand = next.first
+                currentColor = next.second
                 typedLength = 0
             }
         }
 
-        textPaint.textSize = 7.4f * d
+        val baseSizePx = 7.4f * d
         val lineHeight = 10.2f * d
         val padX = 6f * d
+        val availWidth = (width - padX * 2f).coerceAtLeast(10f)
         var drawY = 11.5f * d
 
         for ((line, lineColor) in visibleLines) {
             if (drawY > height - lineHeight - 2f * d) break
-            textPaint.color = lineColor
-            canvas.drawText(line, padX, drawY, textPaint)
+            drawFittedLine(canvas, line, padX, drawY, availWidth, baseSizePx, lineColor)
             drawY += lineHeight
         }
 
         val cursor = if ((tickCounter / 6) % 2 == 0) "_" else ""
         val partial = currentCommand.substring(0, typedLength.coerceAtMost(currentCommand.length))
-        textPaint.color = green
-        canvas.drawText(partial + cursor, padX, drawY.coerceAtMost(height - 4f * d), textPaint)
+        drawFittedLine(
+            canvas,
+            partial + cursor,
+            padX,
+            drawY.coerceAtMost(height - 4f * d),
+            availWidth,
+            baseSizePx,
+            if (currentColor == red) red else green
+        )
     }
 }
 }
