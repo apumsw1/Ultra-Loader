@@ -1856,7 +1856,7 @@ test("26. Centered Main Admin Dashboard UI, Direct Menu Cards, Back to Dashboard
     body: { password: env.ADMIN_PASSWORD }
   })).data.token;
 
-  // 1. HTML serves centered horizontal dashboard menu cards without hidden collapsible 3.x sidebars
+  // 1. HTML serves folder-style dashboard menu cards without hidden collapsible 3.x sidebars or horizontal tables
   const htmlRes = await worker.fetch(new Request("https://worker.test/"), env);
   assert.equal(htmlRes.status, 200);
   const html = await htmlRes.text();
@@ -1864,7 +1864,9 @@ test("26. Centered Main Admin Dashboard UI, Direct Menu Cards, Back to Dashboard
   assert.ok(html.includes("dash-menu-list"));
   assert.ok(html.includes("dash-menu-card"));
   assert.ok(html.includes("Back to Dashboard"));
+  assert.ok(html.includes("vlist"));
   assert.equal(html.includes("adminSidebar"), false);
+  assert.equal(html.includes("table-wrap"), false);
 
   for (const label of [
     "Activation Key Management",
@@ -1874,6 +1876,8 @@ test("26. Centered Main Admin Dashboard UI, Direct Menu Cards, Back to Dashboard
     "Sub Admin Management",
     "Customer Management",
     "Device Management",
+    "Flash Message Management",
+    "App Update Management",
     "Activity Logs & Deleted Records",
     "System Settings & App Config",
     "Reset Password",

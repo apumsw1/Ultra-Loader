@@ -52,38 +52,37 @@ button:disabled{opacity:.55;cursor:not-allowed}
 .app-head{display:flex;align-items:center;gap:12px;margin-bottom:10px}
 .app-icon{width:48px;height:48px;border-radius:12px;background:#091423;border:1px solid #325079;display:flex;align-items:center;justify-content:center;flex-shrink:0}
 
-/* Admin Shell Layout — Centered Direct Dashboard */
+/* Admin Shell Layout — Original Compact Vertical UI + Management Folders */
 .admin-shell{display:flex;flex-direction:column;min-height:100vh}
 .topbar{background:var(--side);border-bottom:1px solid var(--border);padding:12px 16px;position:sticky;top:0;z-index:30}
-.topbar-inner{max-width:1040px;width:100%;margin:0 auto;display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+.topbar-inner{max-width:1060px;width:100%;margin:0 auto;display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
 .topbar-left{display:flex;align-items:center;gap:10px;flex-wrap:wrap;min-width:0}
 .topbar-brand{font-weight:800;font-size:17px;color:var(--accent);cursor:pointer;letter-spacing:.3px}
 .breadcrumb{font-size:13px;color:var(--muted)}
 .breadcrumb b{color:var(--accent)}
-.admin-body{padding:18px 16px 40px;max-width:1040px;width:100%;margin:0 auto}
-.dash-center{max-width:880px;margin:0 auto}
-.dash-menu-list{display:flex;flex-direction:column;gap:10px;margin:12px 0}
-.dash-menu-card{width:100%;display:flex;align-items:center;justify-content:space-between;gap:14px;text-align:left;padding:16px 18px;margin:0;background:linear-gradient(135deg,#101f34,#0b1627);border:1px solid #2b4569;border-radius:14px;color:var(--text);font-weight:400;cursor:pointer;transition:border-color .15s,transform .12s,background .15s}
-.dash-menu-card:hover{border-color:var(--accent);background:linear-gradient(135deg,#152946,#0e1d33);transform:translateY(-1px)}
-.dash-menu-left{display:flex;align-items:center;gap:14px;min-width:0;flex:1}
-.dash-menu-icon{width:46px;height:46px;border-radius:12px;background:#081322;border:1px solid #2d4d77;display:flex;align-items:center;justify-content:center;flex-shrink:0}
+.admin-body{padding:12px;max-width:1060px;width:100%;margin:18px auto}
+.dash-center{max-width:1060px;margin:0 auto}
+.dash-menu-list{display:flex;flex-direction:column;gap:9px;margin:10px 0}
+.dash-menu-card{width:100%;display:flex;align-items:center;justify-content:space-between;gap:12px;text-align:left;padding:13px 15px;margin:0;background:var(--card);border:1px solid #2b4263;border-radius:10px;color:var(--text);font-weight:400;cursor:pointer;transition:border-color .15s,background .15s}
+.dash-menu-card:hover{border-color:var(--accent);background:#0f2036}
+.dash-menu-left{display:flex;align-items:center;gap:12px;min-width:0;flex:1}
+.dash-menu-icon{width:40px;height:40px;border-radius:10px;background:#071220;border:1px solid #2b4569;display:flex;align-items:center;justify-content:center;flex-shrink:0}
 .dash-menu-text{min-width:0;flex:1}
-.dash-menu-title{font-size:16px;font-weight:800;color:#eef6ff;margin-bottom:3px;display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.dash-menu-title{font-size:15px;font-weight:700;color:#eef6ff;margin-bottom:2px;display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 .dash-menu-desc{font-size:13px;color:var(--muted);line-height:1.35}
-.dash-menu-arrow{font-size:20px;font-weight:700;color:var(--accent);flex-shrink:0;padding-left:6px;display:inline-flex;align-items:center}
+.dash-menu-arrow{font-size:18px;font-weight:700;color:var(--accent);flex-shrink:0;padding-left:6px;display:inline-flex;align-items:center}
 .page-head{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;margin-bottom:12px}
-.subtab-bar{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:14px;padding-bottom:10px;border-bottom:1px solid #213756}
-.subtab-btn{background:#102036;border:1px solid #2b4568;color:#c4daf3;padding:8px 13px;border-radius:9px;font-size:13px;font-weight:700;margin:0}
+.subtab-bar{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:12px;padding-bottom:10px;border-bottom:1px solid #213756}
+.subtab-btn{background:#102036;border:1px solid #2b4568;color:#c4daf3;padding:8px 12px;border-radius:8px;font-size:13px;font-weight:700;margin:0}
 .subtab-btn:hover{background:#172d4c;color:#fff}
 .subtab-btn.active{background:#0b5d85;border-color:var(--accent);color:#fff}
 .toolbar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:10px}
 .toolbar input,.toolbar select{width:auto;min-width:150px;flex:1;margin:0}
 .bulk-bar{background:#0c2338;border:1px solid #2b5a82;border-radius:10px;padding:10px 12px;margin:10px 0;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px}
-.table-wrap{width:100%;overflow-x:auto;border:1px solid #243957;border-radius:10px;background:var(--card)}
-table{width:100%;border-collapse:collapse;font-size:13px;min-width:660px}
-th,td{padding:10px 9px;border-bottom:1px solid #1d314d;text-align:left;vertical-align:middle}
-th{background:#0d1b2f;color:#b8d0eb;font-size:12px;text-transform:uppercase;letter-spacing:.3px;white-space:nowrap}
-tr:hover td{background:#0e1d33}
+.vlist{display:flex;flex-direction:column}
+.item-top{display:flex;justify-content:space-between;align-items:flex-start;gap:8px;flex-wrap:wrap}
+.item-title{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.item-actions{display:flex;flex-wrap:wrap;gap:4px;margin-top:8px}
 .pager{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;margin-top:12px}
 .modal-backdrop{position:fixed;inset:0;background:rgba(3,8,16,.78);z-index:60;display:flex;align-items:center;justify-content:center;padding:14px}
 .modal-card{background:var(--panel);border:1px solid #355075;border-radius:14px;max-width:920px;width:100%;max-height:90vh;overflow:auto;padding:18px}
@@ -93,11 +92,9 @@ tr:hover td{background:#0e1d33}
 .progress-fill{height:100%;background:linear-gradient(90deg,#0788b5,#21d49a);width:0%;transition:width .15s}
 .toast{position:fixed;bottom:20px;right:20px;background:#114a38;border:1px solid #21d49a;color:#eafff7;padding:11px 16px;border-radius:10px;font-weight:700;z-index:90;box-shadow:0 6px 20px rgba(0,0,0,.4)}
 @media(max-width:640px){
-  .admin-body{padding:12px 10px 28px}
-  .dash-menu-card{padding:14px}
-  .dash-menu-icon{width:40px;height:40px}
-  .dash-menu-title{font-size:15px}
-  .dash-menu-desc{font-size:12px}
+  .admin-body{padding:10px}
+  .dash-menu-card{padding:12px}
+  .dash-menu-icon{width:36px;height:36px}
 }
 </style>
 </head>
@@ -885,6 +882,8 @@ const PAGE_META = {
   usr_customers: ["Customer & Device Management", "All Customers"],
   usr_devices: ["Customer & Device Management", "Device Management"],
   usr_subadmins: ["Sub Admin Management", "Sub Admin Management"],
+  sys_flash: ["Flash Message Management", "Flash Pop-up Notice Manager"],
+  sys_updates: ["App Update Management", "In-App OTA Update Configuration"],
   sys_logs: ["Activity Logs & Deleted Records", "Admin Activity Logs"],
   sys_deleted: ["Activity Logs & Deleted Records", "Deleted Records"],
   sys_settings: ["System Settings", "System Settings & App Config"]
@@ -928,6 +927,11 @@ const MODULE_TABS = {
   logs: [
     ["sys_logs", "Activity Logs"],
     ["sys_deleted", "Deleted Records (Trash)"]
+  ],
+  config: [
+    ["sys_flash", "Flash Message Management"],
+    ["sys_updates", "App Update Management"],
+    ["sys_settings", "System Settings & Pricing"]
   ]
 };
 
@@ -1001,7 +1005,7 @@ function toggleSelectAllRows(masterChecked){
 
 function deselectAllRows(){
   selectedIds.clear();
-  document.querySelectorAll("input.row-chk, input#chkSelectAll").forEach(function(c){ c.checked = false; });
+  document.querySelectorAll("input.row-chk, input#chkSelectAll, input#chkSelectAllBtn").forEach(function(c){ c.checked = false; });
   updateBulkCount();
 }
 
@@ -1099,16 +1103,13 @@ async function executeConfirmedPermDelete(){
 }
 
 function exportSelectedCsv(){
-  const table = $("adminPageContent").querySelector("table");
-  if(!table){ alert("No table to export."); return; }
+  const exp = window.__lastExportData;
+  if(!exp || !exp.rows || !exp.rows.length){ alert("No records to export."); return; }
   const rows = [];
-  const headers = Array.from(table.querySelectorAll("thead th")).slice(1, -1).map(function(th){ return '"' + th.textContent.replace(/"/g,'""') + '"'; });
-  rows.push(headers.join(","));
-  table.querySelectorAll("tbody tr").forEach(function(tr){
-    const chk = tr.querySelector("input.row-chk");
-    if(selectedIds.size > 0 && (!chk || !selectedIds.has(chk.getAttribute("data-id")))) return;
-    const cols = Array.from(tr.querySelectorAll("td")).slice(1, -1).map(function(td){ return '"' + td.textContent.trim().replace(/"/g,'""') + '"'; });
-    rows.push(cols.join(","));
+  rows.push(exp.headers.map(function(h){ return '"' + String(h).replace(/"/g,'""') + '"'; }).join(","));
+  exp.rows.forEach(function(item){
+    if(selectedIds.size > 0 && !selectedIds.has(String(item.id))) return;
+    rows.push(item.cols.map(function(c){ return '"' + String(c == null ? "" : c).replace(/"/g,'""') + '"'; }).join(","));
   });
   const blob = new Blob([rows.join("\\n")], { type: "text/csv;charset=utf-8" });
   const a = document.createElement("a");
@@ -1131,6 +1132,7 @@ function openRecordModal(title, html){
 async function renderAdminPage(){
   const target = $("adminPageContent");
   if(!target) return;
+  window.__lastExportData = null;
   target.innerHTML = "<div class='panel'>Loading " + esc((PAGE_META[currentAdminPage] || ["",""])[1]) + "...</div>";
   try{
     if(currentAdminPage === "dash_overview") return await renderOverview(target);
@@ -1147,6 +1149,8 @@ async function renderAdminPage(){
     if(currentAdminPage === "usr_customers") return await renderCustomersPage(target);
     if(currentAdminPage === "usr_devices") return await renderDevicesPage(target);
     if(currentAdminPage === "usr_subadmins") return await renderSubadminsPage(target);
+    if(currentAdminPage === "sys_flash") return await renderFlashPage(target);
+    if(currentAdminPage === "sys_updates") return await renderUpdatesPage(target);
     if(currentAdminPage === "sys_logs") return await renderLogsPage(target, "Admin Activity Logs", "");
     if(currentAdminPage === "sys_deleted") return await renderDeletedRecordsPage(target);
     if(currentAdminPage === "sys_settings") return await renderSystemSettingsPage(target);
@@ -1156,7 +1160,7 @@ async function renderAdminPage(){
 }
 
 function dashMenuCardHtml(targetPage, title, desc, iconSvg, badgeText){
-  const arrowSvg = "<svg width='20' height='20' viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'><polyline points='9 18 15 12 9 6'/></svg>";
+  const arrowSvg = "<svg width='18' height='18' viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'><polyline points='9 18 15 12 9 6'/></svg>";
   return "<button type='button' class='dash-menu-card' onclick=\\"openAdminPage('" + targetPage + "')\\">"
     + "<div class='dash-menu-left'>"
     + "<div class='dash-menu-icon'>" + iconSvg + "</div>"
@@ -1172,23 +1176,25 @@ async function renderOverview(target){
   const d = await request("/admin/overview");
   const s = d.stats || {};
   const actHtml = (d.recentActivity || []).map(function(a){
-    return "<div class='item' style='padding:8px 10px'><b>[" + esc(a.module) + "] " + esc(a.action) + "</b> &mdash; " + esc(a.summary) + " <span class='muted'>(" + esc((a.created_at || "").slice(0,19).replace("T"," ")) + ")</span></div>";
+    return "<div class='item'><b>[" + esc(a.module) + "] " + esc(a.action) + "</b> &mdash; " + esc(a.summary) + " <span class='muted'>(" + esc((a.created_at || "").slice(0,19).replace("T"," ")) + ")</span></div>";
   }).join("") || "<div class='muted'>No recent activity recorded yet.</div>";
 
-  const icKey = "<svg width='22' height='22' viewBox='0 0 24 24' fill='none' stroke='#58d9ff' stroke-width='2'><path d='M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0l3 3L22 7l-3-3m-3.5 3.5L19 4'/></svg>";
-  const icPkg = "<svg width='22' height='22' viewBox='0 0 24 24' fill='none' stroke='#62f3bd' stroke-width='2'><path d='M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z'/><polyline points='3.27 6.96 12 12.01 20.73 6.96'/><line x1='12' y1='22.08' x2='12' y2='12'/></svg>";
-  const icPay = "<svg width='22' height='22' viewBox='0 0 24 24' fill='none' stroke='#ffd073' stroke-width='2'><rect x='2' y='5' width='20' height='14' rx='2'/><line x1='2' y1='10' x2='22' y2='10'/></svg>";
-  const icApp = "<svg width='22' height='22' viewBox='0 0 24 24' fill='none' stroke='#58d9ff' stroke-width='2'><path d='M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4'/><polyline points='17 8 12 3 7 8'/><line x1='12' y1='3' x2='12' y2='15'/></svg>";
-  const icSub = "<svg width='22' height='22' viewBox='0 0 24 24' fill='none' stroke='#b28cff' stroke-width='2'><path d='M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2'/><circle cx='9' cy='7' r='4'/><path d='M23 21v-2a4 4 0 0 0-3-3.87'/><path d='M16 3.13a4 4 0 0 1 0 7.75'/></svg>";
-  const icCust = "<svg width='22' height='22' viewBox='0 0 24 24' fill='none' stroke='#62f3bd' stroke-width='2'><path d='M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2'/><circle cx='12' cy='7' r='4'/></svg>";
-  const icDev = "<svg width='22' height='22' viewBox='0 0 24 24' fill='none' stroke='#58d9ff' stroke-width='2'><rect x='5' y='2' width='14' height='20' rx='2' ry='2'/><line x1='12' y1='18' x2='12.01' y2='18'/></svg>";
-  const icLogs = "<svg width='22' height='22' viewBox='0 0 24 24' fill='none' stroke='#ff9aa9' stroke-width='2'><path d='M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z'/><polyline points='14 2 14 8 20 8'/><line x1='16' y1='13' x2='8' y2='13'/><line x1='16' y1='17' x2='8' y2='17'/></svg>";
-  const icSet = "<svg width='22' height='22' viewBox='0 0 24 24' fill='none' stroke='#c4daf3' stroke-width='2'><circle cx='12' cy='12' r='3'/><path d='M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z'/></svg>";
+  const icKey = "<svg width='20' height='20' viewBox='0 0 24 24' fill='none' stroke='#58d9ff' stroke-width='2'><path d='M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0l3 3L22 7l-3-3m-3.5 3.5L19 4'/></svg>";
+  const icPkg = "<svg width='20' height='20' viewBox='0 0 24 24' fill='none' stroke='#62f3bd' stroke-width='2'><path d='M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z'/><polyline points='3.27 6.96 12 12.01 20.73 6.96'/><line x1='12' y1='22.08' x2='12' y2='12'/></svg>";
+  const icPay = "<svg width='20' height='20' viewBox='0 0 24 24' fill='none' stroke='#ffd073' stroke-width='2'><rect x='2' y='5' width='20' height='14' rx='2'/><line x1='2' y1='10' x2='22' y2='10'/></svg>";
+  const icApp = "<svg width='20' height='20' viewBox='0 0 24 24' fill='none' stroke='#58d9ff' stroke-width='2'><path d='M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4'/><polyline points='17 8 12 3 7 8'/><line x1='12' y1='3' x2='12' y2='15'/></svg>";
+  const icSub = "<svg width='20' height='20' viewBox='0 0 24 24' fill='none' stroke='#b28cff' stroke-width='2'><path d='M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2'/><circle cx='9' cy='7' r='4'/><path d='M23 21v-2a4 4 0 0 0-3-3.87'/><path d='M16 3.13a4 4 0 0 1 0 7.75'/></svg>";
+  const icCust = "<svg width='20' height='20' viewBox='0 0 24 24' fill='none' stroke='#62f3bd' stroke-width='2'><path d='M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2'/><circle cx='12' cy='7' r='4'/></svg>";
+  const icDev = "<svg width='20' height='20' viewBox='0 0 24 24' fill='none' stroke='#58d9ff' stroke-width='2'><rect x='5' y='2' width='14' height='20' rx='2' ry='2'/><line x1='12' y1='18' x2='12.01' y2='18'/></svg>";
+  const icFlash = "<svg width='20' height='20' viewBox='0 0 24 24' fill='none' stroke='#ffd073' stroke-width='2'><polygon points='13 2 3 14 12 14 11 22 21 10 12 10 13 2'/></svg>";
+  const icUpd = "<svg width='20' height='20' viewBox='0 0 24 24' fill='none' stroke='#62f3bd' stroke-width='2'><polyline points='23 4 23 10 17 10'/><path d='M20.49 15a9 9 0 1 1-2.12-9.36L23 10'/></svg>";
+  const icLogs = "<svg width='20' height='20' viewBox='0 0 24 24' fill='none' stroke='#ff9aa9' stroke-width='2'><path d='M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z'/><polyline points='14 2 14 8 20 8'/><line x1='16' y1='13' x2='8' y2='13'/><line x1='16' y1='17' x2='8' y2='17'/></svg>";
+  const icSet = "<svg width='20' height='20' viewBox='0 0 24 24' fill='none' stroke='#c4daf3' stroke-width='2'><circle cx='12' cy='12' r='3'/><path d='M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z'/></svg>";
 
   target.innerHTML = "<div class='dash-center'>"
     + "<div class='panel'>"
     + "<div style='display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px'>"
-    + "<div><h2 style='margin:0'>Main Admin Dashboard</h2><p class='muted' style='margin:3px 0 0'>Select any management section below to open its full control page.</p></div>"
+    + "<div><h2 style='margin:0'>Main Admin Dashboard</h2><p class='muted' style='margin:3px 0 0'>Select a management folder below to open its original management page.</p></div>"
     + "<button type='button' class='green' onclick=\\"openAdminPage('key_generate')\\">+ Generate Key</button>"
     + "</div>"
     + "<div class='kpi-grid' style='margin-top:14px;margin-bottom:6px'>"
@@ -1201,17 +1207,19 @@ async function renderOverview(target){
     + "</div></div>"
 
     + "<div class='panel'>"
-    + "<h3 style='margin:0 0 10px'>Management Menu</h3>"
+    + "<h3 style='margin:0 0 8px'>Management Folders</h3>"
     + "<div class='dash-menu-list'>"
     + dashMenuCardHtml("key_list", "Activation Key Management", "Generate keys, view all keys, Enable/Disable, Reset & Edit Validity, approve key requests, and check key history.", icKey, (s.totalActiveKeys || 0) + " active")
     + dashMenuCardHtml("pkg_list", "Package Management", "Create new pricing packages, edit rates & durations, enable/disable plans, and review package history.", icPkg, (s.totalPackages || 0) + " packages")
     + dashMenuCardHtml("pay_requests", "Payment Management", "Review pending payment requests, inspect AI screenshot verification, manage transactions, and handle rejected payments.", icPay, (s.pendingPaymentRequests || 0) + " pending")
-    + dashMenuCardHtml("app_ultraloader", "Application Management", "Upload unlimited files separately for ULTRA LOADER and VPN APP, preview, replace binaries, publish, and control downloads.", icApp, (s.publishedAppVersions || 0) + " published")
-    + dashMenuCardHtml("usr_subadmins", "Sub Admin Management", "Create subadmins, add/deduct wallet balances, enable/disable accounts, reset passwords, set custom pricing, and inspect wallet history.", icSub, "")
+    + dashMenuCardHtml("app_ultraloader", "Application Management", "Manage ULTRA LOADER and VPN APP files, preview, download, edit, replace binaries, publish, and control downloads.", icApp, (s.publishedAppVersions || 0) + " published")
+    + dashMenuCardHtml("usr_subadmins", "Sub Admin Management", "Create subadmins, manage wallet balances, enable/disable accounts, reset passwords, set custom pricing, and view wallet history.", icSub, "")
     + dashMenuCardHtml("usr_customers", "Customer Management", "View customer profiles, total orders, issued activation keys, and cumulative spend.", icCust, (s.totalCustomers || 0) + " customers")
-    + dashMenuCardHtml("usr_devices", "Device Management", "Inspect bound Android devices, OS versions, app builds, last seen timestamps, and linked keys.", icDev, "")
-    + dashMenuCardHtml("sys_logs", "Activity Logs & Deleted Records", "Audit Main Admin activity logs and restore or permanently delete archived keys, orders, packages, or app files.", icLogs, "")
-    + dashMenuCardHtml("sys_settings", "System Settings & App Config", "Configure AI verification confidence thresholds, timestamp tolerance, key pricing, OTA app updates, and flash pop-up notices.", icSet, "")
+    + dashMenuCardHtml("usr_devices", "Device Management", "Inspect bound Android devices, OS versions, device models, last seen timestamps, and linked keys.", icDev, "")
+    + dashMenuCardHtml("sys_flash", "Flash Message Management", "Configure Flash Pop-up Notice title, message, attachment URL or upload, and active toggle.", icFlash, "")
+    + dashMenuCardHtml("sys_updates", "App Update Management", "Configure In-App OTA Update version code, version name, GitHub Releases APK URL, changelog, and force update.", icUpd, "")
+    + dashMenuCardHtml("sys_logs", "Activity Logs & Deleted Records", "Audit Admin activity logs and restore or permanently delete archived keys, orders, packages, or app files.", icLogs, "")
+    + dashMenuCardHtml("sys_settings", "System Settings & App Config", "Configure AI verification confidence thresholds, timestamp tolerance, and global key pricing.", icSet, "")
     + "</div></div>"
 
     + "<div class='panel'>"
@@ -1291,19 +1299,29 @@ async function renderKeysPage(target){
   else if(currentAdminPage === "key_expired") q.set("fixedStatus", "EXPIRED");
   else if(currentAdminPage === "key_revoked") q.set("fixedStatus", "REVOKED");
   const d = await request("/admin/keys?" + q.toString());
-  const rowsHtml = (d.keys || []).map(function(k){
+  const keys = d.keys || [];
+  window.__lastExportData = {
+    headers: ["Activation Key","Package","Devices","Customer","Status","Created Date","Expiry Date"],
+    rows: keys.map(function(k){
+      return {
+        id: k.key_hint,
+        cols: [k.key_hint, k.plan_name || k.plan_id || (k.duration_days + "d"), k.device_ids || (k.device_count + "/" + k.max_devices), k.customer_name || k.creator_username || k.owner_id || "-", k.status, (k.created_at || "").slice(0,10), (k.expires_at || "").slice(0,10)]
+      };
+    })
+  };
+  const itemsHtml = keys.map(function(k){
     const kid = esc(k.key_hint);
     const isDisabledOrRevoked = (k.status === "DISABLED" || k.status === "REVOKED");
-    return "<tr>"
-      + "<td><input type='checkbox' class='row-chk' data-id='" + kid + "' onchange='toggleRowSel(this.dataset.id,this.checked)'></td>"
-      + "<td><b>" + kid + "</b></td>"
-      + "<td>" + esc(k.plan_name || k.plan_id || (k.duration_days + "d")) + "</td>"
-      + "<td>" + esc(k.device_ids || (k.device_count + "/" + k.max_devices + " devices")) + "</td>"
-      + "<td>" + esc(k.customer_name || k.creator_username || k.owner_id || "-") + "</td>"
-      + "<td>" + badgeFor(k.status) + "</td>"
-      + "<td>" + esc((k.created_at || "").slice(0,10)) + "</td>"
-      + "<td>" + esc((k.expires_at || "").slice(0,10)) + "</td>"
-      + "<td><div style='display:flex;flex-wrap:wrap;gap:4px;min-width:260px'>"
+    return "<div class='item'>"
+      + "<div class='item-top'>"
+      + "<div class='item-title'>"
+      + "<input type='checkbox' class='row-chk' data-id='" + kid + "' onchange='toggleRowSel(this.dataset.id,this.checked)'>"
+      + "<b>" + kid + "</b> " + badgeFor(k.status)
+      + "</div>"
+      + "<div class='muted'>Created: " + esc((k.created_at || "").slice(0,10)) + " | Expiry: <b>" + esc((k.expires_at || "").slice(0,10)) + "</b></div>"
+      + "</div>"
+      + "<div class='muted' style='margin-top:6px'>Package: <b>" + esc(k.plan_name || k.plan_id || (k.duration_days + "d")) + "</b> | Devices: " + esc(k.device_ids || (k.device_count + "/" + k.max_devices + " devices")) + " | Customer/Owner: " + esc(k.customer_name || k.creator_username || k.owner_id || "-") + "</div>"
+      + "<div class='item-actions'>"
       + "<button type='button' class='secondary' onclick=\\"copyKey('" + kid + "')\\">Copy</button>"
       + "<button type='button' onclick=\\"viewKeyDetail('" + kid + "')\\">View Details</button>"
       + (isDisabledOrRevoked
@@ -1312,13 +1330,13 @@ async function renderKeysPage(target){
             + "<button type='button' class='secondary' onclick=\\"keyStatusAction('" + kid + "','REVOKE',false)\\">Revoke</button>")
       + "<button type='button' onclick=\\"openValidityModal('" + kid + "')\\">Reset / Edit Validity</button>"
       + "<button type='button' class='danger' onclick=\\"runBulk('KEYS','DELETE',['" + kid + "'])\\">Delete</button>"
-      + "</div></td></tr>";
-  }).join("") || "<tr><td colspan='9' class='muted'>No activation keys found.</td></tr>";
+      + "</div></div>";
+  }).join("") || "<div class='item muted'>No activation keys found.</div>";
 
   target.innerHTML = "<div class='panel'>" + renderModuleHeader("Activation Key Management", "keys", "Manage activation keys, Enable/Disable status, and Reset / Edit Validity.")
     + (currentAdminPage === "key_list" ? renderFilterBar([["","All Statuses"],["ACTIVE","Active"],["DISABLED","Disabled"],["PROVISIONAL","Provisional"],["EXPIRED","Expired"],["REVOKED","Revoked"]]) : renderFilterBar([]))
     + renderBulkBar("KEYS", ["ENABLE","DISABLE","DELETE","PERM_DELETE","EXPORT"])
-    + "<div class='table-wrap'><table><thead><tr><th><input id='chkSelectAll' type='checkbox' onchange='toggleSelectAllRows(this.checked)'></th><th>Activation Key</th><th>Package</th><th>Device ID</th><th>Customer</th><th>Status</th><th>Created Date</th><th>Expiry Date</th><th>Actions</th></tr></thead><tbody>" + rowsHtml + "</tbody></table></div>"
+    + "<div class='vlist'>" + itemsHtml + "</div>"
     + renderPager(d.pagination) + "</div>";
   updateBulkCount();
 }
@@ -1578,20 +1596,29 @@ async function editKeyModal(key){
 async function renderKeyRequestsPage(target){
   const q = buildListQuery();
   const d = await request("/admin/key-requests?" + q.toString());
-  const rows = (d.requests || []).map(function(r){
+  const reqs = d.requests || [];
+  window.__lastExportData = {
+    headers: ["Request ID","Customer","Package","Device ID","Status","Date"],
+    rows: reqs.map(function(r){ return { id: r.id, cols: [r.id, r.customer_ref || r.requester_id || "-", r.plan_name, r.device_id || "-", r.status, (r.created_at || "").slice(0,10)] }; })
+  };
+  const itemsHtml = reqs.map(function(r){
     const id = esc(r.id);
-    return "<tr><td><input type='checkbox' class='row-chk' data-id='" + id + "' onchange='toggleRowSel(this.dataset.id,this.checked)'></td>"
-      + "<td><b>" + id + "</b></td><td>" + esc(r.customer_ref || r.requester_id || "-") + "</td><td>" + esc(r.plan_name) + "</td>"
-      + "<td>" + esc(r.device_id || "-") + "</td><td>" + badgeFor(r.status) + "</td><td>" + esc((r.created_at || "").slice(0,10)) + "</td>"
-      + "<td style='white-space:nowrap'>"
+    return "<div class='item'>"
+      + "<div class='item-top'>"
+      + "<div class='item-title'><input type='checkbox' class='row-chk' data-id='" + id + "' onchange='toggleRowSel(this.dataset.id,this.checked)'> <b>" + id + "</b> " + badgeFor(r.status) + "</div>"
+      + "<div class='muted'>" + esc((r.created_at || "").slice(0,10)) + "</div>"
+      + "</div>"
+      + "<div class='muted' style='margin-top:6px'>Customer: <b>" + esc(r.customer_ref || r.requester_id || "-") + "</b> | Package: " + esc(r.plan_name) + " | Device: " + esc(r.device_id || "-") + "</div>"
+      + "<div class='item-actions'>"
       + (r.status === "PENDING" ? "<button type='button' class='green' onclick=\\"runBulk('KEY_REQUESTS','APPROVE',['" + id + "'])\\">Approve</button><button type='button' class='warn' onclick=\\"runBulk('KEY_REQUESTS','CANCEL',['" + id + "'])\\">Cancel</button>" : "")
-      + "<button type='button' class='danger' onclick=\\"runBulk('KEY_REQUESTS','DELETE',['" + id + "'])\\">Delete</button></td></tr>";
-  }).join("") || "<tr><td colspan='8' class='muted'>No key requests found.</td></tr>";
+      + "<button type='button' class='danger' onclick=\\"runBulk('KEY_REQUESTS','DELETE',['" + id + "'])\\">Delete</button>"
+      + "</div></div>";
+  }).join("") || "<div class='item muted'>No key requests found.</div>";
 
   target.innerHTML = "<div class='panel'>" + renderModuleHeader("Activation Key Management", "keys", "Approve, cancel, or archive public key requests.")
     + renderFilterBar([["","All Statuses"],["PENDING","Pending"],["APPROVED","Approved"],["CANCELLED","Cancelled"]])
     + renderBulkBar("KEY_REQUESTS", ["APPROVE","CANCEL","DELETE","PERM_DELETE","EXPORT"])
-    + "<div class='table-wrap'><table><thead><tr><th><input id='chkSelectAll' type='checkbox' onchange='toggleSelectAllRows(this.checked)'></th><th>Request ID</th><th>Customer</th><th>Package</th><th>Device ID</th><th>Status</th><th>Date</th><th>Actions</th></tr></thead><tbody>" + rows + "</tbody></table></div>"
+    + "<div class='vlist'>" + itemsHtml + "</div>"
     + renderPager(d.pagination) + "</div>";
   updateBulkCount();
 }
@@ -1599,11 +1626,15 @@ async function renderKeyRequestsPage(target){
 async function renderKeyHistoryPage(target){
   const q = buildListQuery();
   const d = await request("/admin/key-transactions?" + q.toString());
-  const rows = (d.transactions || []).map(function(t){
-    return "<tr><td>" + esc(t.action_type) + "</td><td><b>" + esc(t.key_hint) + "</b></td><td>" + esc(t.plan_name || "-") + "</td><td>" + esc(t.owner_name || t.owner_id) + "</td><td>" + esc(t.note) + "</td><td>" + esc((t.created_at || "").slice(0,19).replace("T"," ")) + "</td></tr>";
-  }).join("") || "<tr><td colspan='6' class='muted'>No activation key history records.</td></tr>";
+  const itemsHtml = (d.transactions || []).map(function(t){
+    return "<div class='item'>"
+      + "<div class='item-top'><div><b>" + esc(t.action_type) + "</b> &mdash; <b>" + esc(t.key_hint) + "</b></div>"
+      + "<div class='muted'>" + esc((t.created_at || "").slice(0,19).replace("T"," ")) + "</div></div>"
+      + "<div class='muted' style='margin-top:5px'>Package: " + esc(t.plan_name || "-") + " | Actor/Owner: " + esc(t.owner_name || t.owner_id) + (t.note ? " | " + esc(t.note) : "") + "</div>"
+      + "</div>";
+  }).join("") || "<div class='item muted'>No activation key history records.</div>";
   target.innerHTML = "<div class='panel'>" + renderModuleHeader("Activation Key Management", "keys", "Audit trail of key creations, status updates, resets, and validity changes.") + renderFilterBar([])
-    + "<div class='table-wrap'><table><thead><tr><th>Action</th><th>Key</th><th>Package</th><th>Actor/Owner</th><th>Details</th><th>Date</th></tr></thead><tbody>" + rows + "</tbody></table></div>"
+    + "<div class='vlist'>" + itemsHtml + "</div>"
     + renderPager(d.pagination) + "</div>";
 }
 
@@ -1635,27 +1666,32 @@ async function submitNewPackage(){
 async function renderPackagesPage(target, editMode){
   const q = buildListQuery();
   const d = await request("/admin/packages?" + q.toString());
-  const rows = (d.packages || []).map(function(p){
+  const pkgs = d.packages || [];
+  window.__lastExportData = {
+    headers: ["Package Name","Duration","Price","Currency","Status","Updated Date"],
+    rows: pkgs.map(function(p){ return { id: p.id, cols: [p.name, p.durationDays + " Days", p.price, p.currency, p.active ? "ACTIVE" : "DISABLED", (p.updatedAt || "").slice(0,10)] }; })
+  };
+  const itemsHtml = pkgs.map(function(p){
     const id = esc(p.id);
-    return "<tr><td><input type='checkbox' class='row-chk' data-id='" + id + "' onchange='toggleRowSel(this.dataset.id,this.checked)'></td>"
-      + "<td><b>" + esc(p.name) + "</b>" + (p.description ? "<div class='muted'>" + esc(p.description) + "</div>" : "") + "</td>"
-      + "<td>" + p.durationDays + " Days</td>"
-      + "<td><b>" + fmtCurr(p.currency) + p.price + "</b> " + esc(p.currency) + "</td>"
-      + "<td>" + badgeFor(p.active ? "ACTIVE" : "DISABLED") + "</td>"
-      + "<td>" + esc((p.updatedAt || "").slice(0,10)) + "</td>"
-      + "<td style='white-space:nowrap'>"
+    return "<div class='item'>"
+      + "<div class='item-top'>"
+      + "<div class='item-title'><input type='checkbox' class='row-chk' data-id='" + id + "' onchange='toggleRowSel(this.dataset.id,this.checked)'> <b>" + esc(p.name) + "</b> " + badgeFor(p.active ? "ACTIVE" : "DISABLED") + "</div>"
+      + "<div class='muted'>Updated: " + esc((p.updatedAt || "").slice(0,10)) + "</div>"
+      + "</div>"
+      + "<div class='muted' style='margin-top:6px'>Duration: <b>" + p.durationDays + " Days</b> | Price: <b>" + fmtCurr(p.currency) + p.price + " " + esc(p.currency) + "</b>" + (p.description ? " | " + esc(p.description) : "") + "</div>"
+      + "<div class='item-actions'>"
       + "<button type='button' onclick=\\"openEditPackageModal('" + id + "')\\">Edit</button>"
       + "<button type='button' class='" + (p.active ? "warn" : "green") + "' onclick=\\"togglePkgActive('" + id + "'," + (!p.active) + ")\\">" + (p.active ? "Disable" : "Enable") + "</button>"
       + "<button type='button' class='danger' onclick=\\"runBulk('PACKAGES','DELETE',['" + id + "'])\\">Delete</button>"
-      + "</td></tr>";
-  }).join("") || "<tr><td colspan='7' class='muted'>No packages found.</td></tr>";
+      + "</div></div>";
+  }).join("") || "<div class='item muted'>No packages found.</div>";
 
   target.innerHTML = "<div class='panel'>" + renderModuleHeader("Package Management", "packages", editMode ? "Edit live package pricing, duration, and visibility." : "Manage live packages shown on the Public Buy page.")
     + renderFilterBar([["","All"],["ACTIVE","Active"],["DISABLED","Disabled"]], "<button type='button' class='green' onclick=\\"openAdminPage('pkg_create')\\">+ New Package</button>")
     + renderBulkBar("PACKAGES", ["DELETE","PERM_DELETE","EXPORT"])
-    + "<div class='table-wrap'><table><thead><tr><th><input id='chkSelectAll' type='checkbox' onchange='toggleSelectAllRows(this.checked)'></th><th>Package Name</th><th>Duration</th><th>Price</th><th>Status</th><th>Updated Date</th><th>Actions</th></tr></thead><tbody>" + rows + "</tbody></table></div>"
+    + "<div class='vlist'>" + itemsHtml + "</div>"
     + renderPager(d.pagination) + "</div>";
-  cachedPlans = d.packages || [];
+  cachedPlans = pkgs;
   updateBulkCount();
 }
 
@@ -1689,11 +1725,15 @@ async function togglePkgActive(id, active){
 async function renderPackageHistoryPage(target){
   const q = buildListQuery();
   const d = await request("/admin/packages/history?" + q.toString());
-  const rows = (d.history || []).map(function(h){
-    return "<tr><td><b>" + esc(h.package_name) + "</b></td><td>" + esc(h.action) + "</td><td>" + fmtCurr(h.currency) + h.price + " / " + h.duration_days + "d</td><td>" + esc(h.actor) + "</td><td>" + esc((h.created_at || "").slice(0,19).replace("T"," ")) + "</td></tr>";
-  }).join("") || "<tr><td colspan='5' class='muted'>No package history yet.</td></tr>";
+  const itemsHtml = (d.history || []).map(function(h){
+    return "<div class='item'>"
+      + "<div class='item-top'><div><b>" + esc(h.package_name) + "</b> &mdash; <span class='badge'>" + esc(h.action) + "</span></div>"
+      + "<div class='muted'>" + esc((h.created_at || "").slice(0,19).replace("T"," ")) + "</div></div>"
+      + "<div class='muted' style='margin-top:5px'>Snapshot: <b>" + fmtCurr(h.currency) + h.price + "</b> / " + h.duration_days + "d | Actor: " + esc(h.actor) + "</div>"
+      + "</div>";
+  }).join("") || "<div class='item muted'>No package history yet.</div>";
   target.innerHTML = "<div class='panel'>" + renderModuleHeader("Package Management", "packages", "History of package creations, price/duration edits, and toggles.") + renderFilterBar([])
-    + "<div class='table-wrap'><table><thead><tr><th>Package</th><th>Action</th><th>Snapshot</th><th>Actor</th><th>Date</th></tr></thead><tbody>" + rows + "</tbody></table></div>"
+    + "<div class='vlist'>" + itemsHtml + "</div>"
     + renderPager(d.pagination) + "</div>";
 }
 
@@ -1706,46 +1746,47 @@ async function renderPaymentsPage(target){
   else if(currentAdminPage === "pay_rejected") q.set("view", "rejected");
 
   const d = await request("/admin/purchases?" + q.toString());
+  const purchases = d.purchases || [];
   const isAiPage = currentAdminPage === "pay_ai";
-  const rows = (d.purchases || []).map(function(p){
+  window.__lastExportData = {
+    headers: ["Order ID","Customer / Device","Package","Amount","UTR / Txn ID","Payment Status","AI Result","Date"],
+    rows: purchases.map(function(p){ return { id: p.orderId, cols: [p.orderId, p.customerRef || p.deviceId, p.packageName, fmtCurr(p.currency) + p.amount, p.upiTxnRef || "-", p.paymentStatus, p.verificationResult || "-", (p.createdAt || "").slice(0,10)] }; })
+  };
+  const itemsHtml = purchases.map(function(p){
     const id = esc(p.orderId);
     if(isAiPage){
-      return "<tr><td><input type='checkbox' class='row-chk' data-id='" + id + "' onchange='toggleRowSel(this.dataset.id,this.checked)'></td>"
-        + "<td><b>" + id + "</b><div class='muted'>" + esc(p.customerRef || p.deviceId) + "</div></td>"
-        + "<td>" + esc(p.packageName) + "<br><b>" + fmtCurr(p.currency) + p.amount + "</b></td>"
-        + "<td>" + esc(p.upiTxnRef || "-") + "<div class='muted'>" + esc((p.paymentDate + " " + p.paymentTime).trim() || "-") + "</div></td>"
-        + "<td>Conf: <b>" + (p.verificationConfidence || 0) + "%</b><br>Manip: <b>" + (p.manipulationScore || 0) + "%</b></td>"
-        + "<td>" + badgeFor(p.verificationResult) + "<div class='muted'>" + esc(p.generatedKeyHint || "No key") + "</div></td>"
-        + "<td style='white-space:nowrap'>"
+      return "<div class='item'>"
+        + "<div class='item-top'>"
+        + "<div class='item-title'><input type='checkbox' class='row-chk' data-id='" + id + "' onchange='toggleRowSel(this.dataset.id,this.checked)'> <b>" + id + "</b> " + badgeFor(p.verificationResult) + " " + badgeFor(p.paymentStatus) + "</div>"
+        + "<div class='muted'>" + esc((p.createdAt || "").slice(0,10)) + "</div>"
+        + "</div>"
+        + "<div class='muted' style='margin-top:6px'>Customer: <b>" + esc(p.customerRef || p.deviceId) + "</b> | Package: " + esc(p.packageName) + " (<b>" + fmtCurr(p.currency) + p.amount + "</b>) | Key: " + esc(p.generatedKeyHint || "No key") + "</div>"
+        + "<div class='muted' style='margin-top:4px'>UTR: <b>" + esc(p.upiTxnRef || "-") + "</b> (" + esc((p.paymentDate + " " + p.paymentTime).trim() || "-") + ") | AI Conf: <b>" + (p.verificationConfidence || 0) + "%</b> | Manip: <b>" + (p.manipulationScore || 0) + "%</b></div>"
+        + "<div class='item-actions'>"
         + "<button type='button' onclick=\\"openAiPaymentInspector('" + id + "')\\">View AI &amp; Zoom</button>"
         + (p.paymentStatus !== "Successful" ? "<button type='button' class='green' onclick=\\"adminOrderAction('" + id + "','APPROVE')\\">Approve</button>" : "")
         + (p.paymentStatus !== "Rejected" ? "<button type='button' class='warn' onclick=\\"adminOrderAction('" + id + "','REJECT')\\">Reject</button>" : "")
         + "<button type='button' class='danger' onclick=\\"runBulk('PAYMENTS','DELETE',['" + id + "'])\\">Delete</button>"
-        + "</td></tr>";
+        + "</div></div>";
     }
-    return "<tr><td><input type='checkbox' class='row-chk' data-id='" + id + "' onchange='toggleRowSel(this.dataset.id,this.checked)'></td>"
-      + "<td>" + esc(p.customerRef || p.deviceId) + "</td>"
-      + "<td><b>" + id + "</b></td>"
-      + "<td><b>" + fmtCurr(p.currency) + p.amount + "</b></td>"
-      + "<td>" + esc(p.upiTxnRef || "-") + "</td>"
-      + "<td>" + badgeFor(p.paymentStatus) + " " + (p.verificationResult !== "NONE" ? badgeFor(p.verificationResult) : "") + "</td>"
-      + "<td>" + esc((p.createdAt || "").slice(0,10)) + "</td>"
-      + "<td style='white-space:nowrap'>"
+    return "<div class='item'>"
+      + "<div class='item-top'>"
+      + "<div class='item-title'><input type='checkbox' class='row-chk' data-id='" + id + "' onchange='toggleRowSel(this.dataset.id,this.checked)'> <b>" + id + "</b> " + badgeFor(p.paymentStatus) + (p.verificationResult && p.verificationResult !== "NONE" ? " " + badgeFor(p.verificationResult) : "") + "</div>"
+      + "<div class='muted'>" + esc((p.createdAt || "").slice(0,10)) + "</div>"
+      + "</div>"
+      + "<div class='muted' style='margin-top:6px'>Customer: <b>" + esc(p.customerRef || p.deviceId) + "</b> | Package: " + esc(p.packageName) + " | Amount: <b>" + fmtCurr(p.currency) + p.amount + "</b> | Txn ID: " + esc(p.upiTxnRef || "-") + "</div>"
+      + "<div class='item-actions'>"
       + "<button type='button' onclick=\\"openAiPaymentInspector('" + id + "')\\">View Details</button>"
       + (p.paymentStatus !== "Successful" && p.paymentStatus !== "Cancelled" ? "<button type='button' class='green' onclick=\\"adminOrderAction('" + id + "','APPROVE')\\">Approve</button>" : "")
       + (p.paymentStatus === "Pending" || p.verificationResult === "REVIEW REQUIRED" ? "<button type='button' class='warn' onclick=\\"adminOrderAction('" + id + "','CANCEL')\\">Cancel</button>" : "")
       + "<button type='button' class='danger' onclick=\\"runBulk('PAYMENTS','DELETE',['" + id + "'])\\">Delete</button>"
-      + "</td></tr>";
-  }).join("") || "<tr><td colspan='8' class='muted'>No matching payment records.</td></tr>";
-
-  const headCols = isAiPage
-    ? "<th>Order / Customer</th><th>Package &amp; Amount</th><th>UTR &amp; Txn Time</th><th>AI Scores</th><th>Status &amp; Key</th><th>Actions</th>"
-    : "<th>Customer</th><th>Order ID</th><th>Amount</th><th>Transaction ID</th><th>Status</th><th>Date</th><th>Actions</th>";
+      + "</div></div>";
+  }).join("") || "<div class='item muted'>No matching payment records.</div>";
 
   target.innerHTML = "<div class='panel'>" + renderModuleHeader("Payment Management", "payments", "Inspect UPI payment requests, AI screenshot forensics, and order approvals.")
     + renderFilterBar([["","All Statuses"],["Pending","Pending"],["VERIFIED","Verified"],["REVIEW REQUIRED","Review Required"],["Successful","Successful"],["Rejected","Rejected"],["Cancelled","Cancelled"],["Expired","Expired"]])
     + renderBulkBar("PAYMENTS", ["APPROVE","REJECT","CANCEL","DELETE","PERM_DELETE","EXPORT"])
-    + "<div class='table-wrap'><table><thead><tr><th><input id='chkSelectAll' type='checkbox' onchange='toggleSelectAllRows(this.checked)'></th>" + headCols + "</tr></thead><tbody>" + rows + "</tbody></table></div>"
+    + "<div class='vlist'>" + itemsHtml + "</div>"
     + renderPager(d.pagination) + "</div>";
   updateBulkCount();
 }
@@ -1870,20 +1911,32 @@ async function renderAppsPage(target){
   if(currentAdminPage === "app_published") q.set("publishedOnly", "1");
 
   const d = await request("/admin/apps?" + q.toString());
-  const rows = (d.releases || []).map(function(r){
+  const rels = d.releases || [];
+  window.__lastExportData = {
+    headers: ["App","Display Name","File Name","Type","Version","Size","Upload Date","Published","Download Enabled"],
+    rows: rels.map(function(r){ return { id: r.id, cols: [r.appName, r.displayName || r.fileName, r.fileName, r.fileType || r.mimeType, r.versionNumber || "-", fmtBytes(r.fileSize), (r.releasedAt || r.createdAt || "").slice(0,10), r.isPublished ? "PUBLISHED" : "UNPUBLISHED", r.downloadEnabled ? "ON" : "OFF"] }; })
+  };
+  const itemsHtml = rels.map(function(r){
     const id = esc(r.id);
     const dlUrl = "/api/apps/download?releaseId=" + encodeURIComponent(r.id);
     const inlineBtn = isPreviewableFile(r.mimeType, r.fileName)
       ? "<button type='button' class='secondary' onclick=\\"previewAppFileModal('" + id + "','" + esc(r.displayName || r.fileName) + "','" + esc(r.mimeType) + "','" + esc(r.fileName) + "',true)\\">Preview</button>"
       : "";
-    return "<tr><td><input type='checkbox' class='row-chk' data-id='" + id + "' onchange='toggleRowSel(this.dataset.id,this.checked)'></td>"
-      + "<td><span class='badge'>" + esc(r.appName) + "</span></td>"
-      + "<td><b>" + esc(r.displayName || r.fileName) + "</b><br><span class='muted'>" + esc(r.fileName) + (r.releaseNotes ? " &mdash; " + esc(r.releaseNotes) : "") + "</span></td>"
-      + "<td>" + esc(r.fileType || r.mimeType) + (r.versionNumber ? "<br><span class='muted'>v" + esc(r.versionNumber) + "</span>" : "") + "</td>"
-      + "<td>" + fmtBytes(r.fileSize) + "</td>"
-      + "<td>" + esc((r.releasedAt || r.createdAt || "").slice(0, 10)) + "</td>"
-      + "<td>" + badgeFor(r.isPublished ? "PUBLISHED" : "UNPUBLISHED") + " " + (r.downloadEnabled ? "<span class='badge badge-ok'>DL ON</span>" : "<span class='badge badge-err'>DL OFF</span>") + "</td>"
-      + "<td style='white-space:nowrap'>"
+    return "<div class='item'>"
+      + "<div class='item-top'>"
+      + "<div class='item-title'>"
+      + "<input type='checkbox' class='row-chk' data-id='" + id + "' onchange='toggleRowSel(this.dataset.id,this.checked)'>"
+      + "<span class='badge'>" + esc(r.appName) + "</span> "
+      + "<b>" + esc(r.displayName || r.fileName) + "</b> "
+      + badgeFor(r.isPublished ? "PUBLISHED" : "UNPUBLISHED") + " "
+      + (r.downloadEnabled ? "<span class='badge badge-ok'>DL ON</span>" : "<span class='badge badge-err'>DL OFF</span>")
+      + "</div>"
+      + "<div class='muted'>" + fmtBytes(r.fileSize) + " &bull; " + esc((r.releasedAt || r.createdAt || "").slice(0, 10)) + "</div>"
+      + "</div>"
+      + "<div class='muted' style='margin-top:6px'>File: <b>" + esc(r.fileName) + "</b> | Type: " + esc(r.fileType || r.mimeType)
+      + (r.versionNumber ? " | Version: <b>v" + esc(r.versionNumber) + "</b>" : "")
+      + (r.releaseNotes ? " &mdash; " + esc(r.releaseNotes) : "") + "</div>"
+      + "<div class='item-actions'>"
       + inlineBtn
       + "<a class='btn' href='" + dlUrl + "' download='" + esc(r.fileName) + "'>Download</a>"
       + "<button type='button' class='secondary' onclick=\\"openEditAppModal('" + id + "')\\">Edit</button>"
@@ -1891,10 +1944,10 @@ async function renderAppsPage(target){
       + "<button type='button' class='" + (r.isPublished ? "warn" : "green") + "' onclick=\\"appReleaseAction('" + id + "','" + (r.isPublished ? "UNPUBLISH" : "PUBLISH") + "')\\">" + (r.isPublished ? "Unpublish" : "Publish") + "</button>"
       + "<button type='button' class='secondary' onclick=\\"appReleaseAction('" + id + "','TOGGLE_DL'," + (!r.downloadEnabled) + ")\\">" + (r.downloadEnabled ? "Disable DL" : "Enable DL") + "</button>"
       + "<button type='button' class='danger' onclick=\\"runBulk('APPS','DELETE',['" + id + "'])\\">Delete</button>"
-      + "</td></tr>";
-  }).join("") || "<tr><td colspan='8' class='muted'>No files uploaded in this view yet. Click + ADD FILE (+) to upload.</td></tr>";
+      + "</div></div>";
+  }).join("") || "<div class='item muted'>No files uploaded in this view yet. Click + ADD FILE (+) to upload.</div>";
 
-  window.__lastAppReleases = d.releases || [];
+  window.__lastAppReleases = rels;
   const addSlot = fixedSlot || "ULTRA_LOADER";
   const slotBtns = fixedSlot
     ? "<button type='button' class='green' onclick=\\"openAddFileForm('" + addSlot + "')\\">+ ADD FILE (+)</button>"
@@ -1905,7 +1958,7 @@ async function renderAppsPage(target){
   target.innerHTML = "<div class='panel'>" + renderModuleHeader("Application Management", "apps", "Manage ULTRA LOADER and VPN APP files, previews, replacements, and customer downloads.")
     + renderFilterBar(slotFilterOpts, slotBtns)
     + renderBulkBar("APPS", ["DELETE","PERM_DELETE","EXPORT"])
-    + "<div class='table-wrap'><table><thead><tr><th><input id='chkSelectAll' type='checkbox' onchange='toggleSelectAllRows(this.checked)'></th><th>App</th><th>Display Name &amp; File</th><th>Type / Version</th><th>Size</th><th>Upload Date</th><th>Status</th><th>Actions</th></tr></thead><tbody>" + rows + "</tbody></table></div>"
+    + "<div class='vlist'>" + itemsHtml + "</div>"
     + renderPager(d.pagination) + "</div>";
   updateBulkCount();
 }
@@ -2065,22 +2118,30 @@ async function appReleaseAction(id, action, downloadEnabled){
 async function renderCustomersPage(target){
   const q = buildListQuery();
   const d = await request("/admin/customers?" + q.toString());
-  const rows = (d.customers || []).map(function(c){
-    return "<tr><td><b>" + esc(c.customerName || c.deviceId) + "</b></td><td>" + esc(c.deviceId) + "</td><td>" + (c.orderCount || 0) + "</td><td>" + (c.keyCount || 0) + "</td><td>₹" + (c.totalSpent || 0) + "</td><td>" + esc((c.lastSeen || "").slice(0,19).replace("T"," ")) + "</td></tr>";
-  }).join("") || "<tr><td colspan='6' class='muted'>No customers found.</td></tr>";
-  target.innerHTML = "<div class='panel'>" + renderModuleHeader("Customer & Device Management", "customers", "Inspect registered customers, total orders, and activation keys.") + renderFilterBar([])
-    + "<div class='table-wrap'><table><thead><tr><th>Customer</th><th>Primary Device ID</th><th>Orders</th><th>Keys</th><th>Paid Total</th><th>Last Activity</th></tr></thead><tbody>" + rows + "</tbody></table></div>"
+  const itemsHtml = (d.customers || []).map(function(c){
+    return "<div class='item'>"
+      + "<div class='item-top'><div><b>" + esc(c.customerName || c.deviceId) + "</b></div>"
+      + "<div class='muted'>Last Seen: " + esc((c.lastSeen || "").slice(0,19).replace("T"," ")) + "</div></div>"
+      + "<div class='muted' style='margin-top:5px'>Primary Device ID: <b>" + esc(c.deviceId) + "</b> | Orders: <b>" + (c.orderCount || 0) + "</b> | Keys: <b>" + (c.keyCount || 0) + "</b> | Paid Total: <b>₹" + (c.totalSpent || 0) + "</b></div>"
+      + "</div>";
+  }).join("") || "<div class='item muted'>No customers found.</div>";
+  target.innerHTML = "<div class='panel'>" + renderModuleHeader("Customer Management", "customers", "Inspect registered customers, total orders, and activation keys.") + renderFilterBar([])
+    + "<div class='vlist'>" + itemsHtml + "</div>"
     + renderPager(d.pagination) + "</div>";
 }
 
 async function renderDevicesPage(target){
   const q = buildListQuery();
   const d = await request("/admin/devices?" + q.toString());
-  const rows = (d.devices || []).map(function(x){
-    return "<tr><td><b>" + esc(x.device_id) + "</b></td><td>" + esc((x.device_name + " " + x.device_model).trim() || "-") + "</td><td>" + esc(x.key_hint || "-") + "</td><td>" + esc(x.os_version || "-") + "</td><td>" + esc((x.last_seen || "").slice(0,19).replace("T"," ")) + "</td></tr>";
-  }).join("") || "<tr><td colspan='5' class='muted'>No connected devices.</td></tr>";
-  target.innerHTML = "<div class='panel'>" + renderModuleHeader("Customer & Device Management", "customers", "Monitor active Android device bindings and last seen telemetry.") + renderFilterBar([])
-    + "<div class='table-wrap'><table><thead><tr><th>Device ID</th><th>Device</th><th>Activation Key</th><th>OS</th><th>Last Seen</th></tr></thead><tbody>" + rows + "</tbody></table></div>"
+  const itemsHtml = (d.devices || []).map(function(x){
+    return "<div class='item'>"
+      + "<div class='item-top'><div><b>" + esc(x.device_id) + "</b> (" + esc((x.device_name + " " + x.device_model).trim() || "-") + ")</div>"
+      + "<div class='muted'>Last Seen: " + esc((x.last_seen || "").slice(0,19).replace("T"," ")) + "</div></div>"
+      + "<div class='muted' style='margin-top:5px'>Activation Key: <b>" + esc(x.key_hint || "-") + "</b> | OS: " + esc(x.os_version || "-") + "</div>"
+      + "</div>";
+  }).join("") || "<div class='item muted'>No connected devices.</div>";
+  target.innerHTML = "<div class='panel'>" + renderModuleHeader("Device Management", "customers", "Monitor bound Android devices and last seen records.") + renderFilterBar([])
+    + "<div class='vlist'>" + itemsHtml + "</div>"
     + renderPager(d.pagination) + "</div>";
 }
 
@@ -2090,29 +2151,38 @@ async function renderSubadminsPage(target){
     request("/admin/wallet/transactions")
   ]);
   cachedSubs = d.subadmins || [];
-  const rows = cachedSubs.map(function(s){
+  const itemsHtml = cachedSubs.map(function(s){
     const sid = esc(s.id);
     const uname = esc(s.username);
-    return "<tr><td><b>" + uname + "</b></td><td>$" + s.balance + "</td><td>" + s.total_keys + " (" + s.active_keys + " active)</td><td>" + badgeFor(s.active ? "ACTIVE" : "DISABLED") + "</td>"
-      + "<td><div style='display:flex;flex-wrap:wrap;gap:4px;min-width:300px'>"
+    return "<div class='item'>"
+      + "<div class='item-top'>"
+      + "<div class='item-title'><b>" + uname + "</b> " + badgeFor(s.active ? "ACTIVE" : "DISABLED") + "</div>"
+      + "<div>Balance: <b style='color:var(--green2)'>$" + s.balance + "</b></div>"
+      + "</div>"
+      + "<div class='muted' style='margin-top:5px'>Keys: <b>" + s.total_keys + "</b> (" + s.active_keys + " active)</div>"
+      + "<div class='item-actions'>"
       + "<button type='button' onclick=\\"openSubWalletModal('" + sid + "','" + uname + "','add')\\">+ Balance</button>"
       + "<button type='button' class='secondary' onclick=\\"openSubWalletModal('" + sid + "','" + uname + "','deduct')\\">- Deduct</button>"
       + "<button type='button' class='secondary' onclick=\\"openSubResetPasswordModal('" + sid + "','" + uname + "')\\">Reset Password</button>"
       + "<button type='button' class='secondary' onclick=\\"openSubPricingModal('" + sid + "','" + uname + "')\\">Custom Pricing</button>"
       + "<button type='button' class='" + (s.active ? "warn" : "green") + "' onclick=\\"toggleSubAct('" + sid + "'," + (!s.active) + ")\\">" + (s.active ? "Disable" : "Enable") + "</button>"
       + "<button type='button' class='danger' onclick=\\"delSub('" + sid + "','" + uname + "')\\">Delete</button>"
-      + "</div></td></tr>";
-  }).join("") || "<tr><td colspan='5' class='muted'>No subadmins created yet.</td></tr>";
+      + "</div></div>";
+  }).join("") || "<div class='item muted'>No subadmins created yet.</div>";
 
-  const wRows = (wtx.transactions || []).slice(0, 30).map(function(t){
-    return "<tr><td><b>" + esc(t.username || t.username_snapshot || t.subadmin_id) + "</b></td><td>" + esc(t.type) + "</td><td><b>$" + t.amount + "</b></td><td>$" + (t.balance_before || 0) + " &rarr; $" + (t.balance_after || 0) + "</td><td>" + esc(t.note || "-") + "</td><td>" + esc((t.created_at || "").slice(0,19).replace("T"," ")) + "</td></tr>";
-  }).join("") || "<tr><td colspan='6' class='muted'>No wallet transactions recorded yet.</td></tr>";
+  const wItems = (wtx.transactions || []).slice(0, 30).map(function(t){
+    return "<div class='item'>"
+      + "<div class='item-top'><div><b>" + esc(t.username || t.username_snapshot || t.subadmin_id) + "</b> &mdash; <span class='badge'>" + esc(t.type) + "</span> <b>$" + t.amount + "</b></div>"
+      + "<div class='muted'>" + esc((t.created_at || "").slice(0,19).replace("T"," ")) + "</div></div>"
+      + "<div class='muted' style='margin-top:4px'>Balance: $" + (t.balance_before || 0) + " &rarr; $" + (t.balance_after || 0) + (t.note ? " | " + esc(t.note) : "") + "</div>"
+      + "</div>";
+  }).join("") || "<div class='item muted'>No wallet transactions recorded yet.</div>";
 
   target.innerHTML = "<div class='panel'>" + renderModuleHeader("Sub Admin Management", "subadmins", "Create subadmins, manage wallet credits, enable/disable accounts, reset passwords, and set custom pricing.")
     + "<div class='grid'><input id='newuser' placeholder='New subadmin username'><input id='newpass' type='password' placeholder='Password (8+ chars)'><button type='button' class='green' onclick='createSub()'>Create Subadmin</button></div><p id='submsg' class='msg'></p>"
-    + "<div class='table-wrap'><table><thead><tr><th>Username</th><th>Balance</th><th>Keys</th><th>Status</th><th>Actions</th></tr></thead><tbody>" + rows + "</tbody></table></div>"
+    + "<div class='vlist'>" + itemsHtml + "</div>"
     + "<h3 style='margin-top:18px'>Recent Subadmin Wallet Transactions</h3>"
-    + "<div class='table-wrap'><table><thead><tr><th>Subadmin</th><th>Type</th><th>Amount</th><th>Balance Change</th><th>Note</th><th>Date</th></tr></thead><tbody>" + wRows + "</tbody></table></div>"
+    + "<div class='vlist'>" + wItems + "</div>"
     + "</div>";
 }
 
@@ -2226,11 +2296,15 @@ async function confirmDelSub(id){
 async function renderLogsPage(target, title){
   const q = buildListQuery();
   const d = await request("/admin/activity-logs?" + q.toString());
-  const rows = (d.logs || []).map(function(l){
-    return "<tr><td><b>" + esc(l.module) + "</b></td><td>" + esc(l.action) + "</td><td>" + esc(l.actor) + "</td><td>" + esc(l.summary) + "</td><td>" + esc((l.created_at || "").slice(0,19).replace("T"," ")) + "</td></tr>";
-  }).join("") || "<tr><td colspan='5' class='muted'>No activity logs yet.</td></tr>";
+  const itemsHtml = (d.logs || []).map(function(l){
+    return "<div class='item'>"
+      + "<div class='item-top'><div><b>[" + esc(l.module) + "] " + esc(l.action) + "</b> &bull; Actor: " + esc(l.actor) + "</div>"
+      + "<div class='muted'>" + esc((l.created_at || "").slice(0,19).replace("T"," ")) + "</div></div>"
+      + "<div class='muted' style='margin-top:5px'>" + esc(l.summary) + "</div>"
+      + "</div>";
+  }).join("") || "<div class='item muted'>No activity logs yet.</div>";
   target.innerHTML = "<div class='panel'>" + renderModuleHeader("Activity Logs & Deleted Records", "logs", title) + renderFilterBar([])
-    + "<div class='table-wrap'><table><thead><tr><th>Module</th><th>Action</th><th>Actor</th><th>Summary</th><th>Date</th></tr></thead><tbody>" + rows + "</tbody></table></div>"
+    + "<div class='vlist'>" + itemsHtml + "</div>"
     + renderPager(d.pagination) + "</div>";
 }
 
@@ -2238,17 +2312,22 @@ async function renderDeletedRecordsPage(target){
   const q = buildListQuery();
   const d = await request("/admin/deleted-records?" + q.toString());
   const items = d.records || [];
-  const rows = items.map(function(r){
+  const itemsHtml = items.map(function(r){
     const tok = esc(r.entityType + ":" + r.id);
-    return "<tr><td><input type='checkbox' class='row-chk' data-id='" + tok + "' onchange='toggleRowSel(this.dataset.id,this.checked)'></td>"
-      + "<td><span class='badge'>" + esc(r.entityType) + "</span></td><td><b>" + esc(r.label) + "</b></td><td>" + esc(r.detail) + "</td><td>" + esc((r.deletedAt || "").slice(0,19).replace("T"," ")) + "</td>"
-      + "<td style='white-space:nowrap'>"
+    return "<div class='item'>"
+      + "<div class='item-top'>"
+      + "<div class='item-title'><input type='checkbox' class='row-chk' data-id='" + tok + "' onchange='toggleRowSel(this.dataset.id,this.checked)'> <span class='badge'>" + esc(r.entityType) + "</span> <b>" + esc(r.label) + "</b></div>"
+      + "<div class='muted'>Deleted: " + esc((r.deletedAt || "").slice(0,19).replace("T"," ")) + "</div>"
+      + "</div>"
+      + "<div class='muted' style='margin-top:5px'>" + esc(r.detail) + "</div>"
+      + "<div class='item-actions'>"
       + "<button type='button' class='green' onclick=\\"restoreOneDeleted('" + esc(r.entityType) + "','" + esc(r.id) + "')\\">Restore</button>"
-      + "<button type='button' class='danger' onclick=\\"confirmPermDelete('" + esc(r.entityType) + "',['" + esc(r.id) + "'])\\">Permanent Delete</button></td></tr>";
-  }).join("") || "<tr><td colspan='6' class='muted'>Trash is empty — no deleted records.</td></tr>";
+      + "<button type='button' class='danger' onclick=\\"confirmPermDelete('" + esc(r.entityType) + "',['" + esc(r.id) + "'])\\">Permanent Delete</button>"
+      + "</div></div>";
+  }).join("") || "<div class='item muted'>Trash is empty — no deleted records.</div>";
   target.innerHTML = "<div class='panel'>" + renderModuleHeader("Activity Logs & Deleted Records", "logs", "Deleted items stay hidden from active lists. Restore or permanently delete eligible records.")
     + renderFilterBar([["","All Types"],["KEYS","Activation Keys"],["PAYMENTS","Payment Orders"],["PACKAGES","Packages"],["APPS","App Releases"],["KEY_REQUESTS","Key Requests"]])
-    + "<div class='table-wrap'><table><thead><tr><th><input id='chkSelectAll' type='checkbox' onchange='toggleSelectAllRows(this.checked)'></th><th>Type</th><th>Record</th><th>Details</th><th>Deleted At</th><th>Actions</th></tr></thead><tbody>" + rows + "</tbody></table></div>"
+    + "<div class='vlist'>" + itemsHtml + "</div>"
     + renderPager(d.pagination) + "</div>";
 }
 
@@ -2257,25 +2336,61 @@ async function restoreOneDeleted(entityType, id){
   showToast("Record restored"); renderAdminPage();
 }
 
-async function renderSystemSettingsPage(target){
-  const [s, u, f] = await Promise.all([
-    request("/admin/settings/system"),
-    request("/admin/update"),
-    request("/admin/flash")
-  ]);
-  const cfg = s.settings || {};
-  target.innerHTML = ""
-    + "<div class='panel'>" + renderModuleHeader("System Settings & App Config", "settings", "Configure AI verification rules, global pricing, OTA app updates, and flash pop-up notices.")
-    + "<h3>AI Verification &amp; Key Pricing</h3>"
-    + "<div class='grid'>"
-    + "<div><label>AI Verification Confidence Threshold (%)</label><input id='setConf' type='number' min='40' max='99' value='" + esc(cfg.ai_confidence_threshold || 75) + "'></div>"
-    + "<div><label>Payment Timestamp Tolerance (seconds)</label><input id='setTol' type='number' min='30' max='900' value='" + esc(cfg.payment_time_tolerance_sec || 120) + "'></div>"
-    + "<div><label>Legacy Global Key Price</label><input id='setKeyPrice' type='number' min='0' value='" + esc(cfg.key_price || 200) + "'></div>"
+async function renderFlashPage(target){
+  const f = await request("/admin/flash");
+  target.innerHTML = "<div class='panel'>"
+    + renderModuleHeader("Flash Message Management", "config", "Manage the in-app Flash Pop-up Notice and optional APK/ZIP release attachment.")
+    + "<h3>Flash Pop-up Notice Manager</h3>"
+    + "<label><input id='flActive' type='checkbox'" + (f.active ? " checked" : "") + "> Enable Flash Pop-up Notice</label>"
+    + "<label>Notice Title</label><input id='flTitle' value='" + esc(f.title || "") + "' placeholder='Notice heading'>"
+    + "<label>Notice Message</label><textarea id='flMsg' placeholder='Enter pop-up announcement message...'>" + esc(f.message || "") + "</textarea>"
+    + "<label>Optional GitHub Release Attachment URL (.apk / .zip)</label><input id='flUrl' value='" + esc(f.fileUrl || "") + "' placeholder='https://github.com/.../releases/download/...'>"
+    + "<label>Attachment File Name (Optional)</label><input id='flFileName' value='" + esc(f.fileName || "") + "' placeholder='Auto-detected from URL or upload'>"
+    + (f.githubUploadConfigured
+        ? "<div class='item' style='margin-top:10px'><label style='margin-top:0'>Upload .apk / .zip to GitHub Flash Release</label><input id='flUploadFile' type='file' accept='.apk,.zip'><button type='button' class='secondary' onclick='uploadFlashAttachment()'>Upload Attachment</button><span id='flUploadMsg' class='msg'></span></div>"
+        : "")
+    + "<div class='item-actions' style='margin-top:10px'>"
+    + "<button type='button' class='green' onclick='saveFlashConfig()'>Save Flash Notice</button>"
+    + "<button type='button' class='secondary' onclick='clearFlashAttachment()'>Clear Attachment</button>"
     + "</div>"
-    + "<button type='button' class='green' onclick='saveSystemSettings()'>Save System Settings</button>"
-    + "<p id='sysSetMsg' class='msg'></p></div>"
+    + (f.updatedAt ? "<div class='muted' style='margin-top:6px'>Last updated: " + esc(fmtUtcShort(f.updatedAt)) + "</div>" : "")
+    + "<p id='flSaveMsg' class='msg'></p></div>";
+}
 
-    + "<div class='panel'><h3>In-App OTA Update Configuration</h3>"
+function clearFlashAttachment(){
+  if($("flUrl")) $("flUrl").value = "";
+  if($("flFileName")) $("flFileName").value = "";
+}
+
+async function uploadFlashAttachment(){
+  const file = $("flUploadFile")?.files?.[0];
+  const msg = $("flUploadMsg");
+  if(!file){ if(msg) msg.textContent = " Select an .apk or .zip file first."; return; }
+  if(msg) msg.textContent = " Uploading...";
+  try{
+    const form = new FormData();
+    form.append("file", file, file.name);
+    const r = await fetch("/api/admin/flash/upload", {
+      method: "POST",
+      headers: { "Authorization": "Bearer " + token },
+      body: form
+    });
+    const d = await r.json();
+    if(!r.ok || !d.ok) throw Error(d.error || "Upload failed");
+    if($("flUrl")) $("flUrl").value = d.fileUrl || "";
+    if($("flFileName")) $("flFileName").value = d.fileName || "";
+    if(msg) msg.textContent = " Uploaded: " + (d.fileName || "");
+    showToast("Flash attachment uploaded");
+  }catch(e){
+    if(msg) msg.textContent = " " + e.message;
+  }
+}
+
+async function renderUpdatesPage(target){
+  const u = await request("/admin/update");
+  target.innerHTML = "<div class='panel'>"
+    + renderModuleHeader("App Update Management", "config", "Configure In-App OTA Update metadata served to Android devices.")
+    + "<h3>In-App OTA Update Configuration</h3>"
     + "<div class='grid'>"
     + "<div><label>Version Code</label><input id='updVerCode' type='number' min='1' value='" + esc(u.versionCode || 1) + "'></div>"
     + "<div><label>Version Name</label><input id='updVerName' value='" + esc(u.versionName || "1.0") + "'></div>"
@@ -2284,15 +2399,23 @@ async function renderSystemSettingsPage(target){
     + "<label>Update Message / Changelog</label><textarea id='updMsg'>" + esc(u.message || "") + "</textarea>"
     + "<label><input id='updForce' type='checkbox'" + (u.forceUpdate ? " checked" : "") + "> Force Update</label><br>"
     + "<button type='button' class='green' onclick='saveAppUpdateConfig()'>Save App Update Config</button>"
-    + "<p id='updSaveMsg' class='msg'></p></div>"
+    + (u.updatedAt ? "<div class='muted' style='margin-top:6px'>Last updated: " + esc(fmtUtcShort(u.updatedAt)) + "</div>" : "")
+    + "<p id='updSaveMsg' class='msg'></p></div>";
+}
 
-    + "<div class='panel'><h3>Flash Pop-up Notice Manager</h3>"
-    + "<label><input id='flActive' type='checkbox'" + (f.active ? " checked" : "") + "> Enable Flash Pop-up Notice</label>"
-    + "<label>Notice Title</label><input id='flTitle' value='" + esc(f.title || "") + "'>"
-    + "<label>Notice Message</label><textarea id='flMsg'>" + esc(f.message || "") + "</textarea>"
-    + "<label>Optional GitHub Release Attachment URL (.apk / .zip)</label><input id='flUrl' value='" + esc(f.fileUrl || "") + "' placeholder='https://github.com/.../releases/download/...'>"
-    + "<button type='button' class='green' onclick='saveFlashConfig()'>Save Flash Notice</button>"
-    + "<p id='flSaveMsg' class='msg'></p></div>";
+async function renderSystemSettingsPage(target){
+  const s = await request("/admin/settings/system");
+  const cfg = s.settings || {};
+  target.innerHTML = ""
+    + "<div class='panel'>" + renderModuleHeader("System Settings & App Config", "config", "Configure AI verification rules and global key pricing.")
+    + "<h3>AI Verification &amp; Key Pricing</h3>"
+    + "<div class='grid'>"
+    + "<div><label>AI Verification Confidence Threshold (%)</label><input id='setConf' type='number' min='40' max='99' value='" + esc(cfg.ai_confidence_threshold || 75) + "'></div>"
+    + "<div><label>Payment Timestamp Tolerance (seconds)</label><input id='setTol' type='number' min='30' max='900' value='" + esc(cfg.payment_time_tolerance_sec || 120) + "'></div>"
+    + "<div><label>Legacy Global Key Price</label><input id='setKeyPrice' type='number' min='0' value='" + esc(cfg.key_price || 200) + "'></div>"
+    + "</div>"
+    + "<button type='button' class='green' onclick='saveSystemSettings()'>Save System Settings</button>"
+    + "<p id='sysSetMsg' class='msg'></p></div>";
 }
 
 async function saveSystemSettings(){
@@ -2327,7 +2450,8 @@ async function saveFlashConfig(){
       active: $("flActive").checked,
       title: $("flTitle").value.trim(),
       message: $("flMsg").value.trim(),
-      fileUrl: $("flUrl").value.trim()
+      fileUrl: ($("flUrl")?.value || "").trim(),
+      fileName: ($("flFileName")?.value || "").trim()
     });
     showToast("Flash notice saved");
     if($("flSaveMsg")) $("flSaveMsg").textContent = "Saved flash notice.";
