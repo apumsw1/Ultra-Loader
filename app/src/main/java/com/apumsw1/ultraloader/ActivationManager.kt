@@ -946,11 +946,19 @@ object ActivationManager {
 
     internal fun openPurchaseScreen(activity: Activity) {
         try {
-            activity.startActivity(Intent(activity, PackagePurchaseActivity::class.java))
-        } catch (_: Exception) {
+            val url = "https://ultra-loader.ultraloader.workers.dev"
+            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
+            intent.setPackage("com.android.chrome")
+            try {
+                activity.startActivity(intent)
+            } catch (_: Exception) {
+                val fallbackIntent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
+                activity.startActivity(fallbackIntent)
+            }
+        } catch (e: Exception) {
             Toast.makeText(
                 activity,
-                "Unable to open package purchase page",
+                "Unable to open buy activation key page in browser",
                 Toast.LENGTH_LONG
             ).show()
         }
