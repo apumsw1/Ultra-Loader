@@ -100,7 +100,7 @@ CREATE TABLE IF NOT EXISTS payment_orders (
   amount INTEGER NOT NULL,
   currency TEXT NOT NULL DEFAULT 'INR',
   payment_method TEXT NOT NULL,
-  recipient_upi TEXT NOT NULL DEFAULT '9339310095@ybl',
+  recipient_upi TEXT NOT NULL DEFAULT '8116598478-2@ybl',
   verification_mode TEXT NOT NULL DEFAULT 'UPI_ADMIN_CONFIRM',
   payment_status TEXT NOT NULL DEFAULT 'Pending',
   activation_status TEXT NOT NULL DEFAULT 'Pending',

@@ -1,0 +1,128 @@
+import { cleanStr } from "./forensics.js";
+
+export function generateSubAdminApplicationPdf(appData) {
+  const appId = cleanStr(appData.appId || "APP-000000", 60);
+  const firstName = cleanStr(appData.firstName, 80);
+  const lastName = cleanStr(appData.lastName, 80);
+  const username = cleanStr(appData.username, 80);
+  const mobile = cleanStr(appData.mobileNumber, 40);
+  const whatsapp = cleanStr(appData.whatsappNumber, 40);
+  const dob = cleanStr(appData.dateOfBirth, 30);
+  const country = cleanStr(appData.country, 60);
+  const location = cleanStr(appData.location || "Not Provided", 120);
+  const regDate = cleanStr(appData.createdAt || new Date().toISOString(), 40);
+  const mobileVer = cleanStr(appData.mobileVerificationStatus || "UNVERIFIED", 30);
+  const whatsappVer = cleanStr(appData.whatsappVerificationStatus || "UNVERIFIED", 30);
+  const status = cleanStr(appData.applicationStatus || "PENDING", 30);
+
+  // We build a clean, valid PDF 1.4 document stream containing text and tables
+  const lines = [
+    "%PDF-1.4",
+    "1 0 obj",
+    "<< /Type /Catalog /Pages 2 0 R >>",
+    "endobj",
+    "2 0 obj",
+    "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+    "endobj",
+    "3 0 obj",
+    "<< /Type /Page /Parent 2 0 R /Resources 4 0 R /MediaBox [0 0 595 842] /Contents 5 0 R >>",
+    "endobj",
+    "4 0 obj",
+    "<< /Font << /F1 6 0 R /F2 7 0 R >> >>",
+    "endobj",
+    "6 0 obj",
+    "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+    "endobj",
+    "7 0 obj",
+    "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>",
+    "endobj",
+    "5 0 obj",
+    "<< /Length 2650 >>",
+    "stream",
+    "BT",
+    "/F2 16 Tf",
+    "50 800 Td",
+    "(ULTRA LOADER -- SUB ADMIN APPLICATION FORM) Tj",
+    "0 -22 Td",
+    "/F1 10 Tf",
+    `(Application ID: ${appId} | Status: ${status}) Tj`,
+    "0 -25 Td",
+    "/F2 12 Tf",
+    "(=== 1. BENGALI INSTRUCTIONS ===) Tj",
+    "0 -16 Td",
+    "/F1 9 Tf",
+    "(Apnar Sub Admin Registration somponno hoyeche. Nirdeshguli folon korun:) Tj",
+    "0 -14 Td",
+    "(1. Ei Application Form PDF download korun.) Tj",
+    "0 -14 Td",
+    "(2. Nicher WhatsApp Group button-e click kore amader WhatsApp Group-e প্রবেশ korun.) Tj",
+    "0 -14 Td",
+    "(3. Group-e giye download kora PDF file-ti upload korun.) Tj",
+    "0 -14 Td",
+    "(4. Main Admin apnar application jayach kore Approve ba Reject korben.) Tj",
+    "0 -22 Td",
+    "/F2 12 Tf",
+    "(=== 2. HINDI INSTRUCTIONS ===) Tj",
+    "0 -16 Td",
+    "/F1 9 Tf",
+    "(Aapka Sub Admin Registration safaltapoorvak pura ho gaya hai. Nirdeshon ka palan karein:) Tj",
+    "0 -14 Td",
+    "(1. Apna Application Form PDF download karein.) Tj",
+    "0 -14 Td",
+    "(2. WhatsApp Group me download ki gayi PDF file upload karein aur send karein.) Tj",
+    "0 -14 Td",
+    "(3. Main Admin aapke application ki jaanch karke Approve ya Reject karenge.) Tj",
+    "0 -22 Td",
+    "/F2 12 Tf",
+    "(=== 3. ENGLISH INSTRUCTIONS ===) Tj",
+    "0 -16 Td",
+    "/F1 9 Tf",
+    "(Your Sub Admin Registration has been completed successfully. Please follow:) Tj",
+    "0 -14 Td",
+    "(1. Download your Application Form PDF.) Tj",
+    "0 -14 Td",
+    "(2. Open the official WhatsApp Group and upload/send this PDF file.) Tj",
+    "0 -14 Td",
+    "(3. Main Admin will review your application and Approve or Reject it.) Tj",
+    "0 -28 Td",
+    "/F2 13 Tf",
+    "(=== 4. APPLICANT DETAILS ===) Tj",
+    "0 -18 Td",
+    "/F1 10 Tf",
+    `First Name: ${firstName}   Last Name: ${lastName} Tj`,
+    "0 -16 Td",
+    `Username / Advisor Name: ${username} Tj`,
+    "0 -16 Td",
+    `Mobile Number: ${mobile} [${mobileVer}] Tj`,
+    "0 -16 Td",
+    `WhatsApp Number: ${whatsapp} [${whatsappVer}] Tj`,
+    "0 -16 Td",
+    `Date of Birth: ${dob}   Country: ${country} Tj`,
+    "0 -16 Td",
+    `Location / Address: ${location} Tj`,
+    "0 -16 Td",
+    `Registration Date & Time: ${regDate} Tj`,
+    "0 -16 Td",
+    `Application Status: ${status} Tj`,
+    "ET",
+    "endstream",
+    "endobj",
+    "xref",
+    "0 8",
+    "0000000000 65535 f ",
+    "0000000009 00000 n ",
+    "0000000058 00000 n ",
+    "0000000115 00000 n ",
+    "0000000215 00000 n ",
+    "0000000300 00000 n ",
+    "0000003050 00000 n ",
+    "0000003120 00000 n ",
+    "trailer",
+    "<< /Size 8 /Root 1 0 R >>",
+    "startxref",
+    "3200",
+    "%%EOF"
+  ];
+
+  return lines.join("\n");
+}

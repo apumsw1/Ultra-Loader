@@ -11,7 +11,7 @@ import java.util.Locale
 
 object PaymentPurchaseSupport {
     const val BASE_API_URL = "https://ultra-loader.ultraloader.workers.dev"
-    const val OWNER_UPI_ID = "9339310095@ybl"
+    const val OWNER_UPI_ID = "8116598478-2@ybl"
     const val PACKAGE_PHONEPE = "com.phonepe.app"
     const val PACKAGE_GPAY = "com.google.android.apps.nbu.paisa.user"
     const val METHOD_PHONEPE = "PHONEPE"

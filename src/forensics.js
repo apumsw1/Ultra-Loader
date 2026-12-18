@@ -1,4 +1,4 @@
-export const OWNER_UPI_ID = "9339310095@ybl";
+export const OWNER_UPI_ID = "8116598478-2@ybl";
 export const MAX_SCREENSHOT_BYTES = 1536 * 1024; // 1.5 MB full resolution
 export const MIN_SCREENSHOT_BYTES = 32;
 export const MIN_SCREENSHOT_DIM = 150;

@@ -131,6 +131,11 @@ button:disabled{opacity:.55;cursor:not-allowed}
     <h3>3. Buy Activation Key</h3>
     <p class="muted">Purchase an activation key directly via UPI / QR payment with automatic AI screenshot verification. No login required.</p>
     <button id="openPublicBuyBtn" type="button" class="green" onclick="openPublicBuy()">BUY ACTIVATION KEY</button>
+
+    <hr style="border:0;border-top:1px solid #263b5a;margin:14px 0">
+    <h3>4. Sub Admin Registration &amp; Signup</h3>
+    <p class="muted">Apply to become an authorized Sub Admin with mobile &amp; WhatsApp verification, application PDF generation, and wallet balance top-up.</p>
+    <button type="button" class="warn" onclick="openSubadminSignupModal()">SUB ADMIN SIGNUP (Apply Now)</button>
   </section>
 
   <!-- 2. EXISTING ACTIVATION KEY SECTION + PUBLIC BUY WORKFLOW -->
@@ -2167,45 +2172,183 @@ async function renderDevicesPage(target){
     + renderPager(d.pagination) + "</div>";
 }
 
+let adminSubTab = "apps";
+
 async function renderSubadminsPage(target){
-  const [d, wtx] = await Promise.all([
-    request("/admin/subadmins"),
-    request("/admin/wallet/transactions")
+  const [appsRes, subsRes, balReqRes, wtxRes, loginsRes, groupRes] = await Promise.all([
+    request("/admin/subadmins/applications").catch(()=>({applications:[]})),
+    request("/admin/subadmins").catch(()=>({subadmins:[]})),
+    request("/admin/subadmins/balance-requests").catch(()=>({balanceRequests:[]})),
+    request("/admin/wallet/transactions").catch(()=>({transactions:[]})),
+    request("/admin/subadmins/login-history").catch(()=>({loginHistory:[]})),
+    request("/admin/settings/whatsapp-group").catch(()=>({whatsappGroupUrl:""}))
   ]);
-  cachedSubs = d.subadmins || [];
-  const itemsHtml = cachedSubs.map(function(s){
-    const sid = esc(s.id);
-    const uname = esc(s.username);
-    return "<div class='item'>"
-      + "<div class='item-top'>"
-      + "<div class='item-title'><b>" + uname + "</b> " + badgeFor(s.active ? "ACTIVE" : "DISABLED") + "</div>"
-      + "<div>Balance: <b style='color:var(--green2)'>$" + s.balance + "</b></div>"
+
+  const apps = appsRes.applications || [];
+  const subs = subsRes.subadmins || [];
+  const balReqs = balReqRes.balanceRequests || [];
+  const wtx = wtxRes.transactions || [];
+  const logins = loginsRes.loginHistory || [];
+  const groupUrl = groupRes.whatsappGroupUrl || "https://chat.whatsapp.com/LuwhqlOricn7spjB7fPM6s?s=sh&p=a&iam=2";
+
+  const subtabs = [
+    ["apps", "1. Applications (" + apps.length + ")"],
+    ["accounts", "2. Accounts (" + subs.length + ")"],
+    ["bal_reqs", "3. Balance Requests (" + balReqs.length + ")"],
+    ["wallet_tx", "4. Wallet Transactions"],
+    ["keys", "5. Key Inventory"],
+    ["pricing", "6. Pricing Overrides"],
+    ["whatsapp", "7. WhatsApp Group Link"],
+    ["logins", "8. Login History"],
+    ["create", "9. Create Sub Admin"]
+  ];
+
+  let subtabHtml = "<div class='subtab-bar'>" + subtabs.map(function(st){
+    return "<button type='button' class='subtab-btn" + (adminSubTab === st[0] ? " active" : "") + "' onclick=\\"adminSubTab='" + st[0] + "';renderAdminPage()\\">" + st[1] + "</button>";
+  }).join("") + "</div>";
+
+  let contentHtml = "";
+
+  if(adminSubTab === "apps"){
+    contentHtml = "<h3>Sub Admin Registration Applications</h3>"
+      + (apps.map(function(a){
+          return "<div class='item'>"
+            + "<div class='item-top'>"
+            + "<div><b>" + esc(a.first_name) + " " + esc(a.last_name) + "</b> (@" + esc(a.username) + ") " + badgeFor(a.application_status) + "</div>"
+            + "<div class='muted'>" + esc((a.created_at || "").slice(0,19).replace("T"," ")) + "</div>"
+            + "</div>"
+            + "<div class='muted' style='margin-top:6px'>Mobile: <b>" + esc(a.mobile_number) + "</b> | WhatsApp: <b>" + esc(a.whatsapp_number) + "</b> | DOB: " + esc(a.date_of_birth) + " | Country: " + esc(a.country) + "</div>"
+            + "<div class='item-actions' style='margin-top:8px'>"
+            + (a.application_status === "PENDING" || a.application_status === "APPLICANT_CONFIRMED"
+                ? "<button type='button' class='green' onclick=\\"reviewSubApp('" + esc(a.id) + "','APPROVE')\\">Approve Application</button>"
+                  + "<button type='button' class='danger' onclick=\\"reviewSubApp('" + esc(a.id) + "','REJECT')\\">Reject Application</button>"
+                : "")
+            + "<a class='btn secondary' href='/api/subadmin/application/pdf?applicationId=" + encodeURIComponent(a.id) + "&token=" + encodeURIComponent(a.pdf_token_hash || "") + "' target='_blank'>View PDF</a>"
+            + "</div></div>";
+        }).join("") || "<div class='item muted'>No subadmin registration applications found.</div>");
+  }else if(adminSubTab === "accounts"){
+    contentHtml = "<h3>Sub Admin Accounts</h3>"
+      + (subs.map(function(s){
+          const sid = esc(s.id);
+          const uname = esc(s.username);
+          return "<div class='item'>"
+            + "<div class='item-top'>"
+            + "<div class='item-title'><b>" + uname + "</b> (@" + esc(s.first_name || "") + ") " + badgeFor(s.active ? "ACTIVE" : "DISABLED") + "</div>"
+            + "<div>Balance: <b style='color:var(--green2)'>$" + s.balance + "</b></div>"
+            + "</div>"
+            + "<div class='muted' style='margin-top:4px'>Mobile: " + esc(s.mobile_number) + " | Keys: <b>" + (s.total_keys || 0) + "</b></div>"
+            + "<div class='item-actions'>"
+            + "<button type='button' onclick=\\"openSubWalletModal('" + sid + "','" + uname + "','add')\\">+ Balance</button>"
+            + "<button type='button' class='secondary' onclick=\\"openSubWalletModal('" + sid + "','" + uname + "','deduct')\\">- Deduct</button>"
+            + "<button type='button' class='secondary' onclick=\\"openSubResetPasswordModal('" + sid + "','" + uname + "')\\">Reset Password</button>"
+            + "<button type='button' class='secondary' onclick=\\"openSubPricingModal('" + sid + "','" + uname + "')\\">Custom Pricing</button>"
+            + "<button type='button' class='" + (s.active ? "warn" : "green") + "' onclick=\\"toggleSubAct('" + sid + "'," + (!s.active) + ")\\">" + (s.active ? "Disable" : "Enable") + "</button>"
+            + "<button type='button' class='danger' onclick=\\"delSub('" + sid + "','" + uname + "')\\">Delete</button>"
+            + "</div></div>";
+        }).join("") || "<div class='item muted'>No subadmin accounts created yet.</div>");
+  }else if(adminSubTab === "bal_reqs"){
+    contentHtml = "<h3>Sub Admin Wallet Top-Up Requests (Pay to 8116598478-2@ybl)</h3>"
+      + (balReqs.map(function(r){
+          const rid = esc(r.id);
+          const isPend = r.status === "PENDING_REVIEW";
+          return "<div class='item'>"
+            + "<div class='item-top'>"
+            + "<div><b>@" + esc(r.username) + "</b> &mdash; Amount: <b style='color:var(--green2)'>₹" + r.amount + "</b> " + badgeFor(r.status) + "</div>"
+            + "<div class='muted'>" + esc((r.created_at || "").slice(0,19).replace("T"," ")) + "</div>"
+            + "</div>"
+            + "<div class='muted' style='margin-top:4px'>UTR / Ref: <b>" + esc(r.utr_ref || "None") + "</b> | Recipient UPI: " + esc(r.recipient_upi) + "</div>"
+            + (r.screenshot_id ? "<div style='margin-top:6px'><button type='button' class='secondary' onclick=\\"viewScreenshotModal('" + esc(r.screenshot_id) + "')\\">View Payment Screenshot</button></div>" : "")
+            + (isPend
+                ? "<div class='item-actions' style='margin-top:8px'>"
+                  + "<button type='button' class='green' onclick=\\"reviewBalReq('" + rid + "','APPROVE')\\">Approve &amp; Credit Wallet</button>"
+                  + "<button type='button' class='danger' onclick=\\"reviewBalReq('" + rid + "','REJECT')\\">Reject Request</button>"
+                  + "</div>"
+                : "")
+            + "</div>";
+        }).join("") || "<div class='item muted'>No balance top-up requests found.</div>");
+  }else if(adminSubTab === "wallet_tx"){
+    contentHtml = "<h3>Sub Admin Wallet Transactions</h3>"
+      + (wtx.map(function(t){
+          return "<div class='item'>"
+            + "<div class='item-top'><div><b>" + esc(t.username || t.username_snapshot || t.subadmin_id) + "</b> &mdash; <span class='badge'>" + esc(t.type) + "</span> <b>$" + t.amount + "</b></div>"
+            + "<div class='muted'>" + esc((t.created_at || "").slice(0,19).replace("T"," ")) + "</div></div>"
+            + "<div class='muted' style='margin-top:4px'>Balance: $" + (t.balance_before || 0) + " &rarr; $" + (t.balance_after || 0) + (t.note ? " | " + esc(t.note) : "") + "</div>"
+            + "</div>";
+        }).join("") || "<div class='item muted'>No wallet transactions recorded.</div>");
+  }else if(adminSubTab === "keys"){
+    contentHtml = "<h3>Sub Admin Key Inventory</h3><p class='muted'>View activation keys generated and owned by subadmins across the platform.</p>";
+  }else if(adminSubTab === "pricing"){
+    contentHtml = "<h3>Sub Admin Pricing Overrides</h3><p class='muted'>Manage custom per-subadmin pricing rules for packages.</p>";
+  }else if(adminSubTab === "whatsapp"){
+    contentHtml = "<h3>WhatsApp Group Invite Link Configuration</h3>"
+      + "<label>Sub Admin WhatsApp Group Invite URL</label>"
+      + "<input id='adminWaGroupUrl' value='" + esc(groupUrl) + "' placeholder='https://chat.whatsapp.com/...'>"
+      + "<button type='button' class='green' onclick='saveAdminWaGroup()'>Save WhatsApp Group Link</button>"
+      + "<p id='adminWaMsg' class='msg'></p>";
+  }else if(adminSubTab === "logins"){
+    contentHtml = "<h3>Sub Admin Login History</h3>"
+      + (logins.map(function(l){
+          return "<div class='item'>"
+            + "<div class='item-top'><div><b>@" + esc(l.username) + "</b> " + badgeFor(l.status) + "</div>"
+            + "<div class='muted'>" + esc((l.created_at || "").slice(0,19).replace("T"," ")) + "</div></div>"
+            + "<div class='muted' style='margin-top:4px'>IP: " + esc(l.ip_address || "Unknown") + " | User Agent: " + esc(l.user_agent || "") + "</div>"
+            + "</div>";
+        }).join("") || "<div class='item muted'>No login history recorded yet.</div>");
+  }else if(adminSubTab === "create"){
+    contentHtml = "<h3>Create Sub Admin Manually</h3>"
+      + "<div class='grid'>"
+      + "<input id='newuser' placeholder='Subadmin username'>"
+      + "<input id='newpass' type='password' placeholder='Password (8+ chars)'>"
       + "</div>"
-      + "<div class='muted' style='margin-top:5px'>Keys: <b>" + s.total_keys + "</b> (" + s.active_keys + " active)</div>"
-      + "<div class='item-actions'>"
-      + "<button type='button' onclick=\\"openSubWalletModal('" + sid + "','" + uname + "','add')\\">+ Balance</button>"
-      + "<button type='button' class='secondary' onclick=\\"openSubWalletModal('" + sid + "','" + uname + "','deduct')\\">- Deduct</button>"
-      + "<button type='button' class='secondary' onclick=\\"openSubResetPasswordModal('" + sid + "','" + uname + "')\\">Reset Password</button>"
-      + "<button type='button' class='secondary' onclick=\\"openSubPricingModal('" + sid + "','" + uname + "')\\">Custom Pricing</button>"
-      + "<button type='button' class='" + (s.active ? "warn" : "green") + "' onclick=\\"toggleSubAct('" + sid + "'," + (!s.active) + ")\\">" + (s.active ? "Disable" : "Enable") + "</button>"
-      + "<button type='button' class='danger' onclick=\\"delSub('" + sid + "','" + uname + "')\\">Delete</button>"
-      + "</div></div>";
-  }).join("") || "<div class='item muted'>No subadmins created yet.</div>";
+      + "<button type='button' class='green' onclick='createSub()'>Create Subadmin Account</button>"
+      + "<p id='submsg' class='msg'></p>";
+  }
 
-  const wItems = (wtx.transactions || []).slice(0, 30).map(function(t){
-    return "<div class='item'>"
-      + "<div class='item-top'><div><b>" + esc(t.username || t.username_snapshot || t.subadmin_id) + "</b> &mdash; <span class='badge'>" + esc(t.type) + "</span> <b>$" + t.amount + "</b></div>"
-      + "<div class='muted'>" + esc((t.created_at || "").slice(0,19).replace("T"," ")) + "</div></div>"
-      + "<div class='muted' style='margin-top:4px'>Balance: $" + (t.balance_before || 0) + " &rarr; $" + (t.balance_after || 0) + (t.note ? " | " + esc(t.note) : "") + "</div>"
-      + "</div>";
-  }).join("") || "<div class='item muted'>No wallet transactions recorded yet.</div>";
-
-  target.innerHTML = "<div class='panel'>" + renderModuleHeader("Sub Admin Management", "subadmins", "Create subadmins, manage wallet credits, enable/disable accounts, reset passwords, and set custom pricing.")
-    + "<div class='grid'><input id='newuser' placeholder='New subadmin username'><input id='newpass' type='password' placeholder='Password (8+ chars)'><button type='button' class='green' onclick='createSub()'>Create Subadmin</button></div><p id='submsg' class='msg'></p>"
-    + "<div class='vlist'>" + itemsHtml + "</div>"
-    + "<h3 style='margin-top:18px'>Recent Subadmin Wallet Transactions</h3>"
-    + "<div class='vlist'>" + wItems + "</div>"
+  target.innerHTML = "<div class='panel'>" + renderModuleHeader("Sub Admin Management", "subadmins", "Comprehensive Sub Admin system: registration applications, account statuses, balance top-up requests, wallet credits, and WhatsApp group settings.")
+    + subtabHtml
+    + contentHtml
     + "</div>";
+}
+
+async function reviewSubApp(applicationId, action){
+  const reason = action === "REJECT" ? prompt("Enter rejection reason (optional):") : "";
+  try{
+    const r = await request("/admin/subadmins/applications/review", "POST", { applicationId, action, reason });
+    if(!r.ok) throw Error(r.error || "Action failed");
+    showToast("Application " + (action === "APPROVE" ? "approved" : "rejected"));
+    renderAdminPage();
+  }catch(e){
+    alert(e.message);
+  }
+}
+
+async function reviewBalReq(requestId, action){
+  const adminNote = action === "REJECT" ? prompt("Enter rejection note (optional):") : prompt("Enter approval note (optional):") || "";
+  try{
+    const r = await request("/admin/subadmins/balance-requests/review", "POST", { requestId, action, adminNote });
+    if(!r.ok) throw Error(r.error || "Action failed");
+    showToast("Balance request " + (action === "APPROVE" ? "approved and credited" : "rejected"));
+    renderAdminPage();
+  }catch(e){
+    alert(e.message);
+  }
+}
+
+async function saveAdminWaGroup(){
+  const msg = document.getElementById("adminWaMsg");
+  const whatsappGroupUrl = document.getElementById("adminWaGroupUrl")?.value.trim() || "";
+  if(!whatsappGroupUrl.startsWith("https://chat.whatsapp.com/")){
+    if(msg) msg.textContent = "Valid https://chat.whatsapp.com/... invite link required";
+    return;
+  }
+  try{
+    const r = await request("/admin/settings/whatsapp-group", "POST", { whatsappGroupUrl });
+    if(!r.ok) throw Error(r.error || "Save failed");
+    showToast("WhatsApp group link saved successfully!");
+    if(msg) msg.textContent = "";
+  }catch(e){
+    if(msg) msg.textContent = e.message;
+  }
 }
 
 async function createSub(){

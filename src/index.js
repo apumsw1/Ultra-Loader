@@ -1,5 +1,10 @@
 import { ADMIN_PAGE } from "./ui.js";
 import {
+  handleSubadminSignupApi,
+  handleSubadminDashboardApi,
+  handleAdminSubadminExtensions
+} from "./subadmin.js";
+import {
   OWNER_UPI_ID,
   MAX_SCREENSHOT_BYTES,
   ORDER_WINDOW_MS,
@@ -756,6 +761,94 @@ async function init(db) {
     active INTEGER NOT NULL DEFAULT 1,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
+  )`).run();
+
+  await ensureColumn(db, "subadmins", "first_name", "TEXT NOT NULL DEFAULT ''");
+  await ensureColumn(db, "subadmins", "last_name", "TEXT NOT NULL DEFAULT ''");
+  await ensureColumn(db, "subadmins", "mobile_number", "TEXT NOT NULL DEFAULT ''");
+  await ensureColumn(db, "subadmins", "mobile_country_code", "TEXT NOT NULL DEFAULT '+91'");
+  await ensureColumn(db, "subadmins", "whatsapp_number", "TEXT NOT NULL DEFAULT ''");
+  await ensureColumn(db, "subadmins", "whatsapp_country_code", "TEXT NOT NULL DEFAULT '+91'");
+  await ensureColumn(db, "subadmins", "mobile_verification_status", "TEXT NOT NULL DEFAULT 'UNVERIFIED'");
+  await ensureColumn(db, "subadmins", "whatsapp_verification_status", "TEXT NOT NULL DEFAULT 'UNVERIFIED'");
+  await ensureColumn(db, "subadmins", "date_of_birth", "TEXT NOT NULL DEFAULT ''");
+  await ensureColumn(db, "subadmins", "country", "TEXT NOT NULL DEFAULT ''");
+  await ensureColumn(db, "subadmins", "location", "TEXT NOT NULL DEFAULT ''");
+  await ensureColumn(db, "subadmins", "approval_status", "TEXT NOT NULL DEFAULT 'PENDING'");
+  await ensureColumn(db, "subadmins", "account_status", "TEXT NOT NULL DEFAULT 'PENDING'");
+  await ensureColumn(db, "subadmins", "applicant_submission_status", "TEXT NOT NULL DEFAULT 'PENDING'");
+  await ensureColumn(db, "subadmins", "applicant_confirmed_at", "TEXT NOT NULL DEFAULT ''");
+  await ensureColumn(db, "subadmins", "approved_at", "TEXT NOT NULL DEFAULT ''");
+  await ensureColumn(db, "subadmins", "rejected_at", "TEXT NOT NULL DEFAULT ''");
+  await ensureColumn(db, "subadmins", "rejection_reason", "TEXT NOT NULL DEFAULT ''");
+
+  await db.prepare(`CREATE TABLE IF NOT EXISTS subadmin_signup_sessions (
+    id TEXT PRIMARY KEY,
+    mobile_number TEXT NOT NULL,
+    mobile_country_code TEXT NOT NULL DEFAULT '+91',
+    whatsapp_number TEXT NOT NULL,
+    whatsapp_country_code TEXT NOT NULL DEFAULT '+91',
+    same_as_mobile INTEGER NOT NULL DEFAULT 0,
+    mobile_verified INTEGER NOT NULL DEFAULT 0,
+    whatsapp_verified INTEGER NOT NULL DEFAULT 0,
+    expires_at TEXT NOT NULL,
+    consumed INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL
+  )`).run();
+
+  await db.prepare(`CREATE TABLE IF NOT EXISTS whatsapp_otps (
+    id TEXT PRIMARY KEY,
+    session_id TEXT NOT NULL,
+    whatsapp_number TEXT NOT NULL,
+    otp_hash TEXT NOT NULL,
+    expires_at TEXT NOT NULL,
+    attempt_count INTEGER NOT NULL DEFAULT 0,
+    max_attempts INTEGER NOT NULL DEFAULT 5,
+    status TEXT NOT NULL DEFAULT 'PENDING',
+    delivery_status TEXT NOT NULL DEFAULT 'PENDING',
+    delivery_error TEXT NOT NULL DEFAULT '',
+    meta_message_id TEXT NOT NULL DEFAULT '',
+    last_sent_at TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL
+  )`).run();
+
+  await db.prepare(`CREATE TABLE IF NOT EXISTS subadmin_applications (
+    id TEXT PRIMARY KEY,
+    subadmin_id TEXT NOT NULL,
+    application_status TEXT NOT NULL DEFAULT 'PENDING',
+    pdf_token_hash TEXT NOT NULL DEFAULT '',
+    registration_date TEXT NOT NULL,
+    review_date TEXT NOT NULL DEFAULT '',
+    reviewed_by TEXT NOT NULL DEFAULT '',
+    rejection_reason TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  )`).run();
+
+  await db.prepare(`CREATE TABLE IF NOT EXISTS subadmin_balance_requests (
+    id TEXT PRIMARY KEY,
+    subadmin_id TEXT NOT NULL,
+    amount INTEGER NOT NULL,
+    payment_method TEXT NOT NULL DEFAULT 'UPI',
+    recipient_upi TEXT NOT NULL DEFAULT '8116598478-2@ybl',
+    screenshot_id TEXT NOT NULL DEFAULT '',
+    utr_ref TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'PENDING_REVIEW',
+    admin_note TEXT NOT NULL DEFAULT '',
+    approved_by TEXT NOT NULL DEFAULT '',
+    approved_at TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  )`).run();
+
+  await db.prepare(`CREATE TABLE IF NOT EXISTS subadmin_login_history (
+    id TEXT PRIMARY KEY,
+    subadmin_id TEXT NOT NULL,
+    username TEXT NOT NULL DEFAULT '',
+    ip_address TEXT NOT NULL DEFAULT '',
+    user_agent TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'SUCCESS',
+    created_at TEXT NOT NULL
   )`).run();
 
   await db.prepare(`CREATE TABLE IF NOT EXISTS wallet_transactions (
@@ -5280,6 +5373,28 @@ export default {
 
       const db = env.ULTRA_LOADER;
       await init(db);
+
+      if (path.startsWith("/api/public/") || path.startsWith("/api/subadmin/signup/") || path.startsWith("/api/subadmin/username/") || path.startsWith("/api/subadmin/application/")) {
+        const res = await handleSubadminSignupApi(request, env, db, path, json);
+        if (res) return res;
+      }
+
+      if (path.startsWith("/api/admin/subadmins/") || path === "/api/admin/settings/whatsapp-group") {
+        const authPayload = await auth(request, env);
+        if (!authPayload || authPayload.role !== "admin") {
+          return json({ error: "Unauthorized admin access" }, 401);
+        }
+        const res = await handleAdminSubadminExtensions(request, env, db, path, json);
+        if (res) return res;
+      }
+
+      if (path.startsWith("/api/subadmin/")) {
+        const authPayload = await auth(request, env);
+        if (authPayload && authPayload.role === "subadmin") {
+          const res = await handleSubadminDashboardApi(request, env, db, path, json, authPayload);
+          if (res) return res;
+        }
+      }
 
       if (path === "/api/subadmin/login" && request.method === "POST") {
         return await subRoutes(request, env, db, path);
