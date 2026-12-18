@@ -508,3 +508,235 @@ test("2-9. Complete Incremental Pricing, Balance Validation, Idempotency, Reset,
   const fullKey1dHistory = await api(env, `/api/admin/key-transactions?key=${encodeURIComponent(key1d)}`, { token: adminToken });
   assert.equal(fullKey1dHistory.data.transactions.length, 4);
 });
+
+test("10. Live Package Sync, UPI Order Creation (9339310095@ybl), Client Signal Guard, Admin Confirm & Activation Sync", async () => {
+  const sqlite = new DatabaseSync(":memory:");
+  const env = makeEnv(sqlite);
+
+  const adminToken = (await api(env, "/api/admin/login", {
+    method: "POST",
+    body: { password: "admin-secret-password" }
+  })).data.token;
+
+  // Create a subadmin to verify RBAC isolation
+  await api(env, "/api/admin/subadmins", {
+    method: "POST",
+    token: adminToken,
+    body: { username: "subtest", password: "Password123!" }
+  });
+  const subToken = (await api(env, "/api/subadmin/login", {
+    method: "POST",
+    body: { username: "subtest", password: "Password123!" }
+  })).data.token;
+
+  // Subadmin & anonymous access to admin package/purchase endpoints MUST be rejected (401)
+  assert.equal((await api(env, "/api/admin/packages", { token: subToken })).status, 401);
+  assert.equal((await api(env, "/api/admin/purchases", { token: subToken })).status, 401);
+  assert.equal((await api(env, "/api/admin/purchases")).status, 401);
+
+  // Public GET /api/packages returns live packages and increments version when Main Admin updates
+  const initialPkgs = await api(env, "/api/packages");
+  assert.equal(initialPkgs.status, 200);
+  assert.equal(initialPkgs.data.upiId, "9339310095@ybl");
+  const v1 = initialPkgs.data.version;
+  assert.ok(initialPkgs.data.packages.length >= 6);
+
+  const createdPkg = await api(env, "/api/admin/packages", {
+    method: "POST",
+    token: adminToken,
+    body: {
+      name: "14 Days Cyber Pass",
+      durationDays: 14,
+      price: 249,
+      currency: "INR",
+      description: "High-speed portal & VPN pass",
+      active: true
+    }
+  });
+  assert.equal(createdPkg.status, 200);
+  assert.ok(createdPkg.data.version > v1);
+  const customPkgId = createdPkg.data.plan.id;
+
+  const afterAddPkgs = await api(env, "/api/packages");
+  assert.equal(afterAddPkgs.data.version, createdPkg.data.version);
+  assert.ok(afterAddPkgs.data.packages.some(p => p.id === customPkgId && p.price === 249 && p.currency === "INR"));
+
+  // Customer creates UPI order with PhonePe; tampered price & recipientUpi MUST be ignored server-side
+  const deviceId = "CUST-DEV-UPI-01";
+  const createOrder = await api(env, "/api/payments/create", {
+    method: "POST",
+    body: {
+      packageId: customPkgId,
+      deviceId,
+      paymentMethod: "PHONEPE",
+      price: 1,
+      amount: 1,
+      recipientUpi: "hacker@upi",
+      requestId: "cust-req-001"
+    }
+  });
+  assert.equal(createOrder.status, 200);
+  assert.equal(createOrder.data.amount, 249);
+  assert.equal(createOrder.data.currency, "INR");
+  assert.equal(createOrder.data.recipientUpi, "9339310095@ybl");
+  assert.equal(createOrder.data.paymentStatus, "Pending");
+  assert.equal(createOrder.data.bankVerified, false);
+  assert.equal(createOrder.data.activationKey, null);
+  assert.ok(createOrder.data.upiUri.includes("pa=9339310095%40ybl"));
+  assert.ok(createOrder.data.upiUri.includes("am=249.00"));
+  const orderId = createOrder.data.orderId;
+
+  // Idempotent replay with same requestId returns same orderId without creating duplicates
+  const replayOrder = await api(env, "/api/payments/create", {
+    method: "POST",
+    body: {
+      packageId: customPkgId,
+      deviceId,
+      paymentMethod: "PHONEPE",
+      requestId: "cust-req-001"
+    }
+  });
+  assert.equal(replayOrder.status, 200);
+  assert.equal(replayOrder.data.idempotentReplay, true);
+  assert.equal(replayOrder.data.orderId, orderId);
+
+  // Customer returns from PhonePe and reports DETECTED_SUCCESS notification/intent signal
+  // MUST keep paymentStatus='Pending', bankVerified=false, and NEVER generate a key automatically
+  const signalRes = await api(env, "/api/payments/signal", {
+    method: "POST",
+    body: {
+      orderId,
+      deviceId,
+      signal: "DETECTED_SUCCESS",
+      source: "PHONEPE_NOTIFICATION",
+      detail: "Paid ₹249.00 to Ultra Loader",
+      upiTxnRef: "UTR419088776655"
+    }
+  });
+  assert.equal(signalRes.status, 200);
+  assert.equal(signalRes.data.paymentStatus, "Pending");
+  assert.equal(signalRes.data.clientSignal, "DETECTED_SUCCESS");
+  assert.equal(signalRes.data.bankVerified, false);
+  assert.equal(signalRes.data.awaitingAdminConfirmation, true);
+  assert.equal(signalRes.data.activationKey, null);
+
+  // Polling status before admin confirmation MUST NOT return any activation key
+  const statusBefore = await api(
+    env,
+    `/api/payments/status?orderId=${encodeURIComponent(orderId)}&deviceId=${encodeURIComponent(deviceId)}`
+  );
+  assert.equal(statusBefore.status, 200);
+  assert.equal(statusBefore.data.paymentStatus, "Pending");
+  assert.equal(statusBefore.data.activationKey, null);
+
+  // Main Admin views filtered purchase list and confirms payment -> issues strictly 1 key
+  const adminList = await api(
+    env,
+    "/api/admin/purchases?paymentMethod=PHONEPE&paymentStatus=Pending",
+    { token: adminToken }
+  );
+  assert.equal(adminList.status, 200);
+  assert.equal(adminList.data.purchases.length, 1);
+  assert.equal(adminList.data.purchases[0].clientSignal, "DETECTED_SUCCESS");
+
+  const confirm1 = await api(env, "/api/admin/purchases/confirm", {
+    method: "POST",
+    token: adminToken,
+    body: {
+      orderId,
+      upiTxnRef: "UTR419088776655",
+      adminNote: "Verified in PhonePe Business/Bank app"
+    }
+  });
+  assert.equal(confirm1.status, 200);
+  assert.ok(confirm1.data.key.startsWith("UL-"));
+  const issuedKey = confirm1.data.key;
+
+  // Duplicate confirm call MUST return same key and NOT create a second key
+  const confirmDup = await api(env, "/api/admin/purchases/confirm", {
+    method: "POST",
+    token: adminToken,
+    body: { orderId, upiTxnRef: "UTR419088776655" }
+  });
+  assert.equal(confirmDup.status, 200);
+  assert.equal(confirmDup.data.idempotentReplay, true);
+  assert.equal(confirmDup.data.key, issuedKey);
+
+  // Wrong deviceId cannot fetch someone else's key
+  const wrongDevStatus = await api(
+    env,
+    `/api/payments/status?orderId=${encodeURIComponent(orderId)}&deviceId=OTHER-DEVICE`
+  );
+  assert.equal(wrongDevStatus.status, 404);
+
+  // Correct deviceId receives confirmed payment and generated key
+  const statusAfter = await api(
+    env,
+    `/api/payments/status?orderId=${encodeURIComponent(orderId)}&deviceId=${encodeURIComponent(deviceId)}`
+  );
+  assert.equal(statusAfter.status, 200);
+  assert.equal(statusAfter.data.paymentStatus, "Successful");
+  assert.equal(statusAfter.data.activationStatus, "Pending");
+  assert.equal(statusAfter.data.activationKey, issuedKey);
+
+  // Activating the key binds device AND updates payment_orders.activation_status='Activated'
+  const actRes = await api(env, "/api/activate", {
+    method: "POST",
+    body: { key: issuedKey, deviceId, deviceName: "Test Phone" }
+  });
+  assert.equal(actRes.status, 200);
+  assert.equal(actRes.data.status, "VALID");
+
+  const statusActivated = await api(
+    env,
+    `/api/payments/status?orderId=${encodeURIComponent(orderId)}&deviceId=${encodeURIComponent(deviceId)}`
+  );
+  assert.equal(statusActivated.data.activationStatus, "Activated");
+  assert.ok(statusActivated.data.activatedAt);
+
+  // Create a second GPay order and verify duplicate UTR rejection + Cancelled signal handling
+  const gpayOrder = await api(env, "/api/payments/create", {
+    method: "POST",
+    body: { packageId: customPkgId, deviceId, paymentMethod: "GPAY", requestId: "cust-req-002" }
+  });
+  assert.equal(gpayOrder.status, 200);
+  const gpayId = gpayOrder.data.orderId;
+
+  const cancelSig = await api(env, "/api/payments/signal", {
+    method: "POST",
+    body: { orderId: gpayId, deviceId, signal: "CANCELLED", source: "UPI_INTENT" }
+  });
+  assert.equal(cancelSig.status, 200);
+  assert.equal(cancelSig.data.paymentStatus, "Cancelled");
+
+  const dupUtrConfirm = await api(env, "/api/admin/purchases/confirm", {
+    method: "POST",
+    token: adminToken,
+    body: { orderId: gpayId, upiTxnRef: "UTR419088776655" }
+  });
+  assert.equal(dupUtrConfirm.status, 409);
+
+  // Deleting a package with historical orders soft-deletes it so public catalog hides it but orders remain intact
+  const delPkg = await api(env, "/api/admin/packages/delete", {
+    method: "POST",
+    token: adminToken,
+    body: { id: customPkgId }
+  });
+  assert.equal(delPkg.status, 200);
+  assert.equal(delPkg.data.softDeleted, true);
+
+  const afterDelPkgs = await api(env, "/api/packages");
+  assert.equal(afterDelPkgs.data.packages.some(p => p.id === customPkgId), false);
+
+  const adminOrderStillExists = await api(
+    env,
+    `/api/admin/purchases/detail?orderId=${encodeURIComponent(orderId)}`,
+    { token: adminToken }
+  );
+  assert.equal(adminOrderStillExists.status, 200);
+  assert.equal(adminOrderStillExists.data.purchase.packageName, "14 Days Cyber Pass");
+
+  // Gateway webhook stub cleanly reports 501 until merchant gateway config is provided
+  const webhookStub = await api(env, "/api/payments/webhook", { method: "POST", body: {} });
+  assert.equal(webhookStub.status, 501);
+});

@@ -1315,7 +1315,7 @@ private fun createScreen() {
     activationPanel.addView(licenseDetails)
 
     val buyButton = makeButton("BUY NEW ACTIVATION KEY") {
-        openTelegramContact()
+        openPackagePurchase()
     }.apply {
         textSize = 9.5f
         minHeight = dp(32f)
@@ -2113,7 +2113,8 @@ private fun showActivationPopup() {
     }  
 
     val buy = makeButton("BUY NEW ACTIVATION KEY") {  
-        openTelegramContact()  
+        activationPopup?.dismiss()
+        openPackagePurchase()  
     }  
 
     val close = makeButton("CLOSE") {  
@@ -2591,6 +2592,10 @@ private fun hideFloatingConnectedStatus() {
 private fun toast(message: String) {  
     Toast.makeText(this, message, Toast.LENGTH_LONG).show()  
 }  
+
+private fun openPackagePurchase() {
+    ActivationManager.openPurchaseScreen(this)
+}
 
 private fun openTelegramContact() {  
     try {  
@@ -4984,7 +4989,18 @@ override fun onResume() {
     VpnAutomationBridge.appInForeground = true
     PortalMonitorService.cancelVpnReturnNotification(this)
 
+    ActivationManager.syncPendingPurchasedKeyToOpenDialog(this)
+
     if (!appInitialized) return
+
+    if (!ActivationManager.isActivationDialogShowing()) {
+        val pendingKey = ActivationManager.peekPendingPurchasedKey(this)
+        if (!pendingKey.isNullOrBlank()) {
+            ActivationManager.showAddKeyDialog(this, prefilledKey = pendingKey) {
+                updateActivationStatus()
+            }
+        }
+    }
 
     if (::webView.isInitialized) {
         webView.onResume()

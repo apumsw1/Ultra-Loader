@@ -6,20 +6,29 @@ const CORS = {
 
 const enc = new TextEncoder();
 
+const OWNER_UPI_ID = "9339310095@ybl";
+const OWNER_UPI_NAME = "Ultra Loader";
+const PAYMENT_METHODS = new Set(["PHONEPE", "GPAY"]);
+const VALID_CURRENCIES = new Set(["INR", "USD"]);
+const PAYMENT_SIGNALS = new Set(["DETECTED_SUCCESS", "PENDING", "CANCELLED", "FAILED"]);
+const PACKAGE_VERSION_KEY = "packages_version";
+const PACKAGE_UPDATED_AT_KEY = "packages_updated_at";
+
 const DEFAULT_PRICING_PLANS = [
-  { id: "plan_1d", name: "1 Day", durationDays: 1, durationMinutes: 1440, price: 50, sortOrder: 1 },
-  { id: "plan_2d", name: "2 Days", durationDays: 2, durationMinutes: 2880, price: 100, sortOrder: 2 },
-  { id: "plan_3d", name: "3 Days", durationDays: 3, durationMinutes: 4320, price: 150, sortOrder: 3 },
-  { id: "plan_7d", name: "7 Days", durationDays: 7, durationMinutes: 10080, price: 200, sortOrder: 4 },
-  { id: "plan_15d", name: "15 Days", durationDays: 15, durationMinutes: 21600, price: 300, sortOrder: 5 },
-  { id: "plan_30d", name: "30 Days", durationDays: 30, durationMinutes: 43200, price: 400, sortOrder: 6 }
+  { id: "plan_1d", name: "1 Day", durationDays: 1, durationMinutes: 1440, price: 50, currency: "INR", sortOrder: 1 },
+  { id: "plan_2d", name: "2 Days", durationDays: 2, durationMinutes: 2880, price: 100, currency: "INR", sortOrder: 2 },
+  { id: "plan_3d", name: "3 Days", durationDays: 3, durationMinutes: 4320, price: 150, currency: "INR", sortOrder: 3 },
+  { id: "plan_7d", name: "7 Days", durationDays: 7, durationMinutes: 10080, price: 200, currency: "INR", sortOrder: 4 },
+  { id: "plan_15d", name: "15 Days", durationDays: 15, durationMinutes: 21600, price: 300, currency: "INR", sortOrder: 5 },
+  { id: "plan_30d", name: "30 Days", durationDays: 30, durationMinutes: 43200, price: 400, currency: "INR", sortOrder: 6 }
 ];
 
-const json = (data, status = 200) => new Response(JSON.stringify(data), {
+const json = (data, status = 200, extraHeaders = {}) => new Response(JSON.stringify(data), {
   status,
   headers: {
     ...CORS,
-    "Content-Type": "application/json; charset=utf-8"
+    "Content-Type": "application/json; charset=utf-8",
+    ...extraHeaders
   }
 });
 
@@ -367,9 +376,47 @@ async function init(db) {
     duration_days INTEGER NOT NULL,
     duration_minutes INTEGER NOT NULL,
     price INTEGER NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    currency TEXT NOT NULL DEFAULT 'INR',
+    deleted INTEGER NOT NULL DEFAULT 0,
     is_default INTEGER NOT NULL DEFAULT 0,
     active INTEGER NOT NULL DEFAULT 1,
     sort_order INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  )`).run();
+
+  await ensureColumn(db, "pricing_plans", "description", "TEXT NOT NULL DEFAULT ''");
+  await ensureColumn(db, "pricing_plans", "currency", "TEXT NOT NULL DEFAULT 'INR'");
+  await ensureColumn(db, "pricing_plans", "deleted", "INTEGER NOT NULL DEFAULT 0");
+
+  await db.prepare(`CREATE TABLE IF NOT EXISTS payment_orders (
+    id TEXT PRIMARY KEY,
+    request_id TEXT NOT NULL UNIQUE,
+    device_id TEXT NOT NULL,
+    customer_ref TEXT NOT NULL DEFAULT '',
+    package_id TEXT NOT NULL,
+    package_name_snapshot TEXT NOT NULL,
+    duration_days_snapshot INTEGER NOT NULL,
+    duration_minutes_snapshot INTEGER NOT NULL,
+    amount INTEGER NOT NULL,
+    currency TEXT NOT NULL DEFAULT 'INR',
+    payment_method TEXT NOT NULL,
+    recipient_upi TEXT NOT NULL DEFAULT '9339310095@ybl',
+    verification_mode TEXT NOT NULL DEFAULT 'UPI_ADMIN_CONFIRM',
+    payment_status TEXT NOT NULL DEFAULT 'Pending',
+    activation_status TEXT NOT NULL DEFAULT 'Pending',
+    client_signal TEXT NOT NULL DEFAULT 'NONE',
+    client_signal_source TEXT NOT NULL DEFAULT '',
+    client_signal_detail TEXT NOT NULL DEFAULT '',
+    upi_txn_ref TEXT,
+    confirmed_by TEXT NOT NULL DEFAULT '',
+    admin_note TEXT NOT NULL DEFAULT '',
+    generated_key_hash TEXT NOT NULL DEFAULT '',
+    generated_key_hint TEXT NOT NULL DEFAULT '',
+    paid_at TEXT NOT NULL DEFAULT '',
+    key_generated_at TEXT NOT NULL DEFAULT '',
+    activated_at TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
   )`).run();
@@ -457,6 +504,16 @@ async function init(db) {
     VALUES('key_price','200')
   `).run();
 
+  await db.prepare(`
+    INSERT OR IGNORE INTO ul_settings(setting_key,setting_value)
+    VALUES(?, '1')
+  `).bind(PACKAGE_VERSION_KEY).run();
+
+  await db.prepare(`
+    INSERT OR IGNORE INTO ul_settings(setting_key,setting_value)
+    VALUES(?, ?)
+  `).bind(PACKAGE_UPDATED_AT_KEY, nowISO()).run();
+
   await db.prepare(`CREATE TABLE IF NOT EXISTS key_requests (
     request_id TEXT PRIMARY KEY,
     subadmin_id TEXT NOT NULL,
@@ -471,6 +528,10 @@ async function init(db) {
   await db.prepare("CREATE INDEX IF NOT EXISTS idx_wallet_sub ON wallet_transactions(subadmin_id,created_at)").run();
   await db.prepare("CREATE INDEX IF NOT EXISTS idx_key_tx_key ON key_transactions(key_hash,created_at)").run();
   await db.prepare("CREATE INDEX IF NOT EXISTS idx_key_tx_owner ON key_transactions(owner_id,created_at)").run();
+  await db.prepare("CREATE UNIQUE INDEX IF NOT EXISTS idx_payment_orders_tx ON payment_orders(upi_txn_ref) WHERE upi_txn_ref IS NOT NULL AND upi_txn_ref <> ''").run();
+  await db.prepare("CREATE UNIQUE INDEX IF NOT EXISTS idx_payment_orders_key ON payment_orders(generated_key_hash) WHERE generated_key_hash IS NOT NULL AND generated_key_hash <> ''").run();
+  await db.prepare("CREATE INDEX IF NOT EXISTS idx_payment_orders_device ON payment_orders(device_id, created_at)").run();
+  await db.prepare("CREATE INDEX IF NOT EXISTS idx_payment_orders_status ON payment_orders(payment_status, activation_status, created_at)").run();
 
   const seededFlag = await db.prepare(
     "SELECT setting_value FROM ul_settings WHERE setting_key='pricing_seeded_v1'"
@@ -548,11 +609,120 @@ async function getPrice(db) {
   return Math.max(0, Number(r?.setting_value ?? 200));
 }
 
+function normalizeCurrency(raw) {
+  const c = str(raw || "INR", 10).toUpperCase();
+  return VALID_CURRENCIES.has(c) ? c : "INR";
+}
+
+function buildUpiIntentUri({
+  upiId = OWNER_UPI_ID,
+  payeeName = OWNER_UPI_NAME,
+  orderId,
+  packageName,
+  amount,
+  currency = "INR"
+}) {
+  const params = new URLSearchParams({
+    pa: upiId,
+    pn: payeeName,
+    tr: orderId,
+    tn: `Ultra Loader ${packageName}`.slice(0, 80),
+    am: String(Number(amount).toFixed(2)),
+    cu: normalizeCurrency(currency)
+  });
+  return `upi://pay?${params.toString().replace(/\+/g, "%20")}`;
+}
+
+function resolvePaymentVerificationAdapter(env) {
+  if (env?.PAYMENT_WEBHOOK_SECRET) {
+    return {
+      mode: "GATEWAY_WEBHOOK",
+      isBankVerifiedWebhookReady: true,
+      provider: str(env.PAYMENT_GATEWAY_PROVIDER || "GATEWAY", 40)
+    };
+  }
+  return {
+    mode: "UPI_ADMIN_CONFIRM",
+    isBankVerifiedWebhookReady: false,
+    provider: "UPI_INTENT_MANUAL_ADMIN"
+  };
+}
+
+async function getPackagesVersionMeta(db) {
+  const rows = await db.prepare(
+    "SELECT setting_key, setting_value FROM ul_settings WHERE setting_key IN (?, ?)"
+  ).bind(PACKAGE_VERSION_KEY, PACKAGE_UPDATED_AT_KEY).all();
+  let version = 1;
+  let updatedAt = "";
+  for (const r of (rows.results || [])) {
+    if (r.setting_key === PACKAGE_VERSION_KEY) {
+      version = Math.max(1, Number(r.setting_value || 1));
+    } else if (r.setting_key === PACKAGE_UPDATED_AT_KEY) {
+      updatedAt = String(r.setting_value || "");
+    }
+  }
+  return { version, updatedAt };
+}
+
+async function bumpPackagesVersion(db) {
+  const cur = await getPackagesVersionMeta(db);
+  const nextVersion = cur.version + 1;
+  const now = nowISO();
+  await db.batch([
+    db.prepare(`
+      INSERT INTO ul_settings(setting_key, setting_value) VALUES(?, ?)
+      ON CONFLICT(setting_key) DO UPDATE SET setting_value=excluded.setting_value
+    `).bind(PACKAGE_VERSION_KEY, String(nextVersion)),
+    db.prepare(`
+      INSERT INTO ul_settings(setting_key, setting_value) VALUES(?, ?)
+      ON CONFLICT(setting_key) DO UPDATE SET setting_value=excluded.setting_value
+    `).bind(PACKAGE_UPDATED_AT_KEY, now)
+  ]);
+  return { version: nextVersion, updatedAt: now };
+}
+
+function formatPaymentOrder(row, includeKey = false) {
+  if (!row) return null;
+  const isConfirmedPaid = row.payment_status === "Successful";
+  return {
+    orderId: row.id,
+    requestId: row.request_id,
+    deviceId: row.device_id,
+    customerRef: row.customer_ref || "",
+    packageId: row.package_id,
+    packageName: row.package_name_snapshot,
+    durationDays: Number(row.duration_days_snapshot || 0),
+    durationMinutes: Number(row.duration_minutes_snapshot || 0),
+    amount: Number(row.amount || 0),
+    currency: normalizeCurrency(row.currency),
+    paymentMethod: row.payment_method,
+    recipientUpi: row.recipient_upi || OWNER_UPI_ID,
+    verificationMode: row.verification_mode || "UPI_ADMIN_CONFIRM",
+    paymentStatus: row.payment_status || "Pending",
+    activationStatus: row.activation_status || "Pending",
+    clientSignal: row.client_signal || "NONE",
+    clientSignalSource: row.client_signal_source || "",
+    clientSignalDetail: row.client_signal_detail || "",
+    upiTxnRef: row.upi_txn_ref || "",
+    confirmedBy: row.confirmed_by || "",
+    adminNote: row.admin_note || "",
+    generatedKeyHint: row.generated_key_hint || "",
+    activationKey: (includeKey && isConfirmedPaid && row.generated_key_hint) ? row.generated_key_hint : null,
+    bankVerified: isConfirmedPaid,
+    adminConfirmed: isConfirmedPaid,
+    paidAt: row.paid_at || "",
+    keyGeneratedAt: row.key_generated_at || "",
+    activatedAt: row.activated_at || "",
+    createdAt: row.created_at || "",
+    updatedAt: row.updated_at || ""
+  };
+}
+
 async function listEffectivePlans(db, subadminId = null, includeInactive = false) {
   const globalRows = await db.prepare(
     includeInactive
-      ? "SELECT * FROM pricing_plans ORDER BY sort_order ASC, duration_minutes ASC"
-      : "SELECT * FROM pricing_plans WHERE active=1 ORDER BY sort_order ASC, duration_minutes ASC"
+      ? "SELECT * FROM pricing_plans WHERE COALESCE(deleted,0)=0 ORDER BY sort_order ASC, duration_minutes ASC"
+      : "SELECT * FROM pricing_plans WHERE COALESCE(deleted,0)=0 AND active=1 ORDER BY sort_order ASC, duration_minutes ASC"
   ).all();
 
   const plans = globalRows.results || [];
@@ -576,6 +746,8 @@ async function listEffectivePlans(db, subadminId = null, includeInactive = false
     out.push({
       id: p.id,
       name: p.name,
+      description: String(p.description || ""),
+      currency: normalizeCurrency(p.currency),
       durationDays: Number(p.duration_days),
       durationMinutes: Number(p.duration_minutes),
       basePrice: Number(p.price),
@@ -604,6 +776,7 @@ async function resolveServerPlan(db, body, subadminId = null) {
     return {
       planId: matched.id,
       planName: matched.name,
+      currency: matched.currency || "INR",
       durationDays: matched.durationDays,
       durationMinutes: matched.durationMinutes,
       price: matched.price,
@@ -1400,42 +1573,30 @@ async function adminRoutes(req, env, db, path) {
     return json({ ok: true, deleted: true, historyPreserved: true });
   }
 
-  if (path === "/api/admin/pricing" && method === "GET") {
-    const plans = await listEffectivePlans(db, null, true);
-    const overrides = await db.prepare(`
-      SELECT o.subadmin_id, o.plan_id, o.price, o.active, o.updated_at,
-             s.username AS subadmin_username, p.name AS plan_name
-      FROM subadmin_pricing_overrides o
-      LEFT JOIN subadmins s ON s.id = o.subadmin_id
-      LEFT JOIN pricing_plans p ON p.id = o.plan_id
-      ORDER BY s.username ASC, p.sort_order ASC
-    `).all();
-    return json({
-      plans,
-      subadminRates: overrides.results || []
-    });
-  }
-
-  if (path === "/api/admin/pricing/plan" && method === "POST") {
+  async function upsertGlobalPackage(b) {
     const rawId = str(b.id, 60);
     const name = str(b.name, 80);
+    const description = str(b.description || "", 300);
+    const currency = normalizeCurrency(b.currency);
     const durationDays = Number(b.durationDays);
     const durationMinutes = b.durationMinutes !== undefined && b.durationMinutes !== null && b.durationMinutes !== ""
       ? Number(b.durationMinutes)
       : durationDays * 1440;
     const price = Number(b.price);
     const active = b.active !== false;
-    const sortOrder = Number.isInteger(Number(b.sortOrder)) ? Number(b.sortOrder) : durationDays;
+    const sortOrder = Number.isInteger(Number(b.sortOrder))
+      ? Number(b.sortOrder)
+      : (Number.isSafeInteger(durationDays) && durationDays >= 1 ? durationDays : Math.ceil(durationMinutes / 1440));
 
-    if (!name) return json({ error: "Plan name is required" }, 400);
+    if (!name) return { status: 400, payload: { error: "Package name is required" } };
     if (!Number.isSafeInteger(durationMinutes) || durationMinutes < 1 || durationMinutes > 3650 * 1440) {
-      return json({ error: "Duration must be 1 minute to 3650 days" }, 400);
+      return { status: 400, payload: { error: "Duration must be 1 minute to 3650 days" } };
     }
     const resolvedDays = Number.isSafeInteger(durationDays) && durationDays >= 1
       ? durationDays
       : Math.max(1, Math.ceil(durationMinutes / 1440));
     if (!Number.isSafeInteger(price) || price < 0 || price > 10000000) {
-      return json({ error: "Plan price must be 0–10000000" }, 400);
+      return { status: 400, payload: { error: "Package price must be 0–10000000" } };
     }
 
     const now = nowISO();
@@ -1443,22 +1604,66 @@ async function adminRoutes(req, env, db, path) {
 
     await db.prepare(`
       INSERT INTO pricing_plans(
-        id,name,duration_days,duration_minutes,price,is_default,active,sort_order,created_at,updated_at
-      ) VALUES(?,?,?,?,?,0,?,?,?,?)
+        id,name,duration_days,duration_minutes,price,description,currency,deleted,is_default,active,sort_order,created_at,updated_at
+      ) VALUES(?,?,?,?,?,?,?,0,0,?,?,?,?)
       ON CONFLICT(id) DO UPDATE SET
         name=excluded.name,
         duration_days=excluded.duration_days,
         duration_minutes=excluded.duration_minutes,
         price=excluded.price,
+        description=excluded.description,
+        currency=excluded.currency,
+        deleted=0,
         active=excluded.active,
         sort_order=excluded.sort_order,
         updated_at=excluded.updated_at
-    `).bind(id, name, resolvedDays, durationMinutes, price, active ? 1 : 0, sortOrder, now, now).run();
+    `).bind(id, name, resolvedDays, durationMinutes, price, description, currency, active ? 1 : 0, sortOrder, now, now).run();
 
+    const versionMeta = await bumpPackagesVersion(db);
+    return {
+      status: 200,
+      payload: {
+        ok: true,
+        version: versionMeta.version,
+        plan: {
+          id,
+          name,
+          description,
+          currency,
+          durationDays: resolvedDays,
+          durationMinutes,
+          price,
+          active,
+          sortOrder,
+          updatedAt: now
+        }
+      }
+    };
+  }
+
+  if (path === "/api/admin/pricing" && method === "GET") {
+    const plans = await listEffectivePlans(db, null, true);
+    const meta = await getPackagesVersionMeta(db);
+    const overrides = await db.prepare(`
+      SELECT o.subadmin_id, o.plan_id, o.price, o.active, o.updated_at,
+             s.username AS subadmin_username, p.name AS plan_name
+      FROM subadmin_pricing_overrides o
+      LEFT JOIN subadmins s ON s.id = o.subadmin_id
+      LEFT JOIN pricing_plans p ON p.id = o.plan_id
+      WHERE COALESCE(p.deleted, 0) = 0
+      ORDER BY s.username ASC, p.sort_order ASC
+    `).all();
     return json({
-      ok: true,
-      plan: { id, name, durationDays: resolvedDays, durationMinutes, price, active, sortOrder, updatedAt: now }
+      plans,
+      version: meta.version,
+      updatedAt: meta.updatedAt,
+      subadminRates: overrides.results || []
     });
+  }
+
+  if (path === "/api/admin/pricing/plan" && method === "POST") {
+    const res = await upsertGlobalPackage(b);
+    return json(res.payload, res.status);
   }
 
   if (path === "/api/admin/pricing/plan/status" && method === "POST") {
@@ -1467,10 +1672,340 @@ async function adminRoutes(req, env, db, path) {
       return json({ error: "Plan id and active boolean are required" }, 400);
     }
     const r = await db.prepare(
-      "UPDATE pricing_plans SET active=?, updated_at=? WHERE id=?"
+      "UPDATE pricing_plans SET active=?, updated_at=? WHERE id=? AND COALESCE(deleted,0)=0"
     ).bind(b.active ? 1 : 0, nowISO(), id).run();
     if (!(r.meta?.changes > 0)) return json({ error: "Plan not found" }, 404);
-    return json({ ok: true, id, active: b.active });
+    const versionMeta = await bumpPackagesVersion(db);
+    return json({ ok: true, id, active: b.active, version: versionMeta.version });
+  }
+
+  if (path === "/api/admin/packages" && method === "GET") {
+    const meta = await getPackagesVersionMeta(db);
+    const packages = await listEffectivePlans(db, null, true);
+    return json({
+      ok: true,
+      version: meta.version,
+      updatedAt: meta.updatedAt,
+      upiId: OWNER_UPI_ID,
+      packages
+    });
+  }
+
+  if (path === "/api/admin/packages" && method === "POST") {
+    const res = await upsertGlobalPackage(b);
+    return json(res.payload, res.status);
+  }
+
+  if (path === "/api/admin/packages/status" && method === "POST") {
+    const id = str(b.id, 60);
+    if (!id || typeof b.active !== "boolean") {
+      return json({ error: "Package id and active boolean are required" }, 400);
+    }
+    const r = await db.prepare(
+      "UPDATE pricing_plans SET active=?, updated_at=? WHERE id=? AND COALESCE(deleted,0)=0"
+    ).bind(b.active ? 1 : 0, nowISO(), id).run();
+    if (!(r.meta?.changes > 0)) return json({ error: "Package not found" }, 404);
+    const versionMeta = await bumpPackagesVersion(db);
+    return json({ ok: true, id, active: b.active, version: versionMeta.version });
+  }
+
+  if (path === "/api/admin/packages/delete" && method === "POST") {
+    const id = str(b.id, 60);
+    if (!id) return json({ error: "Package id is required" }, 400);
+
+    const existing = await db.prepare(
+      "SELECT id FROM pricing_plans WHERE id=? AND COALESCE(deleted,0)=0"
+    ).bind(id).first();
+    if (!existing) return json({ error: "Package not found" }, 404);
+
+    const orderRef = await db.prepare(
+      "SELECT COUNT(*) AS n FROM payment_orders WHERE package_id=?"
+    ).bind(id).first();
+    const keyRef = await db.prepare(
+      "SELECT COUNT(*) AS n FROM activation_keys WHERE plan_id=?"
+    ).bind(id).first();
+    const hasHistory = Number(orderRef?.n || 0) > 0 || Number(keyRef?.n || 0) > 0;
+
+    const now = nowISO();
+    if (hasHistory) {
+      await db.batch([
+        db.prepare("UPDATE pricing_plans SET deleted=1, active=0, updated_at=? WHERE id=?").bind(now, id),
+        db.prepare("DELETE FROM subadmin_pricing_overrides WHERE plan_id=?").bind(id)
+      ]);
+    } else {
+      await db.batch([
+        db.prepare("DELETE FROM subadmin_pricing_overrides WHERE plan_id=?").bind(id),
+        db.prepare("DELETE FROM pricing_plans WHERE id=?").bind(id)
+      ]);
+    }
+
+    const versionMeta = await bumpPackagesVersion(db);
+    return json({
+      ok: true,
+      id,
+      deleted: true,
+      softDeleted: hasHistory,
+      version: versionMeta.version
+    });
+  }
+
+  if (path === "/api/admin/purchases" && method === "GET") {
+    const u = new URL(req.url);
+    const q = str(u.searchParams.get("q"), 120);
+    const paymentMethod = str(u.searchParams.get("paymentMethod"), 20).toUpperCase();
+    const paymentStatus = str(u.searchParams.get("paymentStatus"), 20);
+    const activationStatus = str(u.searchParams.get("activationStatus"), 20);
+    const fromDate = str(u.searchParams.get("fromDate"), 40);
+    const toDate = str(u.searchParams.get("toDate"), 40);
+
+    const where = [];
+    const params = [];
+
+    if (q) {
+      const like = `%${q}%`;
+      where.push("(id LIKE ? OR device_id LIKE ? OR customer_ref LIKE ? OR COALESCE(upi_txn_ref,'') LIKE ? OR generated_key_hint LIKE ? OR package_name_snapshot LIKE ?)");
+      params.push(like, like, like, like, like, like);
+    }
+    if (paymentMethod && PAYMENT_METHODS.has(paymentMethod)) {
+      where.push("payment_method=?");
+      params.push(paymentMethod);
+    }
+    if (paymentStatus && ["Pending", "Successful", "Cancelled", "Failed"].includes(paymentStatus)) {
+      where.push("payment_status=?");
+      params.push(paymentStatus);
+    }
+    if (activationStatus && ["Pending", "Activated"].includes(activationStatus)) {
+      where.push("activation_status=?");
+      params.push(activationStatus);
+    }
+    if (fromDate) {
+      where.push("created_at>=?");
+      params.push(fromDate.length === 10 ? `${fromDate}T00:00:00.000Z` : fromDate);
+    }
+    if (toDate) {
+      where.push("created_at<=?");
+      params.push(toDate.length === 10 ? `${toDate}T23:59:59.999Z` : toDate);
+    }
+
+    const sql = `
+      SELECT * FROM payment_orders
+      ${where.length ? "WHERE " + where.join(" AND ") : ""}
+      ORDER BY created_at DESC LIMIT 500
+    `;
+    const rows = params.length
+      ? await db.prepare(sql).bind(...params).all()
+      : await db.prepare(sql).all();
+
+    const purchases = (rows.results || []).map(r => formatPaymentOrder(r, true));
+    const statsRow = await db.prepare(`
+      SELECT
+        COUNT(*) AS total_orders,
+        SUM(CASE WHEN payment_status='Pending' THEN 1 ELSE 0 END) AS pending_orders,
+        SUM(CASE WHEN payment_status='Pending' AND client_signal='DETECTED_SUCCESS' THEN 1 ELSE 0 END) AS pending_detected_signals,
+        SUM(CASE WHEN payment_status='Successful' THEN 1 ELSE 0 END) AS successful_orders,
+        SUM(CASE WHEN payment_status='Successful' THEN amount ELSE 0 END) AS confirmed_revenue
+      FROM payment_orders
+    `).first();
+
+    return json({
+      ok: true,
+      recipientUpi: OWNER_UPI_ID,
+      purchases,
+      summary: {
+        totalOrders: Number(statsRow?.total_orders || 0),
+        pendingOrders: Number(statsRow?.pending_orders || 0),
+        pendingDetectedSignals: Number(statsRow?.pending_detected_signals || 0),
+        successfulOrders: Number(statsRow?.successful_orders || 0),
+        confirmedRevenue: Number(statsRow?.confirmed_revenue || 0)
+      }
+    });
+  }
+
+  if (path === "/api/admin/purchases/detail" && method === "GET") {
+    const orderId = str(new URL(req.url).searchParams.get("orderId"), 100);
+    if (!orderId) return json({ error: "orderId is required" }, 400);
+
+    const row = await db.prepare("SELECT * FROM payment_orders WHERE id=?").bind(orderId).first();
+    if (!row) return json({ error: "Order not found" }, 404);
+
+    let keyInfo = null;
+    let boundDevices = [];
+    if (row.generated_key_hash) {
+      keyInfo = await db.prepare(
+        "SELECT key_hint,expires_at,revoked,created_at,max_devices,owner_id,paid_amount,duration_minutes,duration_days,plan_id,status,activated_at FROM activation_keys WHERE key_hash=?"
+      ).bind(row.generated_key_hash).first();
+      const devRows = await db.prepare(
+        "SELECT device_id,device_name,device_model,os_version,app_version,created_at,last_seen FROM devices WHERE key_hash=? ORDER BY last_seen DESC"
+      ).bind(row.generated_key_hash).all();
+      boundDevices = devRows.results || [];
+    }
+
+    return json({
+      ok: true,
+      purchase: formatPaymentOrder(row, true),
+      keyInfo,
+      devices: boundDevices
+    });
+  }
+
+  if (path === "/api/admin/purchases/confirm" && method === "POST") {
+    const orderId = str(b.orderId, 100);
+    const upiTxnRef = str(b.upiTxnRef || "", 120);
+    const adminNote = str(b.adminNote || "", 400);
+    const maxDevices = b.maxDevices !== undefined ? Number(b.maxDevices) : 1;
+
+    if (!orderId) return json({ error: "orderId is required" }, 400);
+    if (!Number.isInteger(maxDevices) || maxDevices < 1 || maxDevices > 99999) {
+      return json({ error: "maxDevices must be 1–99999" }, 400);
+    }
+
+    const order = await db.prepare("SELECT * FROM payment_orders WHERE id=?").bind(orderId).first();
+    if (!order) return json({ error: "Purchase order not found" }, 404);
+
+    // Strictly return existing single key if already confirmed & generated — never duplicate keys.
+    if (order.generated_key_hash && order.generated_key_hint) {
+      return json({
+        ok: true,
+        idempotentReplay: true,
+        key: order.generated_key_hint,
+        purchase: formatPaymentOrder(order, true)
+      });
+    }
+
+    if (upiTxnRef) {
+      const dupUtr = await db.prepare(
+        "SELECT id FROM payment_orders WHERE upi_txn_ref=? AND id<>?"
+      ).bind(upiTxnRef, orderId).first();
+      if (dupUtr) {
+        return json({ error: "This UPI Transaction Ref / UTR is already linked to another order" }, 409);
+      }
+    }
+
+    const key = makeKey();
+    const keyHash = await sha256(key);
+    const now = nowISO();
+    const durationMinutes = Math.max(1, Number(order.duration_minutes_snapshot || 1440));
+    const durationDays = Math.max(1, Number(order.duration_days_snapshot || 1));
+    const expiresAt = new Date(Date.now() + durationMinutes * 60000).toISOString();
+    const txRequestId = `order_confirm_${orderId}`;
+
+    const batchResults = await db.batch([
+      db.prepare(`
+        UPDATE payment_orders
+        SET payment_status='Successful',
+            verification_mode='UPI_ADMIN_CONFIRM',
+            upi_txn_ref=CASE WHEN ?<>'' THEN ? ELSE upi_txn_ref END,
+            confirmed_by='MAIN',
+            admin_note=CASE WHEN ?<>'' THEN ? ELSE admin_note END,
+            generated_key_hash=?,
+            generated_key_hint=?,
+            paid_at=CASE WHEN paid_at='' THEN ? ELSE paid_at END,
+            key_generated_at=?,
+            updated_at=?
+        WHERE id=?
+          AND generated_key_hash=''
+          AND payment_status IN ('Pending','Cancelled','Failed')
+      `).bind(
+        upiTxnRef, upiTxnRef,
+        adminNote, adminNote,
+        keyHash, key,
+        now, now, now,
+        orderId
+      ),
+      db.prepare(`
+        INSERT INTO activation_keys(
+          key_hash,key_hint,expires_at,revoked,created_at,max_devices,owner_id,purchase_id,
+          paid_amount,duration_minutes,duration_days,plan_id,status,activated_at,last_reset_at
+        )
+        SELECT ?,?,?,0,?,?, 'MAIN', ?, ?, ?, ?, ?, 'ACTIVE', '', ''
+        WHERE changes()>0
+      `).bind(
+        keyHash, key, expiresAt, now, maxDevices,
+        orderId, Number(order.amount || 0), durationMinutes, durationDays, order.package_id
+      ),
+      db.prepare(`
+        INSERT INTO key_transactions(
+          id,request_id,key_hash,key_hint,owner_id,actor_type,actor_id,action_type,
+          plan_id,plan_name,previous_duration_minutes,new_duration_minutes,
+          previous_paid_amount,plan_price,charged_amount,new_total_paid,
+          previous_expires_at,new_expires_at,balance_before,balance_after,note,created_at
+        )
+        SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?
+        WHERE changes()>0
+      `).bind(
+        crypto.randomUUID(),
+        txRequestId,
+        keyHash,
+        key,
+        "MAIN",
+        "MAIN",
+        "MAIN",
+        "CUSTOMER_PURCHASE",
+        order.package_id,
+        order.package_name_snapshot,
+        0,
+        durationMinutes,
+        0,
+        Number(order.amount || 0),
+        Number(order.amount || 0),
+        Number(order.amount || 0),
+        "",
+        expiresAt,
+        0,
+        0,
+        `Customer UPI Purchase (${order.payment_method}, Order ${orderId}${upiTxnRef ? ", UTR: " + upiTxnRef : ""})`,
+        now
+      )
+    ]);
+
+    if (!(batchResults[0]?.meta?.changes > 0)) {
+      const latest = await db.prepare("SELECT * FROM payment_orders WHERE id=?").bind(orderId).first();
+      if (latest?.generated_key_hash && latest?.generated_key_hint) {
+        return json({
+          ok: true,
+          idempotentReplay: true,
+          key: latest.generated_key_hint,
+          purchase: formatPaymentOrder(latest, true)
+        });
+      }
+      return json({ error: "Could not confirm order; retry" }, 409);
+    }
+
+    const updated = await db.prepare("SELECT * FROM payment_orders WHERE id=?").bind(orderId).first();
+    return json({
+      ok: true,
+      key,
+      expiresAt,
+      purchase: formatPaymentOrder(updated, true)
+    });
+  }
+
+  if (path === "/api/admin/purchases/reject" && method === "POST") {
+    const orderId = str(b.orderId, 100);
+    const nextStatus = str(b.status, 20);
+    const adminNote = str(b.adminNote || "", 400);
+
+    if (!orderId || !["Cancelled", "Failed", "Pending"].includes(nextStatus)) {
+      return json({ error: "Valid orderId and status (Failed, Cancelled, Pending) required" }, 400);
+    }
+
+    const existing = await db.prepare("SELECT * FROM payment_orders WHERE id=?").bind(orderId).first();
+    if (!existing) return json({ error: "Purchase order not found" }, 404);
+    if (existing.payment_status === "Successful" || existing.generated_key_hash) {
+      return json({ error: "Confirmed paid orders with a generated key cannot be marked failed or cancelled here" }, 409);
+    }
+
+    const now = nowISO();
+    await db.prepare(`
+      UPDATE payment_orders
+      SET payment_status=?,
+          admin_note=CASE WHEN ?<>'' THEN ? ELSE admin_note END,
+          updated_at=?
+      WHERE id=? AND generated_key_hash=''
+    `).bind(nextStatus, adminNote, adminNote, now, orderId).run();
+
+    const updated = await db.prepare("SELECT * FROM payment_orders WHERE id=?").bind(orderId).first();
+    return json({ ok: true, purchase: formatPaymentOrder(updated, false) });
   }
 
   if (path === "/api/admin/pricing/subadmin" && method === "POST") {
@@ -2441,24 +2976,29 @@ button{padding:9px 13px;margin:4px 4px 4px 0;background:#0788b5;color:white;bord
 </div>
 
 <div class="panel">
-<h2>Price Management Dashboard</h2>
-<p class="muted">Edit global duration prices, add custom plans, disable plans, and configure Subadmin-specific pricing rates. Changes save directly to Cloudflare D1 and apply immediately server-side.</p>
-<h3>Global Pricing Plans</h3>
-<div id="planList">Loading plans...</div>
+<h2>Package &amp; Price Management Dashboard</h2>
+<p class="muted">Create, edit, enable/disable, or remove customer &amp; reseller packages. Customer UPI App (<span id="pkgUpiBadge">9339310095@ybl</span>) syncs live via Package Version <b>v<span id="pkgVersionBadge">1</span></b>.</p>
+<h3>Active &amp; Disabled Packages</h3>
+<div id="planList">Loading packages...</div>
 
-<h3>Add Custom Duration Plan</h3>
+<h3>Create New Package</h3>
 <div class="grid">
-<input id="newPlanName" placeholder="Plan Name (e.g. 60 Days VIP)">
+<input id="newPlanName" placeholder="Package Name (e.g. 60 Days VIP)">
 <input id="newPlanDays" type="number" min="1" placeholder="Duration (Days)">
-<input id="newPlanPrice" type="number" min="0" placeholder="Price ($)">
+<input id="newPlanPrice" type="number" min="0" placeholder="Price">
+<select id="newPlanCurrency">
+<option value="INR">INR (₹)</option>
+<option value="USD">USD ($)</option>
+</select>
+<input id="newPlanDesc" placeholder="Description (optional)">
 </div>
-<button class="green" onclick="addCustomPlan()">Add Custom Plan</button>
+<button class="green" onclick="addCustomPlan()">Create Package</button>
 
 <h3>Subadmin Custom Pricing Rates</h3>
 <div class="grid">
 <select id="rateSubadmin"></select>
 <select id="ratePlan"></select>
-<input id="ratePrice" type="number" min="0" placeholder="Custom Price ($)">
+<input id="ratePrice" type="number" min="0" placeholder="Custom Price">
 </div>
 <label><input id="rateActive" type="checkbox" checked> Plan Enabled for Selected Subadmin</label>
 <button onclick="saveSubadminRate()">Save Subadmin Rate</button>
@@ -2470,6 +3010,38 @@ button{padding:9px 13px;margin:4px 4px 4px 0;background:#0788b5;color:white;bord
 <button class="secondary" onclick="loadTransactions()">Wallet Transactions</button>
 <button class="secondary" onclick="loadKeyTransactions()">Key Purchase &amp; Upgrade History</button>
 <div id="tx"></div>
+</div>
+
+<div class="panel">
+<h2>Customer UPI Purchases &amp; Payment Signal Review</h2>
+<p class="muted">Customer UPI Payee: <b>9339310095@ybl</b>. Detected PhonePe/GPay app signals are labeled <b>CLIENT SIGNAL (NOT BANK VERIFIED)</b> and remain <b>Pending</b> until you confirm bank receipt and authorize single-key generation.</p>
+<div id="purchaseSummary" class="msg">Loading purchase stats...</div>
+<div class="grid">
+<input id="pSearch" placeholder="Search Order ID, Device ID, Key, UTR, Package...">
+<select id="pMethodFilter">
+<option value="">All Payment Methods</option>
+<option value="PHONEPE">PhonePe</option>
+<option value="GPAY">Google Pay</option>
+</select>
+<select id="pStatusFilter">
+<option value="">All Payment Statuses</option>
+<option value="Pending">Pending</option>
+<option value="Successful">Successful</option>
+<option value="Cancelled">Cancelled</option>
+<option value="Failed">Failed</option>
+</select>
+<select id="pActFilter">
+<option value="">All Activation Statuses</option>
+<option value="Pending">Key Pending Activation</option>
+<option value="Activated">Key Activated</option>
+</select>
+<input id="pFromDate" type="date" title="From date">
+<input id="pToDate" type="date" title="To date">
+</div>
+<button onclick="loadPurchases()">Apply Filters &amp; Refresh Orders</button>
+<button class="secondary" onclick="resetPurchaseFilters()">Clear Filters</button>
+<p id="purchasemsg" class="msg"></p>
+<div id="purchaseList">Loading customer orders...</div>
 </div>
 
 <div class="panel">
@@ -2655,6 +3227,7 @@ async function start(){
   if(role==="admin"){
     await Promise.all([
       loadPricing(),
+      loadPurchases(),
       loadKeys(),
       loadDevices(),
       loadSubs(),
@@ -2878,23 +3451,36 @@ async function deleteSub(id){
   try{ await request("/admin/subadmins/delete","POST",{subadminId:id}); await loadSubs(); }catch(e){ alert(e.message); }
 }
 
+function fmtCurr(curr){
+  return curr==="USD" ? "$" : "₹";
+}
+
 async function loadPricing(){
   try{
     const d=await request("/admin/pricing");
     cachedPlans=d.plans||[];
-    const opts=cachedPlans.filter(p=>p.active).map(p=>\`<option value="\${esc(p.id)}">\${esc(p.name)} — $\${p.price}</option>\`).join("");
+    if($("pkgVersionBadge")) $("pkgVersionBadge").textContent=String(d.version||1);
+    const opts=cachedPlans.filter(p=>p.active).map(p=>\`<option value="\${esc(p.id)}">\${esc(p.name)} — \${fmtCurr(p.currency)}\${p.price}</option>\`).join("");
     if($("planSelect")) $("planSelect").innerHTML=opts||"<option value=''>No active plans</option>";
-    if($("ratePlan")) $("ratePlan").innerHTML=cachedPlans.map(p=>\`<option value="\${esc(p.id)}">\${esc(p.name)} ($\${p.price})</option>\`).join("");
+    if($("ratePlan")) $("ratePlan").innerHTML=cachedPlans.map(p=>\`<option value="\${esc(p.id)}">\${esc(p.name)} (\${fmtCurr(p.currency)}\${p.price})</option>\`).join("");
 
     $("planList").innerHTML=cachedPlans.map(p=>\`
-      <div class="item row-inline">
-        <input id="pname_\${esc(p.id)}" value="\${esc(p.name)}" placeholder="Name">
-        <input id="pdays_\${esc(p.id)}" type="number" min="1" value="\${p.durationDays}" placeholder="Days">
-        <input id="pprice_\${esc(p.id)}" type="number" min="0" value="\${p.price}" placeholder="Price ($)">
+      <div class="item">
+        <div class="grid">
+          <input id="pname_\${esc(p.id)}" value="\${esc(p.name)}" placeholder="Package Name">
+          <input id="pdays_\${esc(p.id)}" type="number" min="1" value="\${p.durationDays}" placeholder="Days">
+          <input id="pprice_\${esc(p.id)}" type="number" min="0" value="\${p.price}" placeholder="Price">
+          <select id="pcurr_\${esc(p.id)}">
+            <option value="INR"\${(p.currency||"INR")==="INR"?" selected":""}>INR (₹)</option>
+            <option value="USD"\${p.currency==="USD"?" selected":""}>USD ($)</option>
+          </select>
+        </div>
+        <input id="pdesc_\${esc(p.id)}" value="\${esc(p.description||"")}" placeholder="Description (optional)">
         <button onclick="savePlanRow('\${esc(p.id)}')">Save</button>
         <button class="\${p.active?"danger":"green"}" onclick="togglePlanStatus('\${esc(p.id)}',\${!p.active})">\${p.active?"Disable":"Enable"}</button>
+        <button class="danger" onclick="deletePackage('\${esc(p.id)}')">Delete</button>
       </div>
-    \`).join("")||"No pricing plans";
+    \`).join("")||"No packages";
 
     const rates=d.subadminRates||[];
     $("subRatesList").innerHTML=rates.map(r=>\`
@@ -2916,11 +3502,13 @@ async function savePlanRow(id){
     const name=$("pname_"+id).value.trim();
     const durationDays=Number($("pdays_"+id).value);
     const price=Number($("pprice_"+id).value);
+    const currency=$("pcurr_"+id)?$("pcurr_"+id).value:"INR";
+    const description=$("pdesc_"+id)?$("pdesc_"+id).value.trim():"";
     const existing=cachedPlans.find(p=>p.id===id);
-    await request("/admin/pricing/plan","POST",{
-      id, name, durationDays, price, active: existing ? existing.active : true
+    const res=await request("/admin/packages","POST",{
+      id, name, durationDays, price, currency, description, active: existing ? existing.active : true
     });
-    $("pricemsg").textContent="Saved plan: "+name+" ($"+price+")";
+    $("pricemsg").textContent="Saved package: "+name+" ("+fmtCurr(currency)+price+") • Package Version v"+(res.version||"");
     await loadPricing();
   }catch(e){
     $("pricemsg").textContent=e.message;
@@ -2929,8 +3517,19 @@ async function savePlanRow(id){
 
 async function togglePlanStatus(id, active){
   try{
-    await request("/admin/pricing/plan/status","POST",{ id, active });
-    $("pricemsg").textContent="Plan "+(active?"enabled":"disabled");
+    const res=await request("/admin/packages/status","POST",{ id, active });
+    $("pricemsg").textContent="Package "+(active?"enabled":"disabled")+" • Package Version v"+(res.version||"");
+    await loadPricing();
+  }catch(e){
+    $("pricemsg").textContent=e.message;
+  }
+}
+
+async function deletePackage(id){
+  if(!confirm("Delete this package? Past orders and generated keys remain untouched.")) return;
+  try{
+    const res=await request("/admin/packages/delete","POST",{ id });
+    $("pricemsg").textContent=(res.softDeleted?"Archived historical package":"Deleted package")+" • Package Version v"+(res.version||"");
     await loadPricing();
   }catch(e){
     $("pricemsg").textContent=e.message;
@@ -2942,12 +3541,112 @@ async function addCustomPlan(){
     const name=$("newPlanName").value.trim();
     const durationDays=Number($("newPlanDays").value);
     const price=Number($("newPlanPrice").value);
-    await request("/admin/pricing/plan","POST",{ name, durationDays, price, active:true });
+    const currency=$("newPlanCurrency")?$("newPlanCurrency").value:"INR";
+    const description=$("newPlanDesc")?$("newPlanDesc").value.trim():"";
+    const res=await request("/admin/packages","POST",{ name, durationDays, price, currency, description, active:true });
     $("newPlanName").value=""; $("newPlanDays").value=""; $("newPlanPrice").value="";
-    $("pricemsg").textContent="Custom plan added: "+name;
+    if($("newPlanDesc")) $("newPlanDesc").value="";
+    $("pricemsg").textContent="Package created: "+name+" • Package Version v"+(res.version||"");
     await loadPricing();
   }catch(e){
     $("pricemsg").textContent=e.message;
+  }
+}
+
+async function loadPurchases(){
+  const target=$("purchaseList");
+  if(!target) return;
+  try{
+    const params=new URLSearchParams();
+    const q=$("pSearch")?.value.trim(); if(q) params.set("q",q);
+    const pm=$("pMethodFilter")?.value; if(pm) params.set("paymentMethod",pm);
+    const ps=$("pStatusFilter")?.value; if(ps) params.set("paymentStatus",ps);
+    const as=$("pActFilter")?.value; if(as) params.set("activationStatus",as);
+    const fd=$("pFromDate")?.value; if(fd) params.set("fromDate",fd);
+    const td=$("pToDate")?.value; if(td) params.set("toDate",td);
+    const d=await request("/admin/purchases"+(params.toString()?"?"+params.toString():""));
+    const s=d.summary||{};
+    if($("purchaseSummary")){
+      $("purchaseSummary").textContent="Orders: "+(s.totalOrders||0)+" | Pending: "+(s.pendingOrders||0)+" (Detected Signals: "+(s.pendingDetectedSignals||0)+") | Confirmed Paid: "+(s.successfulOrders||0)+" | Confirmed Revenue: "+s.confirmedRevenue;
+    }
+    target.innerHTML=(d.purchases||[]).map(p=>{
+      const signalBadge=p.paymentStatus==="Successful"
+        ? "<b style='color:#21d49a'>CONFIRMED PAID (ADMIN AUTHORIZED)</b>"
+        : p.clientSignal==="DETECTED_SUCCESS"
+          ? "<b style='color:#ffb84d'>CLIENT SIGNAL: DETECTED_SUCCESS (NOT BANK VERIFIED)</b>"
+          : "<span>Client Signal: "+esc(p.clientSignal||"NONE")+"</span>";
+      return \`
+      <div class="item">
+        <b>Order: \${esc(p.orderId)}</b> | Package: <b>\${esc(p.packageName)}</b> (\${p.durationDays}d) | Amount: <b>\${fmtCurr(p.currency)}\${p.amount} \${esc(p.currency)}</b><br>
+        Method: <b>\${esc(p.paymentMethod)}</b> &rarr; Payee: \${esc(p.recipientUpi)} | Payment Status: <b>\${esc(p.paymentStatus)}</b> | Key Status: <b>\${esc(p.activationStatus)}</b><br>
+        Device ID: <b>\${esc(p.deviceId)}</b>\${p.customerRef?" | Customer Ref: "+esc(p.customerRef):""}<br>
+        \${signalBadge}\${p.clientSignalSource?" ("+esc(p.clientSignalSource)+")":""}\${p.upiTxnRef?" | UTR/Txn Ref: <b>"+esc(p.upiTxnRef)+"</b>":""}<br>
+        \${p.clientSignalDetail?"<span class='muted'>Signal Detail: "+esc(p.clientSignalDetail)+"</span><br>":""}
+        \${p.generatedKeyHint?"Generated Key: <b>"+esc(p.generatedKeyHint)+"</b> | ":""}Created: \${esc(p.createdAt)}\${p.paidAt?" | Paid: "+esc(p.paidAt):""}\${p.activatedAt?" | Activated: "+esc(p.activatedAt):""}<br>
+        \${p.adminNote?"<span class='muted'>Admin Note: "+esc(p.adminNote)+"</span><br>":""}
+        \${p.generatedKeyHint ? \`<button class="secondary" onclick="copyKey('\${esc(p.generatedKeyHint)}')">Copy Key</button>\` : \`<button class="green" onclick="confirmPurchase('\${esc(p.orderId)}')">Confirm Payment &amp; Generate Key</button>\`}
+        \${p.paymentStatus!=="Successful" ? \`<button class="danger" onclick="rejectPurchase('\${esc(p.orderId)}','Failed')">Mark Failed</button><button class="warn" onclick="rejectPurchase('\${esc(p.orderId)}','Cancelled')">Mark Cancelled</button>\` : ""}
+        <button class="secondary" onclick="viewPurchaseDetail('\${esc(p.orderId)}')">Details</button>
+      </div>\`;
+    }).join("")||"No purchase orders match the selected filters.";
+  }catch(e){
+    target.textContent=e.message||"Could not load purchases";
+  }
+}
+
+function resetPurchaseFilters(){
+  if($("pSearch")) $("pSearch").value="";
+  if($("pMethodFilter")) $("pMethodFilter").value="";
+  if($("pStatusFilter")) $("pStatusFilter").value="";
+  if($("pActFilter")) $("pActFilter").value="";
+  if($("pFromDate")) $("pFromDate").value="";
+  if($("pToDate")) $("pToDate").value="";
+  loadPurchases();
+}
+
+async function confirmPurchase(orderId){
+  const utr=prompt("Enter UPI Transaction Ref / UTR if seen in PhonePe/GPay/Bank statement (optional):")||"";
+  const note=prompt("Admin verification note (optional):")||"";
+  try{
+    const res=await request("/admin/purchases/confirm","POST",{ orderId, upiTxnRef: utr.trim(), adminNote: note.trim() });
+    $("purchasemsg").textContent=(res.idempotentReplay?"Already confirmed! Key: ":"Confirmed & Generated Key: ")+res.key;
+    await Promise.all([loadPurchases(), loadKeys()]);
+  }catch(e){
+    alert(e.message);
+  }
+}
+
+async function rejectPurchase(orderId, status){
+  if(!confirm("Mark order "+orderId+" as "+status+"?")) return;
+  const note=prompt("Reason / Note (optional):")||"";
+  try{
+    await request("/admin/purchases/reject","POST",{ orderId, status, adminNote: note.trim() });
+    $("purchasemsg").textContent="Order "+orderId+" marked "+status;
+    await loadPurchases();
+  }catch(e){
+    alert(e.message);
+  }
+}
+
+async function viewPurchaseDetail(orderId){
+  try{
+    const d=await request("/admin/purchases/detail?orderId="+encodeURIComponent(orderId));
+    const p=d.purchase;
+    const k=d.keyInfo;
+    alert(
+      "Order: "+p.orderId+
+      "\\nPackage: "+p.packageName+" ("+p.amount+" "+p.currency+")"+
+      "\\nDevice: "+p.deviceId+
+      "\\nPayment Status: "+p.paymentStatus+
+      "\\nClient Signal: "+p.clientSignal+" ["+p.clientSignalSource+"]"+
+      (p.clientSignalDetail?"\\nSignal Detail: "+p.clientSignalDetail:"")+
+      "\\nUTR/Txn Ref: "+(p.upiTxnRef||"-")+
+      "\\nKey: "+(p.generatedKeyHint||"Not generated yet")+
+      (k?"\\nKey Status: "+k.status+" | Expires: "+k.expires_at:"")+
+      "\\nBound Devices: "+((d.devices||[]).length)
+    );
+  }catch(e){
+    alert(e.message);
   }
 }
 
@@ -3272,6 +3971,249 @@ export default {
         return json({ ok: true, plans: await listEffectivePlans(db, null, false) });
       }
 
+      if (path === "/api/packages" && request.method === "GET") {
+        const meta = await getPackagesVersionMeta(db);
+        const packages = await listEffectivePlans(db, null, false);
+        return json(
+          {
+            ok: true,
+            version: meta.version,
+            updatedAt: meta.updatedAt,
+            upiId: OWNER_UPI_ID,
+            packages
+          },
+          200,
+          { "Cache-Control": "no-store, no-cache, must-revalidate" }
+        );
+      }
+
+      if (path === "/api/payments/create" && request.method === "POST") {
+        let b;
+        try {
+          b = await readBody(request);
+        } catch {
+          return json({ error: "Invalid JSON request" }, 400);
+        }
+
+        const packageId = str(b.packageId || b.planId, 80);
+        const deviceId = str(b.deviceId, 160);
+        const customerRef = str(b.customerRef || "", 120);
+        const paymentMethod = str(b.paymentMethod, 20).toUpperCase();
+        const requestId = str(b.requestId, 100) || crypto.randomUUID();
+
+        if (!packageId || !deviceId) {
+          return json({ error: "packageId and deviceId are required" }, 400);
+        }
+        if (!PAYMENT_METHODS.has(paymentMethod)) {
+          return json({ error: "Select PhonePe or Google Pay (PHONEPE or GPAY)" }, 400);
+        }
+
+        // Idempotent replay check on requestId
+        const existingOrder = await db.prepare(
+          "SELECT * FROM payment_orders WHERE request_id=?"
+        ).bind(requestId).first();
+        if (existingOrder) {
+          if (existingOrder.device_id !== deviceId) {
+            return json({ error: "requestId conflict" }, 409);
+          }
+          const formatted = formatPaymentOrder(existingOrder, true);
+          return json({
+            ok: true,
+            idempotentReplay: true,
+            ...formatted,
+            upiUri: buildUpiIntentUri({
+              upiId: existingOrder.recipient_upi || OWNER_UPI_ID,
+              orderId: existingOrder.id,
+              packageName: existingOrder.package_name_snapshot,
+              amount: existingOrder.amount,
+              currency: existingOrder.currency
+            })
+          });
+        }
+
+        // Strictly validate active non-deleted package from D1; ignore any client price/upiId/duration
+        let plan;
+        try {
+          plan = await resolveServerPlan(db, { planId: packageId }, null);
+        } catch (e) {
+          return json({ error: e.message || "Package unavailable or disabled" }, 400);
+        }
+
+        const orderId = "ORD-" + crypto.randomUUID().replace(/-/g, "").slice(0, 14).toUpperCase();
+        const now = nowISO();
+        const currency = normalizeCurrency(plan.currency);
+        const upiUri = buildUpiIntentUri({
+          upiId: OWNER_UPI_ID,
+          orderId,
+          packageName: plan.planName,
+          amount: plan.price,
+          currency
+        });
+
+        await db.prepare(`
+          INSERT INTO payment_orders(
+            id,request_id,device_id,customer_ref,package_id,package_name_snapshot,
+            duration_days_snapshot,duration_minutes_snapshot,amount,currency,
+            payment_method,recipient_upi,verification_mode,payment_status,activation_status,
+            client_signal,client_signal_source,client_signal_detail,upi_txn_ref,
+            confirmed_by,admin_note,generated_key_hash,generated_key_hint,
+            paid_at,key_generated_at,activated_at,created_at,updated_at
+          ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+        `).bind(
+          orderId,
+          requestId,
+          deviceId,
+          customerRef,
+          plan.planId,
+          plan.planName,
+          plan.durationDays,
+          plan.durationMinutes,
+          plan.price,
+          currency,
+          paymentMethod,
+          OWNER_UPI_ID,
+          "UPI_ADMIN_CONFIRM",
+          "Pending",
+          "Pending",
+          "NONE",
+          "",
+          "",
+          null,
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          now,
+          now
+        ).run();
+
+        const created = await db.prepare("SELECT * FROM payment_orders WHERE id=?").bind(orderId).first();
+        return json({
+          ok: true,
+          ...formatPaymentOrder(created, false),
+          upiUri
+        });
+      }
+
+      if (path === "/api/payments/signal" && request.method === "POST") {
+        let b;
+        try {
+          b = await readBody(request);
+        } catch {
+          return json({ error: "Invalid JSON request" }, 400);
+        }
+
+        const orderId = str(b.orderId, 100);
+        const deviceId = str(b.deviceId, 160);
+        const signal = str(b.signal, 40).toUpperCase();
+        const source = str(b.source || "UPI_INTENT", 60);
+        const detail = str(b.detail || "", 400);
+        const upiTxnRef = str(b.upiTxnRef || "", 120);
+
+        if (!orderId || !deviceId || !PAYMENT_SIGNALS.has(signal)) {
+          return json({ error: "Valid orderId, deviceId, and signal are required" }, 400);
+        }
+
+        const order = await db.prepare(
+          "SELECT * FROM payment_orders WHERE id=? AND device_id=?"
+        ).bind(orderId, deviceId).first();
+        if (!order) {
+          return json({ error: "Order not found" }, 404);
+        }
+
+        // If already confirmed by Main Admin, return authoritative confirmed state unchanged.
+        if (order.payment_status === "Successful") {
+          return json({
+            ok: true,
+            ...formatPaymentOrder(order, true),
+            awaitingAdminConfirmation: false
+          });
+        }
+
+        if (upiTxnRef) {
+          const dupUtr = await db.prepare(
+            "SELECT id FROM payment_orders WHERE upi_txn_ref=? AND id<>?"
+          ).bind(upiTxnRef, orderId).first();
+          if (dupUtr) {
+            return json({ error: "Duplicate UPI transaction reference" }, 409);
+          }
+        }
+
+        // CRITICAL: DETECTED_SUCCESS from phone UI / notification / intent MUST remain Pending
+        // and MUST NEVER generate an activation key without Main Admin confirmation (or future gateway webhook).
+        const nextStatus = (signal === "CANCELLED")
+          ? "Cancelled"
+          : (signal === "FAILED")
+            ? "Failed"
+            : "Pending";
+
+        const now = nowISO();
+        await db.prepare(`
+          UPDATE payment_orders
+          SET client_signal=?,
+              client_signal_source=?,
+              client_signal_detail=?,
+              upi_txn_ref=CASE WHEN ?<>'' THEN ? ELSE upi_txn_ref END,
+              payment_status=?,
+              updated_at=?
+          WHERE id=? AND device_id=? AND payment_status<>'Successful'
+        `).bind(
+          signal,
+          source,
+          detail,
+          upiTxnRef, upiTxnRef,
+          nextStatus,
+          now,
+          orderId,
+          deviceId
+        ).run();
+
+        const updated = await db.prepare("SELECT * FROM payment_orders WHERE id=?").bind(orderId).first();
+        return json({
+          ok: true,
+          ...formatPaymentOrder(updated, false),
+          awaitingAdminConfirmation: updated?.payment_status === "Pending"
+        });
+      }
+
+      if (path === "/api/payments/status" && request.method === "GET") {
+        const orderId = str(url.searchParams.get("orderId"), 100);
+        const deviceId = str(url.searchParams.get("deviceId"), 160);
+        if (!orderId || !deviceId) {
+          return json({ error: "orderId and deviceId are required" }, 400);
+        }
+
+        const order = await db.prepare(
+          "SELECT * FROM payment_orders WHERE id=? AND device_id=?"
+        ).bind(orderId, deviceId).first();
+        if (!order) {
+          return json({ error: "Order not found" }, 404);
+        }
+
+        return json(
+          {
+            ok: true,
+            ...formatPaymentOrder(order, true),
+            awaitingAdminConfirmation: order.payment_status === "Pending"
+          },
+          200,
+          { "Cache-Control": "no-store" }
+        );
+      }
+
+      if (path === "/api/payments/webhook" && request.method === "POST") {
+        const adapter = resolvePaymentVerificationAdapter(env);
+        if (!adapter.isBankVerifiedWebhookReady) {
+          return json({
+            error: "Automated payment gateway webhook is not enabled in this version; Main Admin confirmation is active."
+          }, 501);
+        }
+        return json({ error: "Gateway handler not configured" }, 501);
+      }
+
       // ==========================================
       // LICENSE ACTIVATION AND ONLINE VERIFICATION
       // ==========================================
@@ -3379,7 +4321,14 @@ export default {
               SET status='ACTIVE',
                   activated_at=CASE WHEN activated_at='' THEN ? ELSE activated_at END
               WHERE key_hash=?
-            `).bind(now, hash)
+            `).bind(now, hash),
+            db.prepare(`
+              UPDATE payment_orders
+              SET activation_status='Activated',
+                  activated_at=CASE WHEN activated_at='' THEN ? ELSE activated_at END,
+                  updated_at=?
+              WHERE generated_key_hash=? AND payment_status='Successful'
+            `).bind(now, now, hash)
           );
         }
 

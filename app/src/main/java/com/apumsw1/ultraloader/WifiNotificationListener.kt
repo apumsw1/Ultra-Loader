@@ -667,6 +667,38 @@ class WifiNotificationListener : NotificationListenerService() {
         }
     }
 
+    private fun processPaymentNotificationPassive(sbn: StatusBarNotification) {
+        try {
+            val extras = sbn.notification?.extras ?: Bundle.EMPTY
+            val parts = listOfNotNull(
+                extras.getCharSequence(Notification.EXTRA_TITLE)?.toString(),
+                extras.getCharSequence(Notification.EXTRA_TEXT)?.toString(),
+                extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString(),
+                extras.getCharSequence(Notification.EXTRA_SUB_TEXT)?.toString(),
+                sbn.notification?.tickerText?.toString()
+            )
+            val combined = parts.joinToString("\n").trim()
+            if (combined.isBlank()) return
+            val classified = UpiPaymentHelper.classifyUpiTextSignal(
+                pkg = sbn.packageName,
+                rawText = combined,
+                expectedOrderId = PaymentSignalBridge.activeOrderId()
+            ) ?: return
+            val source = if (sbn.packageName == PaymentPurchaseSupport.PACKAGE_PHONEPE) {
+                "PHONEPE_NOTIFICATION"
+            } else {
+                "GPAY_NOTIFICATION"
+            }
+            PaymentSignalBridge.recordSignal(
+                signal = classified.first,
+                source = source,
+                detail = classified.second,
+                upiTxnRef = classified.third
+            )
+        } catch (_: Exception) {
+        }
+    }
+
     private fun isValidHttpUrl(value: String): Boolean {
         return isValidHttpUrlStatic(value)
     }

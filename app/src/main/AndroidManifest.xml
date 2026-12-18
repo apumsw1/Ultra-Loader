@@ -13,6 +13,8 @@
 
     <queries>
         <package android:name="com.fast.free.unblock.thunder.vpn" />
+        <package android:name="com.phonepe.app" />
+        <package android:name="com.google.android.apps.nbu.paisa.user" />
     </queries>
 
     <application
@@ -49,6 +51,11 @@
             </intent-filter>
 
         </activity>
+
+        <activity
+            android:name=".PackagePurchaseActivity"
+            android:configChanges="orientation|screenSize|keyboardHidden"
+            android:exported="false" />
 
         <service
             android:name=".PortalMonitorService"

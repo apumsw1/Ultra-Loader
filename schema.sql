@@ -49,12 +49,60 @@ CREATE TABLE IF NOT EXISTS pricing_plans (
   duration_days INTEGER NOT NULL,
   duration_minutes INTEGER NOT NULL,
   price INTEGER NOT NULL,
+  description TEXT NOT NULL DEFAULT '',
+  currency TEXT NOT NULL DEFAULT 'INR',
+  deleted INTEGER NOT NULL DEFAULT 0,
   is_default INTEGER NOT NULL DEFAULT 0,
   active INTEGER NOT NULL DEFAULT 1,
   sort_order INTEGER NOT NULL DEFAULT 0,
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS payment_orders (
+  id TEXT PRIMARY KEY,
+  request_id TEXT NOT NULL UNIQUE,
+  device_id TEXT NOT NULL,
+  customer_ref TEXT NOT NULL DEFAULT '',
+  package_id TEXT NOT NULL,
+  package_name_snapshot TEXT NOT NULL,
+  duration_days_snapshot INTEGER NOT NULL,
+  duration_minutes_snapshot INTEGER NOT NULL,
+  amount INTEGER NOT NULL,
+  currency TEXT NOT NULL DEFAULT 'INR',
+  payment_method TEXT NOT NULL,
+  recipient_upi TEXT NOT NULL DEFAULT '9339310095@ybl',
+  verification_mode TEXT NOT NULL DEFAULT 'UPI_ADMIN_CONFIRM',
+  payment_status TEXT NOT NULL DEFAULT 'Pending',
+  activation_status TEXT NOT NULL DEFAULT 'Pending',
+  client_signal TEXT NOT NULL DEFAULT 'NONE',
+  client_signal_source TEXT NOT NULL DEFAULT '',
+  client_signal_detail TEXT NOT NULL DEFAULT '',
+  upi_txn_ref TEXT,
+  confirmed_by TEXT NOT NULL DEFAULT '',
+  admin_note TEXT NOT NULL DEFAULT '',
+  generated_key_hash TEXT NOT NULL DEFAULT '',
+  generated_key_hint TEXT NOT NULL DEFAULT '',
+  paid_at TEXT NOT NULL DEFAULT '',
+  key_generated_at TEXT NOT NULL DEFAULT '',
+  activated_at TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_payment_orders_tx
+ON payment_orders(upi_txn_ref)
+WHERE upi_txn_ref IS NOT NULL AND upi_txn_ref <> '';
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_payment_orders_key
+ON payment_orders(generated_key_hash)
+WHERE generated_key_hash IS NOT NULL AND generated_key_hash <> '';
+
+CREATE INDEX IF NOT EXISTS idx_payment_orders_device
+ON payment_orders(device_id, created_at);
+
+CREATE INDEX IF NOT EXISTS idx_payment_orders_status
+ON payment_orders(payment_status, activation_status, created_at);
 
 CREATE TABLE IF NOT EXISTS subadmin_pricing_overrides (
   subadmin_id TEXT NOT NULL,

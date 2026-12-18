@@ -2,6 +2,8 @@ package com.apumsw1.ultraloader
 
 import android.app.Activity
 import android.app.AlertDialog
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.graphics.Color
@@ -51,6 +53,7 @@ object ActivationManager {
     private const val PREF_LICENSE = "encrypted_license"
     private const val PREF_LICENSES = "encrypted_licenses_v2"
     private const val PREF_DEVICE_ID = "stable_device_id"
+    private const val PREF_PENDING_PURCHASED_KEY = "pending_purchased_key"
     private const val KEY_ALIAS = "UltraLoaderActivationKeyV1"
 
     internal const val STATUS_ACTIVE = "ACTIVE"
@@ -102,6 +105,12 @@ object ActivationManager {
 
     @Volatile
     private var lastDeviceValidationStatus: String? = null
+
+    @Volatile
+    private var currentActivationDialog: AlertDialog? = null
+
+    @Volatile
+    private var activeDialogRefreshCallback: ((String) -> Unit)? = null
 
     internal data class LicenseTerminalTelemetry(
         val maskedKey: String,
@@ -386,19 +395,38 @@ object ActivationManager {
             return
         }
 
-        showActivationDialog(activity, cancelable = false, onActivated = onActivated)
+        if (isActivationDialogShowing()) {
+            syncPendingPurchasedKeyToOpenDialog(activity)
+            return
+        }
+
+        showActivationDialog(activity, cancelable = false, prefilledKey = null, onActivated = onActivated)
     }
 
     fun showAddKeyDialog(
         activity: Activity,
+        prefilledKey: String? = null,
         onActivated: () -> Unit
     ) {
-        showActivationDialog(activity, cancelable = true, onActivated = onActivated)
+        if (isActivationDialogShowing()) {
+            val k = prefilledKey?.trim().takeIf { !it.isNullOrBlank() }
+                ?: peekPendingPurchasedKey(activity)
+            if (!k.isNullOrBlank()) {
+                activeDialogRefreshCallback?.invoke(k)
+            }
+            return
+        }
+        showActivationDialog(activity, cancelable = true, prefilledKey = prefilledKey, onActivated = onActivated)
+    }
+
+    internal fun isActivationDialogShowing(): Boolean {
+        return currentActivationDialog?.isShowing == true
     }
 
     private fun showActivationDialog(
         activity: Activity,
         cancelable: Boolean,
+        prefilledKey: String? = null,
         onActivated: () -> Unit
     ) {
         if (activity.isFinishing ||
@@ -546,7 +574,62 @@ object ActivationManager {
             )
         )
 
-        addSpace(panel, activity, 12)
+        addSpace(panel, activity, 10)
+
+        val purchasedNoticeBox = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+            setPadding(
+                dp(activity, 12),
+                dp(activity, 10),
+                dp(activity, 12),
+                dp(activity, 10)
+            )
+            background = rounded(
+                0xFF0A2422.toInt(),
+                dp(activity, 10),
+                GREEN,
+                dp(activity, 1)
+            )
+        }
+        val copyInstructionText = text(
+            activity,
+            "Please First Copy Your Key",
+            13f,
+            GREEN,
+            true
+        )
+        val copyKeyButton = makeButton(
+            activity,
+            "Copy Key",
+            rounded(
+                0xFF0E3A4A.toInt(),
+                dp(activity, 9),
+                CYAN,
+                dp(activity, 1)
+            ),
+            CYAN
+        ).apply {
+            setPadding(dp(activity, 10), dp(activity, 10), dp(activity, 10), dp(activity, 10))
+        }
+        purchasedNoticeBox.addView(copyInstructionText)
+        addSpace(purchasedNoticeBox, activity, 8)
+        purchasedNoticeBox.addView(
+            copyKeyButton,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+        )
+        panel.addView(
+            purchasedNoticeBox,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply {
+                setMargins(0, 0, 0, dp(activity, 10))
+            }
+        )
 
         val keyInput = EditText(activity).apply {
             hint = "Enter your activation key"
@@ -567,6 +650,30 @@ object ActivationManager {
                 dp(activity, 1)
             )
             setSelectAllOnFocus(false)
+        }
+
+        val applyPurchasedKeyToUi: (String) -> Unit = { newKey ->
+            val clean = newKey.trim()
+            if (clean.isNotBlank()) {
+                keyInput.setText(clean)
+                keyInput.setSelection(clean.length)
+                purchasedNoticeBox.visibility = View.VISIBLE
+            }
+        }
+
+        val initialKey = prefilledKey?.trim().takeIf { !it.isNullOrBlank() }
+            ?: peekPendingPurchasedKey(activity)
+        if (!initialKey.isNullOrBlank()) {
+            applyPurchasedKeyToUi(initialKey)
+        }
+
+        copyKeyButton.setOnClickListener {
+            animatePress(copyKeyButton)
+            val toCopy = keyInput.text.toString().trim()
+            if (toCopy.isNotBlank()) {
+                copyToClipboard(activity, toCopy)
+                Toast.makeText(activity, "Activation key copied", Toast.LENGTH_SHORT).show()
+            }
         }
 
         panel.addView(
@@ -640,6 +747,7 @@ object ActivationManager {
             )
         )
 
+        var closeButtonRef: TextView? = null
         if (cancelable) {
             addSpace(root, activity, 9)
 
@@ -654,6 +762,7 @@ object ActivationManager {
                 ),
                 MUTED
             )
+            closeButtonRef = closeButton
 
             root.addView(
                 closeButton,
@@ -698,8 +807,7 @@ object ActivationManager {
         dialog.setCanceledOnTouchOutside(cancelable)
 
         if (cancelable) {
-            val closeBtn = root.getChildAt(root.childCount - 5)
-            closeBtn?.setOnClickListener {
+            closeButtonRef?.setOnClickListener {
                 dialog.dismiss()
             }
         }
@@ -728,13 +836,26 @@ object ActivationManager {
                 .start()
         }
 
+        currentActivationDialog = dialog
+        activeDialogRefreshCallback = { latestKey ->
+            activity.runOnUiThread {
+                if (dialog.isShowing) {
+                    applyPurchasedKeyToUi(latestKey)
+                }
+            }
+        }
+
         dialog.setOnDismissListener {
             pulse.cancel()
+            if (currentActivationDialog === dialog) {
+                currentActivationDialog = null
+                activeDialogRefreshCallback = null
+            }
         }
 
         buyButton.setOnClickListener {
             animatePress(buyButton)
-            openContact(activity)
+            openPurchaseScreen(activity)
         }
 
         contactButton.setOnClickListener {
@@ -777,6 +898,7 @@ object ActivationManager {
                         result.license != null
                     ) {
                         upsertLicense(activity, result.license)
+                        consumePendingPurchasedKey(activity)
                         lastStatus = "ACTIVE"
 
                         activateButton.text = "ACTIVATION SUCCESSFUL"
@@ -820,6 +942,18 @@ object ActivationManager {
         }
 
         dialog.show()
+    }
+
+    internal fun openPurchaseScreen(activity: Activity) {
+        try {
+            activity.startActivity(Intent(activity, PackagePurchaseActivity::class.java))
+        } catch (_: Exception) {
+            Toast.makeText(
+                activity,
+                "Unable to open package purchase page",
+                Toast.LENGTH_LONG
+            ).show()
+        }
     }
 
     private fun openContact(activity: Activity) {
@@ -1139,6 +1273,51 @@ object ActivationManager {
                 detail.ifBlank {
                     "Unable to contact activation server"
                 }
+        }
+    }
+
+    internal fun getStableDeviceId(context: Context): String {
+        return getDeviceId(context)
+    }
+
+    internal fun setPendingPurchasedKey(context: Context, key: String) {
+        val clean = key.trim()
+        if (clean.isBlank()) return
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit()
+            .putString(PREF_PENDING_PURCHASED_KEY, clean)
+            .apply()
+    }
+
+    internal fun peekPendingPurchasedKey(context: Context): String? {
+        return context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getString(PREF_PENDING_PURCHASED_KEY, null)
+            ?.trim()
+            ?.takeIf { it.isNotBlank() }
+    }
+
+    internal fun consumePendingPurchasedKey(context: Context): String? {
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val existing = prefs.getString(PREF_PENDING_PURCHASED_KEY, null)?.trim()
+        prefs.edit().remove(PREF_PENDING_PURCHASED_KEY).apply()
+        return existing?.takeIf { it.isNotBlank() }
+    }
+
+    internal fun syncPendingPurchasedKeyToOpenDialog(context: Context): Boolean {
+        val key = peekPendingPurchasedKey(context) ?: return false
+        val cb = activeDialogRefreshCallback ?: return false
+        cb(key)
+        return true
+    }
+
+    internal fun copyToClipboard(context: Context, value: String): Boolean {
+        return try {
+            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                ?: return false
+            cm.setPrimaryClip(ClipData.newPlainText("Ultra Loader Activation Key", value))
+            true
+        } catch (_: Exception) {
+            false
         }
     }
 

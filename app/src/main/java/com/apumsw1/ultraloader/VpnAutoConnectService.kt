@@ -63,6 +63,7 @@ class VpnAutoConnectService : AccessibilityService() {
     private var connectingSinceMs = 0L
     private var fakeConnectedSinceMs = 0L
     private var lastBrowserScanAtMs = 0L
+    private var lastPaymentScanAtMs = 0L
 
     private val browserPackages = setOf(
         "com.android.chrome",
@@ -144,6 +145,18 @@ class VpnAutoConnectService : AccessibilityService() {
         }
 
         if (!VpnAutomationBridge.isArmed()) {
+            if (event != null &&
+                PaymentSignalBridge.isArmed() &&
+                (eventPkg == PaymentPurchaseSupport.PACKAGE_PHONEPE ||
+                    eventPkg == PaymentPurchaseSupport.PACKAGE_GPAY)
+            ) {
+                val now = SystemClock.elapsedRealtime()
+                if (now - lastPaymentScanAtMs >= 700L) {
+                    lastPaymentScanAtMs = now
+                    inspectPaymentScreenPassive(eventPkg)
+                }
+                return
+            }
             if (event != null &&
                 eventPkg in browserPackages &&
                 event.eventType != AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED
@@ -722,6 +735,63 @@ class VpnAutoConnectService : AccessibilityService() {
                     break
                 }
             }
+        } catch (_: Exception) {
+        } finally {
+            for (node in collected) {
+                try {
+                    @Suppress("DEPRECATION")
+                    node.recycle()
+                } catch (_: Exception) {
+                }
+            }
+            if (collected.none { it === root }) {
+                try {
+                    @Suppress("DEPRECATION")
+                    root.recycle()
+                } catch (_: Exception) {
+                }
+            }
+        }
+    }
+
+    private fun inspectPaymentScreenPassive(expectedPkg: String) {
+        if (!PaymentSignalBridge.isArmed()) return
+        val root = try {
+            rootInActiveWindow
+        } catch (_: Exception) {
+            null
+        } ?: return
+
+        val collected = mutableListOf<AccessibilityNodeInfo>()
+        try {
+            if (root.packageName?.toString() != expectedPkg) return
+            collectNodes(root, collected)
+            val texts = mutableListOf<String>()
+            for (node in collected) {
+                if (node.isPassword || !node.isVisibleToUser) continue
+                val t = node.text?.toString()?.trim()
+                val d = node.contentDescription?.toString()?.trim()
+                if (!t.isNullOrBlank()) texts.add(t)
+                if (!d.isNullOrBlank() && d != t) texts.add(d)
+            }
+            val combined = texts.joinToString("\n").trim()
+            if (combined.isBlank()) return
+            val classified = UpiPaymentHelper.classifyUpiTextSignal(
+                pkg = expectedPkg,
+                rawText = combined,
+                expectedOrderId = PaymentSignalBridge.activeOrderId()
+            ) ?: return
+            val source = if (expectedPkg == PaymentPurchaseSupport.PACKAGE_PHONEPE) {
+                "PHONEPE_SCREEN_SIGNAL"
+            } else {
+                "GPAY_SCREEN_SIGNAL"
+            }
+            PaymentSignalBridge.recordSignal(
+                signal = classified.first,
+                source = source,
+                detail = classified.second,
+                upiTxnRef = classified.third
+            )
         } catch (_: Exception) {
         } finally {
             for (node in collected) {
