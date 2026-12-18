@@ -923,10 +923,11 @@ test("12-13. Valid Screenshot (PNG/JPEG/WebP) Auto-Check -> PROVISIONAL Key, Cop
   });
   assert.equal(up1.status, 200);
   assert.equal(up1.data.ok, true);
-  assert.equal(up1.data.paymentStatus, "Provisional");
-  assert.equal(up1.data.verificationResult, "VERIFIED");
+  assert.equal(up1.data.paymentStatus, "Successful");
+  assert.equal(up1.data.verificationResult, "SCREENSHOT_VERIFIED");
   assert.equal(up1.data.verificationBanner, "PAYMENT SCREENSHOT VERIFIED");
   assert.equal(up1.data.keyStatus, "ACTIVE");
+  assert.equal(up1.data.screenshotVerified, true);
   assert.equal(up1.data.bankVerified, false);
   assert.equal(up1.data.copyInstruction, "COPY KEY");
   assert.ok(up1.data.activationKey.startsWith("UL-"));
@@ -943,6 +944,20 @@ test("12-13. Valid Screenshot (PNG/JPEG/WebP) Auto-Check -> PROVISIONAL Key, Cop
   assert.equal(upRetry.data.activationKey, issuedKey);
   assert.equal(sqlite.prepare("SELECT COUNT(*) AS n FROM activation_keys").get().n, 1);
 
+  // Page reload / status endpoint returns Successful + key immediately with zero manual admin approval needed
+  const admToken = (await api(env, "/api/admin/login", {
+    method: "POST",
+    body: { password: "admin-secret-password" }
+  })).data.token;
+  const reqQueue = await api(env, "/api/admin/purchases?view=requests", { token: admToken });
+  assert.equal(reqQueue.status, 200);
+  assert.equal(reqQueue.data.purchases.some(p => p.orderId === orderId), false);
+  const aiQueue = await api(env, "/api/admin/purchases?view=ai", { token: admToken });
+  assert.equal(aiQueue.status, 200);
+  assert.equal(aiQueue.data.purchases.some(p => p.orderId === orderId && p.verificationResult === "SCREENSHOT_VERIFIED" && p.paymentStatus === "Successful"), true);
+  const ovRes = await api(env, "/api/admin/overview", { token: admToken });
+  assert.equal(ovRes.data.stats.pendingPaymentRequests, 0);
+
   // Issued ACTIVE key activates cleanly in Ultra Loader & keeps keyStatus='ACTIVE'
   const act = await api(env, "/api/activate", {
     method: "POST",
@@ -957,6 +972,10 @@ test("12-13. Valid Screenshot (PNG/JPEG/WebP) Auto-Check -> PROVISIONAL Key, Cop
     `/api/payments/status?orderId=${encodeURIComponent(orderId)}&deviceId=${encodeURIComponent(deviceId)}`
   );
   assert.equal(statusAfterAct.status, 200);
+  assert.equal(statusAfterAct.data.paymentStatus, "Successful");
+  assert.equal(statusAfterAct.data.verificationResult, "SCREENSHOT_VERIFIED");
+  assert.equal(statusAfterAct.data.activationKey, issuedKey);
+  assert.equal(statusAfterAct.data.awaitingAdminConfirmation, false);
   assert.equal(statusAfterAct.data.activationStatus, "Activated");
 
   // Also test JPEG and WebP screenshots succeed through inspectImageBytes
@@ -971,7 +990,8 @@ test("12-13. Valid Screenshot (PNG/JPEG/WebP) Auto-Check -> PROVISIONAL Key, Cop
     receiptText = `Payment Completed ₹50.00 receiver 9339310095@ybl Txn ID: TXN889900112${idx} at ${new Date().toISOString()}`;
     const res = await uploadMultipart(env, { orderId: o.data.orderId, deviceId: `WEB-FMT-${idx}`, screenshot: fmt[1] });
     assert.equal(res.status, 200);
-    assert.equal(res.data.verificationResult, "VERIFIED");
+    assert.equal(res.data.paymentStatus, "Successful");
+    assert.equal(res.data.verificationResult, "SCREENSHOT_VERIFIED");
     assert.equal(res.data.keyStatus, "ACTIVE");
   }
 });
@@ -1553,7 +1573,9 @@ test("23. AI Forensics Tampering Rejection, JFIF DPI Safe Pass, Configurable Set
     screenshot: { bytes: makeMinimalJpeg(720, 1280, 7), name: "clean.jpg", type: "image/jpeg" }
   });
   assert.equal(cleanRes.status, 200);
-  assert.equal(cleanRes.data.verificationResult, "VERIFIED");
+  assert.equal(cleanRes.data.paymentStatus, "Successful");
+  assert.equal(cleanRes.data.verificationResult, "SCREENSHOT_VERIFIED");
+  assert.equal(cleanRes.data.bankVerified, false);
   assert.equal(cleanRes.data.manipulationScore, 0);
   assert.ok(cleanRes.data.verificationConfidence >= 75);
   const validKey = cleanRes.data.activationKey;

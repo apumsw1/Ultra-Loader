@@ -221,6 +221,87 @@ function makeKey(customSuffix = "") {
     .toUpperCase();
 }
 
+async function prepareOrderActivationKey(order, nowMs = Date.now(), maxDevices = 1) {
+  const key = makeKey();
+  const keyHash = await sha256(key);
+  const durationMinutes = Math.max(1, Number(order.duration_minutes_snapshot || 1440));
+  const durationDays = Math.max(1, Number(order.duration_days_snapshot || 1));
+  const expiresAt = new Date(nowMs + durationMinutes * 60000).toISOString();
+  const paidAmount = Number(order.amount || 0);
+  return { key, keyHash, durationMinutes, durationDays, expiresAt, paidAmount, maxDevices };
+}
+
+function buildOrderKeyIssueStmts(db, {
+  order,
+  keyData,
+  now,
+  actorType = "SYSTEM",
+  actorId = "AI_SCREENSHOT_VERIFIER",
+  actionType = "CUSTOMER_AI_SCREENSHOT_PURCHASE",
+  txRequestId = "",
+  note = ""
+}) {
+  const reqId = txRequestId || `order_${order.id}_${Date.now()}`;
+  const txNote = note || `Purchase (${order.payment_method}, Order ${order.id}${order.upi_txn_ref ? ", UTR: " + order.upi_txn_ref : ""})`;
+  return [
+    db.prepare(`
+      INSERT INTO activation_keys(
+        key_hash,key_hint,expires_at,revoked,created_at,max_devices,owner_id,purchase_id,
+        paid_amount,duration_minutes,duration_days,plan_id,plan_name,customer_name,order_id,status,activated_at,last_reset_at
+      )
+      SELECT ?,?,?,0,?,?,'MAIN',?,?,?,?,?,?,?,?,'ACTIVE','',''
+      WHERE changes()>0
+    `).bind(
+      keyData.keyHash,
+      keyData.key,
+      keyData.expiresAt,
+      now,
+      keyData.maxDevices,
+      order.id,
+      keyData.paidAmount,
+      keyData.durationMinutes,
+      keyData.durationDays,
+      order.package_id,
+      order.package_name_snapshot || "",
+      order.customer_ref || "",
+      order.id
+    ),
+    db.prepare(`
+      INSERT INTO key_transactions(
+        id,request_id,key_hash,key_hint,owner_id,actor_type,actor_id,action_type,
+        plan_id,plan_name,previous_duration_minutes,new_duration_minutes,
+        previous_paid_amount,plan_price,charged_amount,new_total_paid,
+        previous_expires_at,new_expires_at,balance_before,balance_after,note,created_at
+      )
+      SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?
+      WHERE changes()>0
+    `).bind(
+      crypto.randomUUID(),
+      reqId,
+      keyData.keyHash,
+      keyData.key,
+      "MAIN",
+      actorType,
+      actorId,
+      actionType,
+      order.package_id,
+      order.package_name_snapshot,
+      0,
+      keyData.durationMinutes,
+      0,
+      keyData.paidAmount,
+      keyData.paidAmount,
+      keyData.paidAmount,
+      "",
+      keyData.expiresAt,
+      0,
+      0,
+      txNote,
+      now
+    )
+  ];
+}
+
 function durationMinutesFromBody(body) {
   if (body.durationMinutes !== undefined && body.durationMinutes !== null && body.durationMinutes !== "") {
     const minutes = Number(body.durationMinutes);
@@ -1100,7 +1181,12 @@ function formatPaymentOrder(row, includeKey = false) {
   if (!row) return null;
   const nowMs = Date.now();
   const isConfirmedPaid = row.payment_status === "Successful";
-  const isAiVerified = row.verification_result === "VERIFIED" || row.verification_result === "PROVISIONAL_APPROVED" || row.payment_status === "Provisional";
+  const isAiVerified =
+    row.verification_result === "SCREENSHOT_VERIFIED" ||
+    row.verification_result === "VERIFIED" ||
+    row.verification_result === "PROVISIONAL_APPROVED" ||
+    row.verification_mode === "AI_SCREENSHOT_AUTO" ||
+    row.payment_status === "Provisional";
   const keyStatus = row.key_status !== undefined
     ? computeLiveKeyStatus(row)
     : (row.generated_key_hash ? (isConfirmedPaid ? "ACTIVE" : "NONE") : "NONE");
@@ -1154,7 +1240,8 @@ function formatPaymentOrder(row, includeKey = false) {
     keyStatus,
     activationKey: canExposeKey ? row.generated_key_hint : null,
     bankVerified,
-    provisionalApproved: isAiVerified && !bankVerified && keyStatus !== "REVOKED",
+    screenshotVerified: isAiVerified && keyStatus !== "REVOKED",
+    provisionalApproved: isAiVerified && !bankVerified && row.payment_status === "Provisional" && keyStatus !== "REVOKED",
     adminConfirmed: row.confirmed_by === "MAIN",
     cancelledAt: row.cancelled_at || "",
     expiresAt,
@@ -3079,7 +3166,7 @@ async function adminRoutes(req, env, db, path) {
     const params = [];
 
     if (view === "requests") {
-      where.push("po.payment_status IN ('Pending','Pending Review','Provisional')");
+      where.push("po.payment_status IN ('Pending','Pending Review')");
     } else if (view === "ai") {
       where.push("po.screenshot_id<>''");
     } else if (view === "rejected") {
@@ -3146,7 +3233,7 @@ async function adminRoutes(req, env, db, path) {
         COUNT(*) AS total_orders,
         SUM(CASE WHEN payment_status='Pending' THEN 1 ELSE 0 END) AS pending_orders,
         SUM(CASE WHEN verification_result IN ('REVIEW REQUIRED','PENDING_REVIEW') OR payment_status='Pending Review' THEN 1 ELSE 0 END) AS pending_review_orders,
-        SUM(CASE WHEN verification_result IN ('VERIFIED','PROVISIONAL_APPROVED') THEN 1 ELSE 0 END) AS provisional_orders,
+        SUM(CASE WHEN verification_result IN ('SCREENSHOT_VERIFIED','VERIFIED','PROVISIONAL_APPROVED') THEN 1 ELSE 0 END) AS provisional_orders,
         SUM(CASE WHEN payment_status='Pending' AND client_signal='DETECTED_SUCCESS' THEN 1 ELSE 0 END) AS pending_detected_signals,
         SUM(CASE WHEN payment_status='Successful' THEN 1 ELSE 0 END) AS successful_orders,
         SUM(CASE WHEN payment_status='Successful' THEN amount ELSE 0 END) AS confirmed_revenue
@@ -3241,9 +3328,9 @@ async function adminRoutes(req, env, db, path) {
     `).bind(orderId).first();
     if (!order) return { status: 404, payload: { error: "Purchase order not found" } };
 
-    // If order already has a provisional key, promote it to ACTIVE/Successful without creating a second key.
+    // If order already has an auto-generated key (or provisional key), promote / confirm bank settlement without creating a second key.
     if (order.generated_key_hash && order.generated_key_hint) {
-      if (order.payment_status === "Successful" && order.key_status === "ACTIVE") {
+      if (order.payment_status === "Successful" && order.key_status === "ACTIVE" && (order.confirmed_by === "MAIN" || order.verification_mode === "GATEWAY_WEBHOOK")) {
         return {
           status: 200,
           payload: {
@@ -3321,13 +3408,11 @@ async function adminRoutes(req, env, db, path) {
       }
     }
 
-    const key = makeKey();
-    const keyHash = await sha256(key);
-    const now = nowISO();
-    const durationMinutes = Math.max(1, Number(order.duration_minutes_snapshot || 1440));
-    const durationDays = Math.max(1, Number(order.duration_days_snapshot || 1));
-    const expiresAt = new Date(Date.now() + durationMinutes * 60000).toISOString();
+    const nowMs = Date.now();
+    const now = new Date(nowMs).toISOString();
+    const keyData = await prepareOrderActivationKey(order, nowMs, maxDevices);
     const txRequestId = `order_confirm_${orderId}`;
+    const orderWithUtr = { ...order, upi_txn_ref: upiTxnRef || order.upi_txn_ref || "" };
 
     const batchResults = await db.batch([
       db.prepare(`
@@ -3349,58 +3434,24 @@ async function adminRoutes(req, env, db, path) {
       `).bind(
         upiTxnRef, upiTxnRef,
         adminNote, adminNote,
-        keyHash, key,
+        keyData.keyHash, keyData.key,
         now, now, now,
         orderId
       ),
-      db.prepare(`
-        INSERT INTO activation_keys(
-          key_hash,key_hint,expires_at,revoked,created_at,max_devices,owner_id,purchase_id,
-          paid_amount,duration_minutes,duration_days,plan_id,status,activated_at,last_reset_at
-        )
-        SELECT ?,?,?,0,?,?, 'MAIN', ?, ?, ?, ?, ?, 'ACTIVE', '', ''
-        WHERE changes()>0
-      `).bind(
-        keyHash, key, expiresAt, now, maxDevices,
-        orderId, Number(order.amount || 0), durationMinutes, durationDays, order.package_id
-      ),
-      db.prepare(`
-        INSERT INTO key_transactions(
-          id,request_id,key_hash,key_hint,owner_id,actor_type,actor_id,action_type,
-          plan_id,plan_name,previous_duration_minutes,new_duration_minutes,
-          previous_paid_amount,plan_price,charged_amount,new_total_paid,
-          previous_expires_at,new_expires_at,balance_before,balance_after,note,created_at
-        )
-        SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?
-        WHERE changes()>0
-      `).bind(
-        crypto.randomUUID(),
+      ...buildOrderKeyIssueStmts(db, {
+        order: orderWithUtr,
+        keyData,
+        now,
+        actorType: "MAIN",
+        actorId: "MAIN",
+        actionType: "CUSTOMER_PURCHASE",
         txRequestId,
-        keyHash,
-        key,
-        "MAIN",
-        "MAIN",
-        "MAIN",
-        "CUSTOMER_PURCHASE",
-        order.package_id,
-        order.package_name_snapshot,
-        0,
-        durationMinutes,
-        0,
-        Number(order.amount || 0),
-        Number(order.amount || 0),
-        Number(order.amount || 0),
-        "",
-        expiresAt,
-        0,
-        0,
-        `Customer UPI Purchase (${order.payment_method}, Order ${orderId}${upiTxnRef ? ", UTR: " + upiTxnRef : ""})`,
-        now
-      ),
+        note: `Customer UPI Purchase (${order.payment_method}, Order ${orderId}${upiTxnRef ? ", UTR: " + upiTxnRef : ""})`
+      }),
       recordPurchaseAuditStmt(db, {
         orderId,
-        keyHash,
-        keyHint: key,
+        keyHash: keyData.keyHash,
+        keyHint: keyData.key,
         actor: "MAIN",
         action: "ADMIN_CONFIRM_AND_GENERATE_KEY",
         reason: adminNote || "Main Admin confirmed payment and generated ACTIVE key",
@@ -3408,6 +3459,8 @@ async function adminRoutes(req, env, db, path) {
         createdAt: now
       })
     ]);
+    const key = keyData.key;
+    const expiresAt = keyData.expiresAt;
 
     if (!(batchResults[0]?.meta?.changes > 0)) {
       const latest = await db.prepare(`
@@ -3540,7 +3593,7 @@ async function adminRoutes(req, env, db, path) {
       await db.batch([
         db.prepare(`
           UPDATE payment_orders
-          SET verification_result=CASE WHEN payment_status='Successful' THEN 'ADMIN_CONFIRMED' ELSE 'VERIFIED' END,
+          SET verification_result=CASE WHEN confirmed_by='MAIN' THEN 'ADMIN_CONFIRMED' WHEN verification_mode='AI_SCREENSHOT_AUTO' THEN 'SCREENSHOT_VERIFIED' ELSE 'VERIFIED' END,
               admin_note=CASE WHEN ?<>'' THEN ? ELSE admin_note END,
               updated_at=?
           WHERE id=?
@@ -5638,14 +5691,15 @@ export default {
 
         // Idempotent guard: never issue a duplicate key for an order that already generated a key
         if (order.generated_key_hash && order.generated_key_hint) {
+          const replay = formatPaymentOrder(order, true);
           return json({
             ok: true,
             idempotentReplay: true,
             alreadyProcessed: true,
-            ...formatPaymentOrder(order, true),
-            verificationBanner: "PAYMENT SCREENSHOT VERIFIED",
+            ...replay,
+            verificationBanner: replay.screenshotVerified ? "PAYMENT SCREENSHOT VERIFIED" : "PAYMENT CONFIRMED",
             copyInstruction: "COPY KEY",
-            bankVerified: order.confirmed_by === "MAIN"
+            bankVerified: replay.bankVerified
           });
         }
 
@@ -5869,13 +5923,10 @@ export default {
           }, 422);
         }
 
-        // AI screenshot verification passed -> issue strictly 1 ACTIVE key atomically
-        const key = makeKey();
-        const keyHash = await sha256(key);
-        const durationMinutes = Math.max(1, Number(order.duration_minutes_snapshot || 1440));
-        const durationDays = Math.max(1, Number(order.duration_days_snapshot || 1));
-        const keyExpiresAt = new Date(nowMs + durationMinutes * 60000).toISOString();
+        // AI screenshot verification passed -> automatically mark Successful + SCREENSHOT_VERIFIED and generate strictly 1 ACTIVE key
+        const keyData = await prepareOrderActivationKey(order, nowMs, 1);
         const txRequestId = `order_ai_verified_${orderId}`;
+        const orderForKey = { ...order, upi_txn_ref: parsed.txnRef };
 
         const batchResults = await db.batch([
           db.prepare(`
@@ -5888,9 +5939,9 @@ export default {
           ),
           db.prepare(`
             UPDATE payment_orders
-            SET payment_status='Provisional',
+            SET payment_status='Successful',
                 verification_mode='AI_SCREENSHOT_AUTO',
-                verification_result='VERIFIED',
+                verification_result='SCREENSHOT_VERIFIED',
                 verification_reasons=?,
                 verification_confidence=?,
                 manipulation_score=?,
@@ -5920,62 +5971,27 @@ export default {
             parsed.parsedTime?.iso || now,
             shotId,
             now,
-            keyHash,
-            key,
+            keyData.keyHash,
+            keyData.key,
             now,
             now,
             now,
             orderId
           ),
-          db.prepare(`
-            INSERT INTO activation_keys(
-              key_hash,key_hint,expires_at,revoked,created_at,max_devices,owner_id,purchase_id,
-              paid_amount,duration_minutes,duration_days,plan_id,plan_name,customer_name,order_id,status,activated_at,last_reset_at
-            )
-            SELECT ?,?,?,0,?,1,'MAIN',?,?,?,?,?,?,?,?,'ACTIVE','',''
-            WHERE changes()>0
-          `).bind(
-            keyHash, key, keyExpiresAt, now,
-            orderId, Number(order.amount || 0), durationMinutes, durationDays,
-            order.package_id, order.package_name_snapshot || "", order.customer_ref || "", orderId
-          ),
-          db.prepare(`
-            INSERT INTO key_transactions(
-              id,request_id,key_hash,key_hint,owner_id,actor_type,actor_id,action_type,
-              plan_id,plan_name,previous_duration_minutes,new_duration_minutes,
-              previous_paid_amount,plan_price,charged_amount,new_total_paid,
-              previous_expires_at,new_expires_at,balance_before,balance_after,note,created_at
-            )
-            SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?
-            WHERE changes()>0
-          `).bind(
-            crypto.randomUUID(),
+          ...buildOrderKeyIssueStmts(db, {
+            order: orderForKey,
+            keyData,
+            now,
+            actorType: "SYSTEM",
+            actorId: "AI_SCREENSHOT_VERIFIER",
+            actionType: "CUSTOMER_AI_SCREENSHOT_PURCHASE",
             txRequestId,
-            keyHash,
-            key,
-            "MAIN",
-            "SYSTEM",
-            "AI_SCREENSHOT_VERIFIER",
-            "CUSTOMER_AI_SCREENSHOT_PURCHASE",
-            order.package_id,
-            order.package_name_snapshot,
-            0,
-            durationMinutes,
-            0,
-            Number(order.amount || 0),
-            Number(order.amount || 0),
-            Number(order.amount || 0),
-            "",
-            keyExpiresAt,
-            0,
-            0,
-            `AI-Verified UPI Purchase (${order.payment_method}, Order ${orderId}, UTR: ${parsed.txnRef})`,
-            now
-          ),
+            note: `AI-Verified UPI Purchase (${order.payment_method}, Order ${orderId}, UTR: ${parsed.txnRef})`
+          }),
           recordPurchaseAuditStmt(db, {
             orderId,
-            keyHash,
-            keyHint: key,
+            keyHash: keyData.keyHash,
+            keyHint: keyData.key,
             actor: "SYSTEM",
             action: "AI_SCREENSHOT_VERIFIED",
             reason: evalRes.reasons[0],
@@ -5987,7 +6003,7 @@ export default {
             action: "AI_SCREENSHOT_VERIFIED",
             targetType: "ORDER",
             targetId: orderId,
-            summary: `AI verified screenshot for order ${orderId} (${evalRes.verificationConfidence}% confidence), generated ACTIVE key ${key}`,
+            summary: `AI verified screenshot for order ${orderId} (${evalRes.verificationConfidence}% confidence), marked Successful (SCREENSHOT_VERIFIED) and generated ACTIVE key ${keyData.key}`,
             createdAt: now
           })
         ]);
@@ -5998,13 +6014,14 @@ export default {
             FROM payment_orders po LEFT JOIN activation_keys k ON k.key_hash=po.generated_key_hash
             WHERE po.id=?
           `).bind(orderId).first();
+          const replayFormatted = formatPaymentOrder(latest, true);
           return json({
             ok: true,
             idempotentReplay: true,
-            ...formatPaymentOrder(latest, true),
+            ...replayFormatted,
             verificationBanner: "PAYMENT SCREENSHOT VERIFIED",
             copyInstruction: "COPY KEY",
-            bankVerified: latest?.confirmed_by === "MAIN"
+            bankVerified: replayFormatted?.bankVerified === true
           });
         }
 
@@ -6131,7 +6148,7 @@ export default {
             ok: true,
             ...formatted,
             awaitingAdminConfirmation: formatted.paymentStatus === "Pending" || formatted.paymentStatus === "Pending Review",
-            copyInstruction: formatted.activationKey ? "Please First Copy Your Key" : ""
+            copyInstruction: formatted.activationKey ? "COPY KEY" : ""
           },
           200,
           { "Cache-Control": "no-store" }

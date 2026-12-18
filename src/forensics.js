@@ -407,6 +407,52 @@ export async function analyzeScreenshotEvidence({ env, order, bytes, imageInfo, 
       rawText = String(res.rawText || res.text || "");
       structured = res;
     }
+  } else if (env?.GEMINI_API_KEY) {
+    try {
+      analyzerSource = "GEMINI_VISION";
+      const model = cleanStr(env.GEMINI_VISION_MODEL || "gemini-2.5-flash", 80);
+      const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(env.GEMINI_API_KEY)}`;
+      const prompt = [
+        "Analyze this UPI payment screenshot strictly for OCR extraction and authenticity forensics.",
+        `Expected receiver UPI ID is ${OWNER_UPI_ID}; expected order amount is ${order.currency} ${order.amount}.`,
+        "Return ONLY valid JSON with these exact keys:",
+        '{"status":"SUCCESS|FAILED|PENDING|UNKNOWN","amount":number_or_null,"receiverUpi":"string","payerInfo":"string","txnRef":"string","paymentDate":"string","paymentTime":"string","confidence":0_to_100,"aiGenerated":boolean,"edited":boolean,"fontAnomaly":boolean,"misalignedText":boolean,"blurry":boolean,"indicators":["string"],"rawText":"verbatim OCR text"}',
+        "Flag aiGenerated, edited, fontAnomaly, misalignedText, or blurry truthfully if pixels look forged, blurry, or reconstructed."
+      ].join("\n");
+      const resp = await fetch(endpoint, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          contents: [{
+            role: "user",
+            parts: [
+              { text: prompt },
+              { inline_data: { mime_type: imageInfo.mimeType, data: bytesToBase64(bytes) } }
+            ]
+          }],
+          generationConfig: {
+            temperature: 0.1,
+            responseMimeType: "application/json"
+          }
+        })
+      });
+      if (resp.ok) {
+        const gData = await resp.json();
+        const responseText = String(
+          (gData?.candidates?.[0]?.content?.parts || []).map(p => p?.text || "").join("\n")
+        );
+        rawText = responseText;
+        const jsonMatch = responseText.match(/\{[\s\S]*\}/);
+        if (jsonMatch) {
+          structured = JSON.parse(jsonMatch[0]);
+          if (structured.rawText) rawText = String(structured.rawText);
+        }
+      } else {
+        analyzerSource = "GEMINI_VISION_HTTP_ERROR";
+      }
+    } catch {
+      analyzerSource = "GEMINI_VISION_FALLBACK";
+    }
   } else if (env?.AI && typeof env.AI.run === "function") {
     try {
       analyzerSource = "WORKERS_AI";
@@ -584,7 +630,7 @@ export function evaluateVerificationChecks({
     return {
       approved: true,
       hardRejection: false,
-      resultCode: "VERIFIED",
+      resultCode: "SCREENSHOT_VERIFIED",
       verificationConfidence: Math.round(confidence),
       manipulationScore,
       timestampComparison,

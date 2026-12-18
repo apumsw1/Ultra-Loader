@@ -350,7 +350,7 @@ function showToast(msg){
 }
 function badgeFor(st){
   const u = String(st || "").toUpperCase();
-  if(["ACTIVE","VERIFIED","SUCCESSFUL","PUBLISHED","APPROVED"].indexOf(u) >= 0) return "<span class='badge badge-ok'>" + esc(st) + "</span>";
+  if(["ACTIVE","SCREENSHOT_VERIFIED","VERIFIED","ADMIN_CONFIRMED","SUCCESSFUL","PUBLISHED","APPROVED"].indexOf(u) >= 0) return "<span class='badge badge-ok'>" + esc(st) + "</span>";
   if(["PENDING","REVIEW REQUIRED","PENDING REVIEW","PROVISIONAL","DRAFT","DISABLED"].indexOf(u) >= 0) return "<span class='badge badge-warn'>" + esc(st) + "</span>";
   if(["REVOKED","EXPIRED","REJECTED","CANCELLED","DELETED"].indexOf(u) >= 0) return "<span class='badge badge-err'>" + esc(st) + "</span>";
   return "<span class='badge'>" + esc(st || "-") + "</span>";
@@ -688,7 +688,7 @@ function startPubCountdown(expiresAtIso){
   function tick(){
     if(pubCurrentOrder && pubCurrentOrder.activationKey){
       badge.className = "badge badge-ok";
-      badge.textContent = pubCurrentOrder.bankVerified ? "Confirmed" : "VERIFIED — Key Issued";
+      badge.textContent = pubCurrentOrder.bankVerified ? "Confirmed" : "SCREENSHOT VERIFIED — Key Issued";
       clearInterval(pubCountdownTimer); pubCountdownTimer = null; return;
     }
     const leftMs = Number.isFinite(endMs) ? Math.max(0, endMs - (Date.now() + pubClockOffsetMs)) : 600000;
@@ -790,13 +790,16 @@ function renderPublicOrderResult(d, isOk){
     if(uploadArea) uploadArea.classList.add("hidden");
     startPubCountdown(d.expiresAt);
     const kEsc = esc(d.activationKey);
+    const titleBanner = d.bankVerified ? "PAYMENT CONFIRMED" : (d.verificationBanner || "PAYMENT SCREENSHOT VERIFIED");
+    const payLabel = d.bankVerified ? "Successful (Confirmed)" : "Successful (Screenshot Verified)";
     const note = d.bankVerified
-      ? "Payment confirmed by Main Admin."
-      : "Verified via screenshot-based AI analysis (not independent bank confirmation).";
+      ? "Payment confirmed in bank settlement."
+      : "Verified automatically via AI screenshot analysis (screenshot verification is not independent bank confirmation).";
     box.innerHTML = ""
       + "<div class='key-box'>"
-      + "<div style='font-size:15px;font-weight:800;color:#62f3bd;letter-spacing:.4px'>PAYMENT SCREENSHOT VERIFIED</div>"
-      + "<div style='font-size:12px;color:#bde9d7;margin-top:6px;font-weight:700'>YOUR ACTIVATION KEY</div>"
+      + "<div style='font-size:15px;font-weight:800;color:#62f3bd;letter-spacing:.4px'>" + esc(titleBanner) + "</div>"
+      + "<div style='margin-top:4px'><b>Payment Status:</b> <span class='badge badge-ok'>" + esc(payLabel) + "</span></div>"
+      + "<div style='font-size:12px;color:#bde9d7;margin-top:8px;font-weight:700'>YOUR ACTIVATION KEY</div>"
       + "<div style='font-family:monospace;font-size:20px;font-weight:800;background:#07151a;padding:10px 12px;border-radius:8px;border:1px solid #21d49a;margin:8px 0;word-break:break-all'>" + kEsc + "</div>"
       + "<button type='button' class='green' onclick=\\"copyKey('" + kEsc + "')\\">COPY KEY</button>"
       + "<div style='margin-top:8px'><b>Package:</b> " + esc(d.packageName) + " (" + esc(d.durationDays) + "d) | <b>Key Status:</b> " + badgeFor(d.keyStatus || "ACTIVE") + "</div>"
@@ -1761,10 +1764,14 @@ async function renderPaymentsPage(target){
         + "<div class='muted'>" + esc((p.createdAt || "").slice(0,10)) + "</div>"
         + "</div>"
         + "<div class='muted' style='margin-top:6px'>Customer: <b>" + esc(p.customerRef || p.deviceId) + "</b> | Package: " + esc(p.packageName) + " (<b>" + fmtCurr(p.currency) + p.amount + "</b>) | Key: " + esc(p.generatedKeyHint || "No key") + "</div>"
-        + "<div class='muted' style='margin-top:4px'>UTR: <b>" + esc(p.upiTxnRef || "-") + "</b> (" + esc((p.paymentDate + " " + p.paymentTime).trim() || "-") + ") | AI Conf: <b>" + (p.verificationConfidence || 0) + "%</b> | Manip: <b>" + (p.manipulationScore || 0) + "%</b></div>"
+        + "<div class='muted' style='margin-top:4px'>UTR: <b>" + esc(p.upiTxnRef || "-") + "</b> (" + esc((p.paymentDate + " " + p.paymentTime).trim() || "-") + ") | Payer: " + esc(p.payerInfo || "-") + " | AI Conf: <b>" + (p.verificationConfidence || 0) + "%</b> | Manip: <b>" + (p.manipulationScore || 0) + "%</b> | Bank: <b>" + (p.bankVerified ? "Confirmed" : "Screenshot Only") + "</b></div>"
         + "<div class='item-actions'>"
         + "<button type='button' onclick=\\"openAiPaymentInspector('" + id + "')\\">View AI &amp; Zoom</button>"
-        + (p.paymentStatus !== "Successful" ? "<button type='button' class='green' onclick=\\"adminOrderAction('" + id + "','APPROVE')\\">Approve</button>" : "")
+        + (p.paymentStatus !== "Successful"
+            ? "<button type='button' class='green' onclick=\\"adminOrderAction('" + id + "','APPROVE')\\">Approve</button>"
+            : (!p.bankVerified ? "<button type='button' class='secondary' onclick=\\"adminOrderAction('" + id + "','APPROVE')\\">Mark Bank Confirmed</button>" : ""))
+        + (p.generatedKeyHint && p.keyStatus !== "REVOKED" ? "<button type='button' class='warn' onclick=\\"adminOrderAction('" + id + "','REVOKE')\\">Revoke Key</button>" : "")
+        + (p.generatedKeyHint && p.keyStatus === "REVOKED" ? "<button type='button' class='green' onclick=\\"adminOrderAction('" + id + "','ENABLE')\\">Enable Key</button>" : "")
         + (p.paymentStatus !== "Rejected" ? "<button type='button' class='warn' onclick=\\"adminOrderAction('" + id + "','REJECT')\\">Reject</button>" : "")
         + "<button type='button' class='danger' onclick=\\"runBulk('PAYMENTS','DELETE',['" + id + "'])\\">Delete</button>"
         + "</div></div>";
@@ -1784,7 +1791,7 @@ async function renderPaymentsPage(target){
   }).join("") || "<div class='item muted'>No matching payment records.</div>";
 
   target.innerHTML = "<div class='panel'>" + renderModuleHeader("Payment Management", "payments", "Inspect UPI payment requests, AI screenshot forensics, and order approvals.")
-    + renderFilterBar([["","All Statuses"],["Pending","Pending"],["VERIFIED","Verified"],["REVIEW REQUIRED","Review Required"],["Successful","Successful"],["Rejected","Rejected"],["Cancelled","Cancelled"],["Expired","Expired"]])
+    + renderFilterBar([["","All Statuses"],["Pending","Pending"],["SCREENSHOT_VERIFIED","Screenshot Verified"],["REVIEW REQUIRED","Review Required"],["Successful","Successful"],["Rejected","Rejected"],["Cancelled","Cancelled"],["Expired","Expired"]])
     + renderBulkBar("PAYMENTS", ["APPROVE","REJECT","CANCEL","DELETE","PERM_DELETE","EXPORT"])
     + "<div class='vlist'>" + itemsHtml + "</div>"
     + renderPager(d.pagination) + "</div>";
@@ -1795,8 +1802,8 @@ async function openAiPaymentInspector(orderId){
   const d = await request("/admin/purchases/detail?orderId=" + encodeURIComponent(orderId));
   const p = d.purchase;
   const ai = d.aiAnalysis || {};
+  const ext = ai.extracted || {};
   const ts = ai.timestampComparison || {};
-  const f = ai.forensics || {};
   let shotHtml = "<p class='muted'>No screenshot uploaded for this order.</p>";
   if(p.hasScreenshot){
     const sRes = await request("/admin/purchases/screenshot?orderId=" + encodeURIComponent(orderId) + "&format=json");
@@ -1820,17 +1827,22 @@ async function openAiPaymentInspector(orderId){
     + "<div class='grid'>"
     + "<div class='item'><b>Customer / Device:</b> " + esc(p.customerRef || "-") + " / " + esc(p.deviceId) + "<br>"
     + "<b>Package:</b> " + esc(p.packageName) + " (" + fmtCurr(p.currency) + p.amount + ")<br>"
+    + "<b>Receiver UPI:</b> " + esc(ext.receiverUpi || p.recipientUpi || "-") + "<br>"
+    + "<b>Payer Info:</b> " + esc(p.payerInfo || ext.payerInfo || "-") + "<br>"
     + "<b>UTR / Txn ID:</b> " + esc(p.upiTxnRef || "-") + "<br>"
     + "<b>Extracted Date/Time:</b> " + esc((p.paymentDate + " " + p.paymentTime).trim() || "-") + "<br>"
     + "<b>Timestamp Comparison:</b> " + esc(ts.note || "N/A") + (ts.deltaSeconds !== null && ts.deltaSeconds !== undefined ? " (" + ts.deltaSeconds + "s)" : "") + "</div>"
     + "<div class='item'><b>Verification Status:</b> " + badgeFor(p.verificationResult) + " | <b>Order Status:</b> " + badgeFor(p.paymentStatus) + "<br>"
+    + "<b>Bank Settlement:</b> " + (p.bankVerified ? "<span class='badge badge-ok'>Confirmed</span>" : "<span class='badge badge-warn'>AI Screenshot Only (Not Bank Confirmed)</span>") + "<br>"
     + "<b>Confidence:</b> " + (p.verificationConfidence || 0) + "% | <b>Manipulation Score:</b> " + (p.manipulationScore || 0) + "%<br>"
     + "<b>Forensics Indicators:</b> " + esc((ai.manipIndicators || []).join("; ") || "None detected") + "<br>"
     + "<b>Generated Key:</b> " + esc(p.generatedKeyHint || "None")
     + (p.generatedKeyHint ? " <button type='button' class='secondary' onclick=\\"copyKey('" + esc(p.generatedKeyHint) + "')\\">Copy</button>" : "")
     + "</div></div>"
-    + "<div style='margin:8px 0'>"
-    + (p.paymentStatus !== "Successful" ? "<button type='button' class='green' onclick=\\"adminOrderAction('" + esc(p.orderId) + "','APPROVE')\\">Approve Manually</button>" : "")
+    + "<div style='margin:8px 0;display:flex;flex-wrap:wrap;gap:6px'>"
+    + (p.paymentStatus !== "Successful" ? "<button type='button' class='green' onclick=\\"adminOrderAction('" + esc(p.orderId) + "','APPROVE')\\">Approve Manually</button>" : (!p.bankVerified ? "<button type='button' class='secondary' onclick=\\"adminOrderAction('" + esc(p.orderId) + "','APPROVE')\\">Mark Bank Confirmed</button>" : ""))
+    + (p.generatedKeyHint && p.keyStatus !== "REVOKED" ? "<button type='button' class='warn' onclick=\\"adminOrderAction('" + esc(p.orderId) + "','REVOKE')\\">Revoke Key</button>" : "")
+    + (p.generatedKeyHint && p.keyStatus === "REVOKED" ? "<button type='button' class='green' onclick=\\"adminOrderAction('" + esc(p.orderId) + "','ENABLE')\\">Enable Key</button>" : "")
     + (p.paymentStatus !== "Rejected" ? "<button type='button' class='warn' onclick=\\"adminOrderAction('" + esc(p.orderId) + "','REJECT')\\">Reject Manually</button>" : "")
     + (p.paymentStatus !== "Cancelled" ? "<button type='button' class='secondary' onclick=\\"adminOrderAction('" + esc(p.orderId) + "','CANCEL')\\">Cancel Order</button>" : "")
     + "<button type='button' class='danger' onclick=\\"closeRecordModal();runBulk('PAYMENTS','DELETE',['" + esc(p.orderId) + "'])\\">Delete</button>"
