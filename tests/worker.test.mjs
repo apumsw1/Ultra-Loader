@@ -740,3 +740,533 @@ test("10. Live Package Sync, UPI Order Creation (9339310095@ybl), Client Signal 
   const webhookStub = await api(env, "/api/payments/webhook", { method: "POST", body: {} });
   assert.equal(webhookStub.status, 501);
 });
+
+// ==========================================
+// HELPERS FOR SCREENSHOT BINARY & MULTIPART TESTS
+// ==========================================
+
+function makeMinimalPng(width = 800, height = 1400, seed = 1, extraIdatBytes = 180) {
+  const sig = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+  function chunk(typeStr, data) {
+    const type = [...typeStr].map(c => c.charCodeAt(0));
+    const len = data.length;
+    const out = new Uint8Array(12 + len);
+    out[0] = (len >>> 24) & 0xff;
+    out[1] = (len >>> 16) & 0xff;
+    out[2] = (len >>> 8) & 0xff;
+    out[3] = len & 0xff;
+    out.set(type, 4);
+    out.set(data, 8);
+    // dummy CRC bytes (workers/inspectImageBytes reads dimensions & chunks safely)
+    out[8 + len] = 0x12; out[9 + len] = 0x34; out[10 + len] = 0x56; out[11 + len] = 0x78;
+    return out;
+  }
+  const ihdr = new Uint8Array(13);
+  ihdr[0] = (width >>> 24) & 0xff; ihdr[1] = (width >>> 16) & 0xff; ihdr[2] = (width >>> 8) & 0xff; ihdr[3] = width & 0xff;
+  ihdr[4] = (height >>> 24) & 0xff; ihdr[5] = (height >>> 16) & 0xff; ihdr[6] = (height >>> 8) & 0xff; ihdr[7] = height & 0xff;
+  ihdr[8] = 8; ihdr[9] = 6; // 8-bit RGBA
+
+  const idat = new Uint8Array(Math.max(32, extraIdatBytes));
+  idat[0] = seed & 0xff;
+  idat[1] = (seed >>> 8) & 0xff;
+  for (let i = 2; i < idat.length; i++) idat[i] = (i * 17 + seed) & 0xff;
+
+  const c1 = chunk("IHDR", ihdr);
+  const c2 = chunk("IDAT", idat);
+  const c3 = chunk("IEND", new Uint8Array(0));
+  const out = new Uint8Array(sig.length + c1.length + c2.length + c3.length);
+  let off = 0;
+  out.set(sig, off); off += sig.length;
+  out.set(c1, off); off += c1.length;
+  out.set(c2, off); off += c2.length;
+  out.set(c3, off);
+  return out;
+}
+
+function makeMinimalJpeg(width = 720, height = 1280, seed = 1) {
+  const out = new Uint8Array(200);
+  out[0] = 0xff; out[1] = 0xd8; // SOI
+  out[2] = 0xff; out[3] = 0xe0; // APP0
+  out[4] = 0x00; out[5] = 0x0e; // length 14 -> next marker at offset 4 + 14 = 18
+  out[18] = 0xff; out[19] = 0xc0; // SOF0
+  out[20] = 0x00; out[21] = 0x11; // len 17
+  out[22] = 0x08;
+  out[23] = (height >>> 8) & 0xff; out[24] = height & 0xff;
+  out[25] = (width >>> 8) & 0xff; out[26] = width & 0xff;
+  out[27] = 0x03;
+  out[40] = seed & 0xff;
+  out[198] = 0xff; out[199] = 0xd9; // EOI
+  return out;
+}
+
+function makeMinimalWebp(width = 900, height = 1600, seed = 1) {
+  const out = new Uint8Array(200);
+  // RIFF....WEBPVP8X
+  out.set([0x52, 0x49, 0x46, 0x46, 0xc0, 0x00, 0x00, 0x00, 0x57, 0x45, 0x42, 0x50], 0);
+  out.set([0x56, 0x50, 0x38, 0x58, 0x0a, 0x00, 0x00, 0x00], 12);
+  const w1 = width - 1;
+  const h1 = height - 1;
+  out[24] = w1 & 0xff; out[25] = (w1 >>> 8) & 0xff; out[26] = (w1 >>> 16) & 0xff;
+  out[27] = h1 & 0xff; out[28] = (h1 >>> 8) & 0xff; out[29] = (h1 >>> 16) & 0xff;
+  out[40] = seed & 0xff;
+  return out;
+}
+
+async function uploadMultipart(env, fields, { ip = "10.0.0.10" } = {}) {
+  const form = new FormData();
+  for (const [k, v] of Object.entries(fields)) {
+    if (v && typeof v === "object" && v.bytes) {
+      form.append(k, new Blob([v.bytes], { type: v.type || "image/png" }), v.name || "receipt.png");
+    } else if (v !== undefined) {
+      form.append(k, String(v));
+    }
+  }
+  const req = new Request("https://worker.test/api/payments/upload", {
+    method: "POST",
+    headers: { "CF-Connecting-IP": ip },
+    body: form
+  });
+  const res = await worker.fetch(req, env);
+  const text = await res.text();
+  let data;
+  try { data = JSON.parse(text); } catch { data = text; }
+  return { status: res.status, data };
+}
+
+test("11. Login Page exposes BUY ACTIVATION KEY alongside Admin/Subadmin, QR SVG renders cleanly, & disabled packages blocked", async () => {
+  const sqlite = new DatabaseSync(":memory:");
+  const env = makeEnv(sqlite);
+
+  const pageRes = await worker.fetch(new Request("https://worker.test/"), env);
+  assert.equal(pageRes.status, 200);
+  const html = await pageRes.text();
+  assert.ok(html.includes("Admin Login"));
+  assert.ok(html.includes("Subadmin Login"));
+  assert.ok(html.includes("BUY ACTIVATION KEY"));
+  assert.ok(html.includes("9339310095@ybl"));
+  assert.ok(html.includes("PAY USING ANOTHER PHONE"));
+  assert.ok(html.includes("UPLOAD PAYMENT SCREENSHOT"));
+
+  // Validate browser script parses cleanly & pure-JS QR SVG generator builds a valid QR SVG
+  const scriptMatch = html.match(/<script>([\s\S]*?)<\/script>/);
+  assert.ok(scriptMatch);
+  new Function(scriptMatch[1]);
+  const qrSection = scriptMatch[1].slice(
+    scriptMatch[1].indexOf("// PURE-JS QR CODE SVG ENCODER"),
+    scriptMatch[1].indexOf("if(token&&role)")
+  );
+  const renderUpiQrSvg = new Function(qrSection + "\nreturn renderUpiQrSvg;")();
+  const svg = renderUpiQrSvg("upi://pay?pa=9339310095@ybl&pn=ULTRA%20LOADER&tr=ORD-TEST123456&am=200.00&cu=INR");
+  assert.ok(svg.startsWith("<svg"));
+  assert.ok(svg.includes("viewBox="));
+  assert.ok(svg.includes("<path d='M"));
+
+  // Admin disables plan_2d -> public catalog excludes it & create order rejects it
+  const adminToken = (await api(env, "/api/admin/login", {
+    method: "POST",
+    body: { password: "admin-secret-password" }
+  })).data.token;
+
+  await api(env, "/api/admin/packages/status", {
+    method: "POST",
+    token: adminToken,
+    body: { id: "plan_2d", active: false }
+  });
+
+  const pkgs = await api(env, "/api/packages");
+  assert.equal(pkgs.status, 200);
+  assert.equal(pkgs.data.packages.some(p => p.id === "plan_2d"), false);
+
+  const disabledOrder = await api(env, "/api/payments/create", {
+    method: "POST",
+    body: { packageId: "plan_2d", deviceId: "WEB-TEST-1", paymentMethod: "GPAY" }
+  });
+  assert.equal(disabledOrder.status, 400);
+});
+
+test("12-13. Valid Screenshot (PNG/JPEG/WebP) Auto-Check -> PROVISIONAL Key, Copy Instruction, Idempotent Retry, & /api/activate", async () => {
+  const sqlite = new DatabaseSync(":memory:");
+  const env = makeEnv(sqlite);
+  let receiptText = "";
+  env.SCREENSHOT_ANALYZER = async () => receiptText;
+
+  const deviceId = "WEB-CUST-VALID-01";
+  const orderRes = await api(env, "/api/payments/create", {
+    method: "POST",
+    body: {
+      packageId: "plan_7d",
+      deviceId,
+      customerRef: "@cyberbuyer",
+      paymentMethod: "QR_OTHER_PHONE",
+      amount: 1,
+      recipientUpi: "fake@upi",
+      requestId: "pub-order-valid-1"
+    }
+  });
+  assert.equal(orderRes.status, 200);
+  assert.equal(orderRes.data.amount, 200);
+  assert.equal(orderRes.data.recipientUpi, "9339310095@ybl");
+  assert.ok(orderRes.data.qrPayload.includes("pa=9339310095%40ybl"));
+  assert.ok(orderRes.data.expiresAt);
+  const orderId = orderRes.data.orderId;
+
+  const nowIso = new Date().toISOString();
+  receiptText = `PhonePe Payment Successful\nPaid ₹200.00 to 9339310095@ybl\nUTR: 419283746501\nDate: ${nowIso}`;
+
+  const up1 = await uploadMultipart(env, {
+    orderId,
+    deviceId,
+    screenshot: { bytes: makeMinimalPng(800, 1400, 11), name: "phonepe.png", type: "image/png" }
+  });
+  assert.equal(up1.status, 200);
+  assert.equal(up1.data.ok, true);
+  assert.equal(up1.data.paymentStatus, "Provisional");
+  assert.equal(up1.data.verificationResult, "PROVISIONAL_APPROVED");
+  assert.equal(up1.data.keyStatus, "PROVISIONAL");
+  assert.equal(up1.data.bankVerified, false);
+  assert.equal(up1.data.copyInstruction, "Please First Copy Your Key");
+  assert.ok(up1.data.activationKey.startsWith("UL-"));
+  const provisionalKey = up1.data.activationKey;
+
+  // Duplicate upload retry on same order MUST return the same key and never generate a second key
+  const upRetry = await uploadMultipart(env, {
+    orderId,
+    deviceId,
+    screenshot: { bytes: makeMinimalPng(800, 1400, 12), name: "phonepe2.png", type: "image/png" }
+  });
+  assert.equal(upRetry.status, 200);
+  assert.equal(upRetry.data.idempotentReplay, true);
+  assert.equal(upRetry.data.activationKey, provisionalKey);
+  assert.equal(sqlite.prepare("SELECT COUNT(*) AS n FROM activation_keys").get().n, 1);
+
+  // Provisional key activates cleanly in Ultra Loader & keeps keyStatus='PROVISIONAL'
+  const act = await api(env, "/api/activate", {
+    method: "POST",
+    body: { key: provisionalKey, deviceId: "ANDROID-PROVISIONAL-01", deviceName: "OnePlus 12" }
+  });
+  assert.equal(act.status, 200);
+  assert.equal(act.data.status, "VALID");
+  assert.equal(act.data.keyStatus, "PROVISIONAL");
+
+  const statusAfterAct = await api(
+    env,
+    `/api/payments/status?orderId=${encodeURIComponent(orderId)}&deviceId=${encodeURIComponent(deviceId)}`
+  );
+  assert.equal(statusAfterAct.status, 200);
+  assert.equal(statusAfterAct.data.activationStatus, "Activated");
+
+  // Also test JPEG and WebP screenshots succeed through inspectImageBytes
+  for (const [idx, fmt] of [
+    ["jpeg", { bytes: makeMinimalJpeg(720, 1280, 21), name: "gpay.jpg", type: "image/jpeg" }],
+    ["webp", { bytes: makeMinimalWebp(900, 1600, 31), name: "paytm.webp", type: "image/webp" }]
+  ].entries()) {
+    const o = await api(env, "/api/payments/create", {
+      method: "POST",
+      body: { packageId: "plan_1d", deviceId: `WEB-FMT-${idx}`, paymentMethod: "GPAY", requestId: `fmt-req-${idx}` }
+    });
+    receiptText = `Payment Completed ₹50.00 receiver 9339310095@ybl Txn ID: TXN889900112${idx} at ${new Date().toISOString()}`;
+    const res = await uploadMultipart(env, { orderId: o.data.orderId, deviceId: `WEB-FMT-${idx}`, screenshot: fmt[1] });
+    assert.equal(res.status, 200);
+    assert.equal(res.data.verificationResult, "PROVISIONAL_APPROVED");
+  }
+});
+
+test("14-15. Unconfigured OCR Guard + Spoofable Client Text Blocked + Negative Verification Cases Issue ZERO Keys", async () => {
+  const sqlite = new DatabaseSync(":memory:");
+  const env = makeEnv(sqlite);
+  const deviceId = "WEB-NEG-01";
+
+  // 14. Without SCREENSHOT_ANALYZER or AI, client ocrText MUST be ignored -> Pending Review, ZERO key
+  const oNoOcr = await api(env, "/api/payments/create", {
+    method: "POST",
+    body: { packageId: "plan_7d", deviceId, paymentMethod: "PHONEPE", requestId: "neg-noocr" }
+  });
+  const spoofAttempt = await uploadMultipart(env, {
+    orderId: oNoOcr.data.orderId,
+    deviceId,
+    ocrText: `Payment Successful ₹200.00 9339310095@ybl UTR: 999888777666 ${new Date().toISOString()}`,
+    screenshot: { bytes: makeMinimalPng(800, 1400, 41), name: "spoof.png", type: "image/png" }
+  });
+  assert.equal(spoofAttempt.status, 422);
+  assert.equal(spoofAttempt.data.paymentStatus, "Pending Review");
+  assert.equal(spoofAttempt.data.verificationResult, "PENDING_REVIEW");
+  assert.equal(spoofAttempt.data.activationKey, null);
+
+  // 15. Bind analyzer and test every failure scenario: wrong amount, wrong UPI, failed status, missing UTR, blurry, outside 5m window
+  let mockText = "";
+  env.SCREENSHOT_ANALYZER = async () => mockText;
+  const nowIso = new Date().toISOString();
+  const cases = [
+    { name: "wrong amount", text: `Payment Successful ₹100.00 to 9339310095@ybl UTR: 511122223331 ${nowIso}`, expectedStatus: "Rejected" },
+    { name: "wrong UPI", text: `Payment Successful ₹200.00 to attacker@okicici UTR: 511122223332 ${nowIso}`, expectedStatus: "Rejected" },
+    { name: "failed status", text: `Payment Failed ₹200.00 to 9339310095@ybl UTR: 511122223333 ${nowIso}`, expectedStatus: "Rejected" },
+    { name: "missing UTR", text: `Payment Successful ₹200.00 to 9339310095@ybl ${nowIso}`, expectedStatus: "Pending Review" },
+    { name: "blurry/unreadable", text: "", expectedStatus: "Pending Review" },
+    { name: "stale timestamp outside 5m window", text: `Payment Successful ₹200.00 to 9339310095@ybl UTR: 511122223334 2025-01-01T10:00:00Z`, expectedStatus: "Rejected" }
+  ];
+
+  for (let i = 0; i < cases.length; i++) {
+    const c = cases[i];
+    const ord = await api(env, "/api/payments/create", {
+      method: "POST",
+      body: { packageId: "plan_7d", deviceId, paymentMethod: "GPAY", requestId: `neg-case-${i}` }
+    });
+    mockText = c.text;
+    const res = await uploadMultipart(env, {
+      orderId: ord.data.orderId,
+      deviceId,
+      screenshot: { bytes: makeMinimalPng(800, 1400, 50 + i), name: `case_${i}.png`, type: "image/png" }
+    });
+    assert.equal(res.status, 422, `Failed case: ${c.name}`);
+    assert.equal(res.data.paymentStatus, c.expectedStatus, `Status mismatch for case: ${c.name}`);
+    assert.equal(res.data.activationKey, null, `Key leaked for case: ${c.name}`);
+  }
+
+  assert.equal(sqlite.prepare("SELECT COUNT(*) AS n FROM activation_keys").get().n, 0);
+});
+
+test("16-18. 5-Min Expiry (410), Duplicate UTR (409), Duplicate Screenshot SHA-256 (409), & Malicious Upload Validation (400)", async () => {
+  const sqlite = new DatabaseSync(":memory:");
+  const env = makeEnv(sqlite);
+  let receiptText = "";
+  env.SCREENSHOT_ANALYZER = async () => receiptText;
+  const deviceId = "WEB-SEC-01";
+
+  // 16. Expired order (> 5 minutes) rejected with 410 and ZERO key
+  const expOrd = await api(env, "/api/payments/create", {
+    method: "POST",
+    body: { packageId: "plan_1d", deviceId, paymentMethod: "PAYTM", requestId: "exp-1" }
+  });
+  const pastIso = new Date(Date.now() - 6 * 60_000).toISOString();
+  sqlite.prepare("UPDATE payment_orders SET created_at=?, expires_at=? WHERE id=?").run(pastIso, pastIso, expOrd.data.orderId);
+  const expUpload = await uploadMultipart(env, {
+    orderId: expOrd.data.orderId,
+    deviceId,
+    screenshot: { bytes: makeMinimalPng(800, 1400, 70), name: "exp.png", type: "image/png" }
+  });
+  assert.equal(expUpload.status, 410);
+  assert.equal(expUpload.data.paymentStatus, "Expired");
+  assert.equal(expUpload.data.activationKey, null);
+
+  // 17. Duplicate screenshot SHA-256 & duplicate UTR across different orders
+  const sharedBytes = makeMinimalPng(800, 1400, 71);
+  const oA = await api(env, "/api/payments/create", {
+    method: "POST",
+    body: { packageId: "plan_1d", deviceId, paymentMethod: "PHONEPE", requestId: "dup-a" }
+  });
+  receiptText = `Payment Successful ₹50.00 to 9339310095@ybl UTR: 700112233445 ${new Date().toISOString()}`;
+  const resA = await uploadMultipart(env, {
+    orderId: oA.data.orderId,
+    deviceId,
+    screenshot: { bytes: sharedBytes, name: "a.png", type: "image/png" }
+  });
+  assert.equal(resA.status, 200);
+  assert.ok(resA.data.activationKey);
+
+  // Same binary on Order B -> 409 Rejected, ZERO key
+  const oB = await api(env, "/api/payments/create", {
+    method: "POST",
+    body: { packageId: "plan_1d", deviceId, paymentMethod: "PHONEPE", requestId: "dup-b" }
+  });
+  const resB = await uploadMultipart(env, {
+    orderId: oB.data.orderId,
+    deviceId,
+    screenshot: { bytes: sharedBytes, name: "b.png", type: "image/png" }
+  });
+  assert.equal(resB.status, 409);
+  assert.equal(resB.data.paymentStatus, "Rejected");
+  assert.equal(resB.data.activationKey, null);
+
+  // Different binary with SAME UTR on Order C -> 409 Rejected, ZERO key
+  const oC = await api(env, "/api/payments/create", {
+    method: "POST",
+    body: { packageId: "plan_1d", deviceId, paymentMethod: "GPAY", requestId: "dup-c" }
+  });
+  const resC = await uploadMultipart(env, {
+    orderId: oC.data.orderId,
+    deviceId,
+    screenshot: { bytes: makeMinimalPng(800, 1400, 72), name: "c.png", type: "image/png" }
+  });
+  assert.equal(resC.status, 409);
+  assert.equal(resC.data.paymentStatus, "Rejected");
+  assert.equal(resC.data.activationKey, null);
+
+  // 18. Upload format/dimension/URL/size rejections
+  const oD = await api(env, "/api/payments/create", {
+    method: "POST",
+    body: { packageId: "plan_1d", deviceId, paymentMethod: "BHIM", requestId: "val-d" }
+  });
+  const urlReject = await uploadMultipart(env, {
+    orderId: oD.data.orderId,
+    deviceId,
+    imageUrl: "https://attacker.example/fake.png"
+  });
+  assert.equal(urlReject.status, 400);
+
+  const htmlSpoofReject = await uploadMultipart(env, {
+    orderId: oD.data.orderId,
+    deviceId,
+    screenshot: { bytes: new TextEncoder().encode("<html><body>fake screenshot payload padding to exceed min bytes check...</body></html>".repeat(3)), name: "fake.png", type: "image/png" }
+  });
+  assert.equal(htmlSpoofReject.status, 400);
+
+  const tinyDimReject = await uploadMultipart(env, {
+    orderId: oD.data.orderId,
+    deviceId,
+    screenshot: { bytes: makeMinimalPng(50, 50, 73), name: "tiny.png", type: "image/png" }
+  });
+  assert.equal(tinyDimReject.status, 400);
+
+  const oversizedReject = await uploadMultipart(env, {
+    orderId: oD.data.orderId,
+    deviceId,
+    screenshot: { bytes: makeMinimalPng(800, 1400, 74, 780 * 1024), name: "huge.png", type: "image/png" }
+  });
+  assert.equal(oversizedReject.status, 400);
+});
+
+test("19-21. Main Admin Only Screenshot Viewer, Key Promote/Revoke/Enable/Reject, Audit Logs, & Public Rate Limit", async () => {
+  const sqlite = new DatabaseSync(":memory:");
+  const env = makeEnv(sqlite);
+  let receiptText = "";
+  env.SCREENSHOT_ANALYZER = async () => receiptText;
+
+  const adminToken = (await api(env, "/api/admin/login", {
+    method: "POST",
+    body: { password: "admin-secret-password" }
+  })).data.token;
+
+  await api(env, "/api/admin/subadmins", {
+    method: "POST",
+    token: adminToken,
+    body: { username: "subrbac", password: "Password123!" }
+  });
+  const subToken = (await api(env, "/api/subadmin/login", {
+    method: "POST",
+    body: { username: "subrbac", password: "Password123!" }
+  })).data.token;
+
+  // Create provisional order & pending-review order
+  const dev = "WEB-ADMIN-FLOW-1";
+  const o1 = await api(env, "/api/payments/create", {
+    method: "POST",
+    body: { packageId: "plan_7d", deviceId: dev, customerRef: "VIP Buyer", paymentMethod: "PHONEPE", requestId: "adm-1" }
+  });
+  receiptText = `Payment Successful ₹200.00 to 9339310095@ybl UTR: 811223344556 ${new Date().toISOString()}`;
+  const up1 = await uploadMultipart(env, {
+    orderId: o1.data.orderId,
+    deviceId: dev,
+    screenshot: { bytes: makeMinimalPng(800, 1400, 81), name: "vip.png", type: "image/png" }
+  });
+  assert.equal(up1.status, 200);
+  const key1 = up1.data.activationKey;
+
+  const o2 = await api(env, "/api/payments/create", {
+    method: "POST",
+    body: { packageId: "plan_1d", deviceId: dev, paymentMethod: "UPI_OTHER", requestId: "adm-2" }
+  });
+  receiptText = "";
+  await uploadMultipart(env, {
+    orderId: o2.data.orderId,
+    deviceId: dev,
+    screenshot: { bytes: makeMinimalPng(800, 1400, 82), name: "unclear.png", type: "image/png" }
+  });
+
+  // 19. Strictly Main Admin RBAC on screenshot viewer & purchase decision
+  assert.equal((await api(env, `/api/admin/purchases/screenshot?orderId=${o1.data.orderId}&format=json`)).status, 401);
+  assert.equal((await api(env, `/api/admin/purchases/screenshot?orderId=${o1.data.orderId}&format=json`, { token: subToken })).status, 401);
+  assert.equal((await api(env, "/api/admin/purchases/decision", { method: "POST", token: subToken, body: { orderId: o1.data.orderId, action: "APPROVE" } })).status, 401);
+
+  const shotJson = await api(env, `/api/admin/purchases/screenshot?orderId=${o1.data.orderId}&format=json`, { token: adminToken });
+  assert.equal(shotJson.status, 200);
+  assert.ok(shotJson.data.screenshot.dataUrl.startsWith("data:image/png;base64,"));
+
+  // 20. Filter by keyStatus=PROVISIONAL and search UTR
+  const filteredProv = await api(
+    env,
+    `/api/admin/purchases?keyStatus=PROVISIONAL&q=811223344556`,
+    { token: adminToken }
+  );
+  assert.equal(filteredProv.status, 200);
+  assert.equal(filteredProv.data.purchases.length, 1);
+  assert.equal(filteredProv.data.purchases[0].customerRef, "VIP Buyer");
+
+  // Promote PROVISIONAL -> ACTIVE (no duplicate key created)
+  const promoteRes = await api(env, "/api/admin/purchases/decision", {
+    method: "POST",
+    token: adminToken,
+    body: { orderId: o1.data.orderId, action: "APPROVE", reason: "Settled in YBL bank account" }
+  });
+  assert.equal(promoteRes.status, 200);
+  assert.equal(promoteRes.data.key, key1);
+  assert.equal(promoteRes.data.purchase.keyStatus, "ACTIVE");
+  assert.equal(promoteRes.data.purchase.bankVerified, true);
+  assert.equal(sqlite.prepare("SELECT COUNT(*) AS n FROM activation_keys").get().n, 1);
+
+  // Revoke key -> blocks /api/activate; then re-enable -> allows /api/activate
+  const revokeRes = await api(env, "/api/admin/purchases/decision", {
+    method: "POST",
+    token: adminToken,
+    body: { orderId: o1.data.orderId, action: "REVOKE", reason: "Chargeback alert" }
+  });
+  assert.equal(revokeRes.status, 200);
+  assert.equal(revokeRes.data.purchase.keyStatus, "REVOKED");
+
+  const blockedAct = await api(env, "/api/activate", {
+    method: "POST",
+    body: { key: key1, deviceId: "DEV-REVOKED-TEST" }
+  });
+  assert.equal(blockedAct.status, 403);
+  assert.equal(blockedAct.data.status, "REVOKED");
+
+  const enableRes = await api(env, "/api/admin/purchases/decision", {
+    method: "POST",
+    token: adminToken,
+    body: { orderId: o1.data.orderId, action: "ENABLE", reason: "Verified genuine" }
+  });
+  assert.equal(enableRes.status, 200);
+  assert.equal(enableRes.data.purchase.keyStatus, "ACTIVE");
+
+  const okAct = await api(env, "/api/activate", {
+    method: "POST",
+    body: { key: key1, deviceId: "DEV-REVOKED-TEST" }
+  });
+  assert.equal(okAct.status, 200);
+  assert.equal(okAct.data.status, "VALID");
+
+  // Reject unclear pending-review order
+  const rejectRes = await api(env, "/api/admin/purchases/decision", {
+    method: "POST",
+    token: adminToken,
+    body: { orderId: o2.data.orderId, action: "REJECT", reason: "Blurry screenshot, money not received" }
+  });
+  assert.equal(rejectRes.status, 200);
+  assert.equal(rejectRes.data.purchase.paymentStatus, "Rejected");
+
+  // Audit logs record full chain on order 1
+  const detail1 = await api(env, `/api/admin/purchases/detail?orderId=${o1.data.orderId}`, { token: adminToken });
+  assert.equal(detail1.status, 200);
+  const actions = detail1.data.auditLogs.map(a => a.action);
+  assert.ok(actions.includes("ORDER_CREATED"));
+  assert.ok(actions.includes("SCREENSHOT_PROVISIONAL_APPROVED"));
+  assert.ok(actions.includes("ADMIN_PROMOTE_PROVISIONAL_TO_ACTIVE"));
+  assert.ok(actions.includes("ADMIN_REVOKE_KEY"));
+  assert.ok(actions.includes("ADMIN_ENABLE_KEY"));
+
+  // 21. Rate limit enforcement (31st order creation request from same IP within 60s -> 429)
+  let hit429 = false;
+  for (let i = 0; i < 32; i++) {
+    const req = new Request("https://worker.test/api/payments/create", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "CF-Connecting-IP": "203.0.113.77" },
+      body: JSON.stringify({ packageId: "plan_1d", deviceId: "RL-DEV", paymentMethod: "GPAY", requestId: `rl-${i}` })
+    });
+    const r = await worker.fetch(req, env);
+    if (r.status === 429) {
+      hit429 = true;
+      break;
+    }
+  }
+  assert.equal(hit429, true);
+});
+

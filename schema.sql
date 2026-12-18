@@ -75,10 +75,17 @@ CREATE TABLE IF NOT EXISTS payment_orders (
   verification_mode TEXT NOT NULL DEFAULT 'UPI_ADMIN_CONFIRM',
   payment_status TEXT NOT NULL DEFAULT 'Pending',
   activation_status TEXT NOT NULL DEFAULT 'Pending',
+  verification_result TEXT NOT NULL DEFAULT 'NONE',
+  verification_reasons TEXT NOT NULL DEFAULT '',
   client_signal TEXT NOT NULL DEFAULT 'NONE',
   client_signal_source TEXT NOT NULL DEFAULT '',
   client_signal_detail TEXT NOT NULL DEFAULT '',
   upi_txn_ref TEXT,
+  payment_date TEXT NOT NULL DEFAULT '',
+  payment_time TEXT NOT NULL DEFAULT '',
+  payment_timestamp TEXT NOT NULL DEFAULT '',
+  screenshot_id TEXT NOT NULL DEFAULT '',
+  screenshot_uploaded_at TEXT NOT NULL DEFAULT '',
   confirmed_by TEXT NOT NULL DEFAULT '',
   admin_note TEXT NOT NULL DEFAULT '',
   generated_key_hash TEXT NOT NULL DEFAULT '',
@@ -86,6 +93,7 @@ CREATE TABLE IF NOT EXISTS payment_orders (
   paid_at TEXT NOT NULL DEFAULT '',
   key_generated_at TEXT NOT NULL DEFAULT '',
   activated_at TEXT NOT NULL DEFAULT '',
+  expires_at TEXT NOT NULL DEFAULT '',
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
 );
@@ -103,6 +111,44 @@ ON payment_orders(device_id, created_at);
 
 CREATE INDEX IF NOT EXISTS idx_payment_orders_status
 ON payment_orders(payment_status, activation_status, created_at);
+
+CREATE TABLE IF NOT EXISTS payment_screenshots (
+  id TEXT PRIMARY KEY,
+  order_id TEXT NOT NULL UNIQUE,
+  mime_type TEXT NOT NULL,
+  byte_size INTEGER NOT NULL,
+  width INTEGER NOT NULL,
+  height INTEGER NOT NULL,
+  sha256_hash TEXT NOT NULL UNIQUE,
+  image_data TEXT NOT NULL,
+  ocr_text TEXT NOT NULL DEFAULT '',
+  extracted_json TEXT NOT NULL DEFAULT '{}',
+  uploaded_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_payment_screenshots_order
+ON payment_screenshots(order_id);
+
+CREATE TABLE IF NOT EXISTS purchase_audit_logs (
+  id TEXT PRIMARY KEY,
+  order_id TEXT NOT NULL,
+  key_hash TEXT NOT NULL DEFAULT '',
+  key_hint TEXT NOT NULL DEFAULT '',
+  actor TEXT NOT NULL,
+  action TEXT NOT NULL,
+  reason TEXT NOT NULL DEFAULT '',
+  details_json TEXT NOT NULL DEFAULT '{}',
+  created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_purchase_audit_order
+ON purchase_audit_logs(order_id, created_at);
+
+CREATE TABLE IF NOT EXISTS public_rate_limits (
+  bucket_key TEXT PRIMARY KEY,
+  window_start INTEGER NOT NULL,
+  hit_count INTEGER NOT NULL
+);
 
 CREATE TABLE IF NOT EXISTS subadmin_pricing_overrides (
   subadmin_id TEXT NOT NULL,
