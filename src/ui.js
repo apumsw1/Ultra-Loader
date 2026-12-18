@@ -1,0 +1,2118 @@
+export const ADMIN_PAGE = `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ULTRA LOADER</title>
+<style>
+*{box-sizing:border-box}
+:root{
+  --bg:#070d17;--panel:#101c2e;--card:#0a1524;--border:#263b5a;
+  --accent:#58d9ff;--green:#199869;--green2:#62f3bd;--warn:#c77715;
+  --danger:#c2374b;--text:#edf4ff;--muted:#9eb3cc;--side:#0c1728;
+}
+body{margin:0;background:var(--bg);color:var(--text);font:14px/1.45 system-ui,-apple-system,Arial,sans-serif}
+a{color:var(--accent)}
+.public-wrap{max-width:1060px;margin:18px auto;padding:12px}
+h1{color:var(--accent);margin:0 0 4px}
+h2,h3,h4{margin-top:0;color:#e7f4ff}
+.panel{background:var(--panel);border:1px solid var(--border);border-radius:14px;padding:16px;margin:14px 0}
+.item{padding:12px;margin:9px 0;background:var(--card);border:1px solid #2b4263;border-radius:10px;overflow-wrap:anywhere}
+input,select,textarea{width:100%;padding:10px 11px;margin:6px 0;background:#071220;color:#fff;border:1px solid #3c5476;border-radius:8px;font:inherit}
+input[type=checkbox]{width:18px;height:18px;accent-color:var(--accent);cursor:pointer;vertical-align:middle;margin:0}
+label{display:block;margin-top:8px;color:#bdd1ea;font-weight:600;font-size:13px}
+button,.btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;padding:9px 13px;margin:3px 4px 3px 0;background:#0788b5;color:#fff;border:0;border-radius:8px;font-weight:700;cursor:pointer;text-decoration:none;font-size:13px}
+button:disabled{opacity:.55;cursor:not-allowed}
+.danger{background:var(--danger)}
+.secondary{background:#2d405b}
+.green{background:var(--green)}
+.warn{background:var(--warn)}
+.hidden{display:none!important}
+.muted{color:var(--muted);font-size:13px}
+.msg{white-space:pre-wrap;color:var(--accent)}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:10px}
+.kpi-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:12px;margin:10px 0 18px}
+.kpi{background:linear-gradient(180deg,#0f2036,#0a1524);border:1px solid #2a4366;border-radius:12px;padding:14px}
+.kpi .val{font-size:26px;font-weight:800;color:var(--accent);margin-top:4px}
+.kpi .lbl{font-size:12px;color:var(--muted);text-transform:uppercase;letter-spacing:.4px}
+.pkg-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:10px;margin:10px 0}
+.pkg-card{background:var(--card);border:2px solid #294162;border-radius:10px;padding:12px;cursor:pointer;transition:border-color .15s}
+.pkg-card.selected{border-color:#21d49a;background:#0c2334}
+.method-row{display:flex;flex-wrap:wrap;gap:8px;margin:10px 0}
+.method-btn{background:#192b45;border:1px solid #355075;color:#e7f2ff;padding:8px 12px;border-radius:8px;cursor:pointer}
+.method-btn.selected{background:#0b5d85;border-color:var(--accent);color:#fff}
+.qr-box{background:#fff;color:#080e19;padding:14px;border-radius:12px;display:inline-block;text-align:center;margin:10px 0}
+.key-box{background:#082722;border:2px solid #21d49a;border-radius:12px;padding:16px;margin:12px 0}
+.badge{display:inline-block;padding:2px 8px;border-radius:6px;font-size:11px;font-weight:700;background:#1e3350;color:#bce3ff}
+.badge-warn{background:#4d340d;color:#ffd073}
+.badge-ok{background:#104736;color:#62f3bd}
+.badge-err{background:#4f1822;color:#ff9aa9}
+.app-dl-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(290px,1fr));gap:14px}
+.app-card{background:linear-gradient(180deg,#112036,#0b1626);border:1px solid #2f496e;border-radius:14px;padding:16px;display:flex;flex-direction:column;justify-content:space-between}
+.app-head{display:flex;align-items:center;gap:12px;margin-bottom:10px}
+.app-icon{width:48px;height:48px;border-radius:12px;background:#091423;border:1px solid #325079;display:flex;align-items:center;justify-content:center;flex-shrink:0}
+
+/* Admin Shell Layout */
+.admin-shell{display:flex;min-height:100vh}
+.sidebar{width:270px;background:var(--side);border-right:1px solid var(--border);display:flex;flex-direction:column;flex-shrink:0;z-index:40}
+.side-brand{padding:16px;border-bottom:1px solid var(--border);display:flex;align-items:center;justify-content:space-between}
+.side-nav{padding:8px;overflow-y:auto;flex:1}
+.nav-group{margin-bottom:6px;border:1px solid #1d314d;border-radius:10px;background:#091220;overflow:hidden}
+.nav-group-btn{width:100%;background:transparent;color:#d8e9ff;margin:0;padding:10px 12px;justify-content:space-between;text-align:left;border-radius:0;font-size:13px}
+.nav-group-btn:hover{background:#12223a}
+.nav-items{padding:4px 6px 8px;display:flex;flex-direction:column;gap:3px}
+.nav-item{width:100%;background:transparent;color:#a8bed8;margin:0;padding:8px 10px;justify-content:flex-start;text-align:left;font-weight:600;border-radius:7px;font-size:13px}
+.nav-item:hover{background:#162a47;color:#fff}
+.nav-item.active{background:#0b5d85;color:#fff}
+.admin-main{flex:1;min-width:0;display:flex;flex-direction:column}
+.topbar{background:var(--side);border-bottom:1px solid var(--border);padding:12px 18px;display:flex;align-items:center;justify-content:space-between;gap:10px;position:sticky;top:0;z-index:30}
+.breadcrumb{font-size:13px;color:var(--muted)}
+.breadcrumb b{color:var(--accent)}
+.admin-body{padding:16px 18px;max-width:1280px;width:100%;margin:0 auto}
+.toolbar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:10px}
+.toolbar input,.toolbar select{width:auto;min-width:150px;flex:1;margin:0}
+.bulk-bar{background:#0c2338;border:1px solid #2b5a82;border-radius:10px;padding:10px 12px;margin:10px 0;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px}
+.table-wrap{width:100%;overflow-x:auto;border:1px solid #243957;border-radius:10px;background:var(--card)}
+table{width:100%;border-collapse:collapse;font-size:13px;min-width:660px}
+th,td{padding:10px 9px;border-bottom:1px solid #1d314d;text-align:left;vertical-align:middle}
+th{background:#0d1b2f;color:#b8d0eb;font-size:12px;text-transform:uppercase;letter-spacing:.3px;white-space:nowrap}
+tr:hover td{background:#0e1d33}
+.pager{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;margin-top:12px}
+.modal-backdrop{position:fixed;inset:0;background:rgba(3,8,16,.78);z-index:60;display:flex;align-items:center;justify-content:center;padding:14px}
+.modal-card{background:var(--panel);border:1px solid #355075;border-radius:14px;max-width:920px;width:100%;max-height:90vh;overflow:auto;padding:18px}
+.shot-stage{position:relative;overflow:auto;max-height:460px;background:#050b14;border:1px solid #2c4364;border-radius:10px;padding:10px;text-align:center}
+.shot-img{max-width:none;transform-origin:top left;border-radius:6px;transition:width .15s}
+.progress-track{height:10px;background:#081220;border:1px solid #2d4364;border-radius:999px;overflow:hidden;margin:8px 0}
+.progress-fill{height:100%;background:linear-gradient(90deg,#0788b5,#21d49a);width:0%;transition:width .15s}
+.toast{position:fixed;bottom:20px;right:20px;background:#114a38;border:1px solid #21d49a;color:#eafff7;padding:11px 16px;border-radius:10px;font-weight:700;z-index:90;box-shadow:0 6px 20px rgba(0,0,0,.4)}
+.mobile-only{display:none}
+.drawer-backdrop{position:fixed;inset:0;background:rgba(0,0,0,.6);z-index:35}
+@media(max-width:900px){
+  .mobile-only{display:inline-flex}
+  .sidebar{position:fixed;top:0;left:0;bottom:0;transform:translateX(-105%);transition:transform .2s}
+  .sidebar.open{transform:translateX(0)}
+  .admin-body{padding:12px}
+}
+</style>
+</head>
+<body>
+
+<div id="toastBox" class="toast hidden"></div>
+
+<!-- ==========================================
+     CUSTOMER-FACING PORTAL & LOGIN
+=========================================== -->
+<div id="publicWrap" class="public-wrap">
+  <header style="margin-bottom:10px">
+    <h1>ULTRA LOADER</h1>
+    <p class="muted" style="margin:0">Online License Activation, AI Payment Verification &amp; Official App Releases</p>
+  </header>
+
+  <!-- 1. EXISTING CUSTOMER / ADMIN / SUBADMIN LOGIN INTERFACE -->
+  <section id="login" class="panel">
+    <div class="grid">
+      <div>
+        <h2>Admin Login</h2>
+        <input id="apass" type="password" placeholder="Admin password">
+        <button id="adminLoginBtn" type="button" onclick="adminLogin()">Sign in</button>
+        <p id="loginmsg" class="msg"></p>
+      </div>
+      <div>
+        <h3>Subadmin Login</h3>
+        <input id="suser" placeholder="Username">
+        <input id="spass" type="password" placeholder="Password">
+        <button type="button" onclick="subLogin()">Subadmin Sign in</button>
+      </div>
+    </div>
+    <hr style="border:0;border-top:1px solid #263b5a;margin:14px 0">
+    <h3>3. Buy Activation Key</h3>
+    <p class="muted">Purchase an activation key directly via UPI / QR payment with automatic AI screenshot verification. No login required.</p>
+    <button id="openPublicBuyBtn" type="button" class="green" onclick="openPublicBuy()">BUY ACTIVATION KEY</button>
+  </section>
+
+  <!-- 2. EXISTING ACTIVATION KEY SECTION + PUBLIC BUY WORKFLOW -->
+  <section id="activationSection" class="panel">
+    <h2>Activation Key Center</h2>
+    <p class="muted">Verify an existing activation key status or buy a new key below.</p>
+    <div class="toolbar">
+      <input id="pubCheckKeyInput" placeholder="Enter Activation Key (e.g. UL-XXXXXX) to check status">
+      <button type="button" class="secondary" onclick="checkPublicKeyStatus()">Check Key Status</button>
+      <button type="button" class="green" onclick="openPublicBuy()">BUY ACTIVATION KEY</button>
+    </div>
+    <div id="pubKeyCheckResult" class="hidden"></div>
+
+    <div id="publicBuy" class="hidden" style="margin-top:14px;border-top:1px solid #263b5a;padding-top:14px">
+      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
+        <div>
+          <h3 style="margin:0">ULTRA LOADER &mdash; Buy Activation Key</h3>
+          <p class="muted" style="margin:3px 0 0">Pay via UPI to <b>9339310095@ybl</b> or scan QR from another phone.</p>
+        </div>
+        <button type="button" class="secondary" onclick="closePublicBuy()">Hide Buy Form</button>
+      </div>
+
+      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-top:12px">
+        <h4 style="margin:0">1. Select Package</h4>
+        <button type="button" class="secondary" onclick="loadPublicPackages()">Refresh Live Packages</button>
+      </div>
+      <div id="pubPkgList" class="pkg-grid">Loading live packages...</div>
+
+      <label>Customer Name / Device Reference (Optional)</label>
+      <input id="pubCustomerRef" maxlength="120" placeholder="Optional customer name, handle, or device reference">
+
+      <h4>2. Choose Payment Method</h4>
+      <div class="method-row" id="pubMethodList">
+        <button type="button" class="method-btn selected" data-method="PHONEPE" onclick="selectPubMethod('PHONEPE',this)">PhonePe</button>
+        <button type="button" class="method-btn" data-method="GPAY" onclick="selectPubMethod('GPAY',this)">Google Pay</button>
+        <button type="button" class="method-btn" data-method="PAYTM" onclick="selectPubMethod('PAYTM',this)">Paytm</button>
+        <button type="button" class="method-btn" data-method="BHIM" onclick="selectPubMethod('BHIM',this)">BHIM UPI</button>
+        <button type="button" class="method-btn" data-method="UPI_OTHER" onclick="selectPubMethod('UPI_OTHER',this)">Other UPI Apps</button>
+        <button type="button" class="method-btn" data-method="QR_OTHER_PHONE" onclick="selectPubMethod('QR_OTHER_PHONE',this)">PAY USING ANOTHER PHONE</button>
+      </div>
+
+      <button id="pubCreateOrderBtn" type="button" class="green" onclick="createPublicOrder()">Create Order &amp; Proceed to Pay</button>
+      <button id="pubQrToggleBtn" type="button" class="secondary" onclick="toggleAnotherPhoneQr()">PAY USING ANOTHER PHONE (Show QR)</button>
+      <p id="pubOrderMsg" class="msg"></p>
+
+      <div id="pubOrderBox" class="item hidden">
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:8px">
+          <h4 style="margin:0">3. Complete Payment &amp; Upload Full Screenshot</h4>
+          <span id="pubCountdown" class="badge badge-warn">Expires in 10:00</span>
+        </div>
+        <div id="pubOrderSummary" class="item"></div>
+
+        <div id="pubPayActions" style="margin:10px 0">
+          <a id="pubUpiLaunchLink" class="btn green" href="#">Open Selected UPI App</a>
+          <button type="button" class="secondary" onclick="toggleAnotherPhoneQr(true)">PAY USING ANOTHER PHONE (Show QR Code)</button>
+        </div>
+
+        <div id="pubQrBox" class="hidden">
+          <div class="qr-box">
+            <div id="pubQrSvg"></div>
+            <div style="font-size:12px;margin-top:6px;font-weight:bold">Scan with PhonePe / GPay / Paytm / BHIM</div>
+            <div id="pubQrCaption" style="font-size:11px;color:#30415b"></div>
+          </div>
+        </div>
+
+        <div id="pubUploadArea" class="item">
+          <h4 style="margin:0 0 6px">UPLOAD PAYMENT SCREENSHOT</h4>
+          <p class="muted" style="margin:0 0 8px">Upload your original full-resolution UPI payment screenshot (JPG, JPEG, PNG, or WebP, up to 1.5 MB). AI verification checks amount, timestamp, UTR, and image authenticity.</p>
+          <input id="pubShotFile" type="file" accept=".jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp">
+          <div id="pubUploadProgWrap" class="progress-track hidden"><div id="pubUploadProgBar" class="progress-fill"></div></div>
+          <button id="pubUploadBtn" type="button" class="green" onclick="uploadPublicScreenshot()">UPLOAD PAYMENT SCREENSHOT</button>
+        </div>
+
+        <div id="pubResultBox" class="hidden"></div>
+        <button type="button" class="secondary" onclick="startNewPublicOrder()">Start New Order</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- 3. APPLICATION DOWNLOADS (ULTRA LOADER & VPN APP) -->
+  <section id="customerDownloads" class="panel">
+    <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:10px">
+      <div>
+        <h2 style="margin:0">Official Application Downloads</h2>
+        <p class="muted" style="margin:2px 0 0">Download published files from ULTRA LOADER and VPN APP directly from the official server.</p>
+      </div>
+      <button type="button" class="secondary" onclick="loadCustomerApps()">Refresh Downloads</button>
+    </div>
+    <div id="customerAppCards" class="app-dl-grid">Loading published files...</div>
+  </section>
+</div>
+
+<!-- ==========================================
+     MAIN ADMIN PROFESSIONAL DASHBOARD
+=========================================== -->
+<div id="adminShell" class="admin-shell hidden">
+  <div id="drawerBackdrop" class="drawer-backdrop hidden" onclick="toggleMobileDrawer(false)"></div>
+
+  <aside id="adminSidebar" class="sidebar">
+    <div class="side-brand">
+      <div>
+        <div style="font-weight:800;font-size:17px;color:var(--accent)">ULTRA LOADER</div>
+        <div class="muted" style="font-size:11px">Main Admin Control</div>
+      </div>
+      <button type="button" class="secondary mobile-only" style="padding:5px 9px" onclick="toggleMobileDrawer(false)">&times;</button>
+    </div>
+
+    <nav class="side-nav" id="adminNavMenu">
+      <div class="nav-group" data-group="dashboard">
+        <button type="button" class="nav-group-btn" onclick="toggleNavGroup('dashboard')"><span>3.1 DASHBOARD</span><span>+</span></button>
+        <div class="nav-items hidden" id="grp_dashboard">
+          <button type="button" class="nav-item" data-page="dash_overview" onclick="openAdminPage('dash_overview')">Overview</button>
+          <button type="button" class="nav-item" data-page="dash_activity" onclick="openAdminPage('dash_activity')">Recent Activity</button>
+        </div>
+      </div>
+
+      <div class="nav-group" data-group="keys">
+        <button type="button" class="nav-group-btn" onclick="toggleNavGroup('keys')"><span>3.2 ACTIVATION MANAGEMENT</span><span>+</span></button>
+        <div class="nav-items hidden" id="grp_keys">
+          <button type="button" class="nav-item" data-page="key_generate" onclick="openAdminPage('key_generate')">Generate Activation Key</button>
+          <button type="button" class="nav-item" data-page="key_list" onclick="openAdminPage('key_list')">View Activation Keys</button>
+          <button type="button" class="nav-item" data-page="key_requests" onclick="openAdminPage('key_requests')">Key Requests</button>
+          <button type="button" class="nav-item" data-page="key_active" onclick="openAdminPage('key_active')">Active Keys</button>
+          <button type="button" class="nav-item" data-page="key_expired" onclick="openAdminPage('key_expired')">Expired Keys</button>
+          <button type="button" class="nav-item" data-page="key_revoked" onclick="openAdminPage('key_revoked')">Revoked Keys</button>
+          <button type="button" class="nav-item" data-page="key_history" onclick="openAdminPage('key_history')">Activation Key History</button>
+        </div>
+      </div>
+
+      <div class="nav-group" data-group="packages">
+        <button type="button" class="nav-group-btn" onclick="toggleNavGroup('packages')"><span>3.3 PACKAGE MANAGEMENT</span><span>+</span></button>
+        <div class="nav-items hidden" id="grp_packages">
+          <button type="button" class="nav-item" data-page="pkg_create" onclick="openAdminPage('pkg_create')">Create New Package</button>
+          <button type="button" class="nav-item" data-page="pkg_list" onclick="openAdminPage('pkg_list')">View Packages</button>
+          <button type="button" class="nav-item" data-page="pkg_edit" onclick="openAdminPage('pkg_edit')">Edit Packages</button>
+          <button type="button" class="nav-item" data-page="pkg_history" onclick="openAdminPage('pkg_history')">Package History</button>
+        </div>
+      </div>
+
+      <div class="nav-group" data-group="payments">
+        <button type="button" class="nav-group-btn" onclick="toggleNavGroup('payments')"><span>3.4 PAYMENT MANAGEMENT</span><span>+</span></button>
+        <div class="nav-items hidden" id="grp_payments">
+          <button type="button" class="nav-item" data-page="pay_requests" onclick="openAdminPage('pay_requests')">Payment Requests</button>
+          <button type="button" class="nav-item" data-page="pay_tx" onclick="openAdminPage('pay_tx')">View Transactions</button>
+          <button type="button" class="nav-item" data-page="pay_ai" onclick="openAdminPage('pay_ai')">AI Screenshot Verification</button>
+          <button type="button" class="nav-item" data-page="pay_history" onclick="openAdminPage('pay_history')">Payment History</button>
+          <button type="button" class="nav-item" data-page="pay_rejected" onclick="openAdminPage('pay_rejected')">Rejected Payments</button>
+        </div>
+      </div>
+
+      <div class="nav-group" data-group="apps">
+        <button type="button" class="nav-group-btn" onclick="toggleNavGroup('apps')"><span>3.5 APPLICATION MANAGEMENT</span><span>+</span></button>
+        <div class="nav-items hidden" id="grp_apps">
+          <button type="button" class="nav-item" data-page="app_ultraloader" onclick="openAdminPage('app_ultraloader')">ULTRA LOADER</button>
+          <button type="button" class="nav-item" data-page="app_vpnapp" onclick="openAdminPage('app_vpnapp')">VPN APP</button>
+          <button type="button" class="nav-item" data-page="app_upload" onclick="openAdminPage('app_upload')">Add / Upload Files (+)</button>
+          <button type="button" class="nav-item" data-page="app_published" onclick="openAdminPage('app_published')">Published Files</button>
+          <button type="button" class="nav-item" data-page="app_history" onclick="openAdminPage('app_history')">File History</button>
+          <button type="button" class="nav-item" data-page="app_downloads" onclick="openAdminPage('app_downloads')">Download Management</button>
+        </div>
+      </div>
+
+      <div class="nav-group" data-group="users">
+        <button type="button" class="nav-group-btn" onclick="toggleNavGroup('users')"><span>3.6 USER MANAGEMENT</span><span>+</span></button>
+        <div class="nav-items hidden" id="grp_users">
+          <button type="button" class="nav-item" data-page="usr_customers" onclick="openAdminPage('usr_customers')">All Customers</button>
+          <button type="button" class="nav-item" data-page="usr_devices" onclick="openAdminPage('usr_devices')">Device Management</button>
+          <button type="button" class="nav-item" data-page="usr_subadmins" onclick="openAdminPage('usr_subadmins')">Sub Admin Management</button>
+        </div>
+      </div>
+
+      <div class="nav-group" data-group="system">
+        <button type="button" class="nav-group-btn" onclick="toggleNavGroup('system')"><span>3.7 SYSTEM MANAGEMENT</span><span>+</span></button>
+        <div class="nav-items hidden" id="grp_system">
+          <button type="button" class="nav-item" data-page="sys_logs" onclick="openAdminPage('sys_logs')">Admin Activity Logs</button>
+          <button type="button" class="nav-item" data-page="sys_deleted" onclick="openAdminPage('sys_deleted')">Deleted Records</button>
+          <button type="button" class="nav-item" data-page="sys_settings" onclick="openAdminPage('sys_settings')">System Settings</button>
+        </div>
+      </div>
+    </nav>
+  </aside>
+
+  <div class="admin-main">
+    <header class="topbar">
+      <div style="display:flex;align-items:center;gap:10px">
+        <button type="button" id="mobileMenuBtn" class="secondary mobile-only" onclick="toggleMobileDrawer(true)">&#9776; Menu</button>
+        <div id="adminBreadcrumb" class="breadcrumb">ULTRA LOADER &rsaquo; Dashboard &rsaquo; <b>Overview</b></div>
+      </div>
+      <div>
+        <button type="button" class="secondary" onclick="refreshCurrentAdminPage()">Refresh</button>
+        <button type="button" class="danger" onclick="logout()">Logout</button>
+      </div>
+    </header>
+
+    <main id="adminPageContent" class="admin-body">
+      <div class="panel">Loading dashboard...</div>
+    </main>
+  </div>
+</div>
+
+<!-- ==========================================
+     SUBADMIN DASHBOARD (PRESERVED)
+=========================================== -->
+<section id="subdash" class="public-wrap hidden">
+  <div class="panel">
+    <div style="display:flex;justify-content:space-between;align-items:center">
+      <h2 style="margin:0">Subadmin Dashboard</h2>
+      <button type="button" class="danger" onclick="logout()">Logout</button>
+    </div>
+    <p id="wallet" class="msg"></p>
+    <div id="subPlansBanner" class="muted"></div>
+    <button type="button" class="secondary" onclick="loadSubKeys()">Refresh My Keys</button>
+    <div id="subkeys"></div>
+  </div>
+
+  <div class="panel">
+    <h3>Generate New Activation Key</h3>
+    <label>Validity Mode</label>
+    <select id="smode" onchange="toggleSubMode()">
+      <option value="plan">Select Plan</option>
+      <option value="duration">Custom Duration</option>
+      <option value="expiry">Exact expiry</option>
+    </select>
+    <select id="splanSelect"></select>
+    <div id="scustomDurBox" class="hidden">
+      <input id="sdays" type="number" min="0" value="30" placeholder="Days">
+      <input id="shours" type="number" min="0" max="23" value="0" placeholder="Hours">
+      <input id="sminutes" type="number" min="0" max="59" value="0" placeholder="Minutes">
+    </div>
+    <input id="sexpiry" class="hidden" type="datetime-local">
+    <label>Custom Key Suffix (optional; UL- is added automatically)</label>
+    <input id="scustomSuffix" maxlength="80" placeholder="e.g. PREMIUM2026">
+    <button type="button" onclick="makeSubKey()">Purchase &amp; Generate Key</button>
+    <pre id="snewkey"></pre>
+    <p id="smsg" class="msg"></p>
+  </div>
+
+  <div class="panel">
+    <h3>My Financial &amp; Key Transactions</h3>
+    <button type="button" class="secondary" onclick="loadMyTx()">Wallet History</button>
+    <button type="button" class="secondary" onclick="loadMyKeyTx()">Key Purchase / Upgrade History</button>
+    <div id="mytx"></div>
+  </div>
+</section>
+
+<!-- ==========================================
+     MODALS (DETAILS / AI SCREENSHOT ZOOM / PERMANENT DELETE)
+=========================================== -->
+<div id="recordModal" class="modal-backdrop hidden" onclick="if(event.target===this)closeRecordModal()">
+  <div class="modal-card">
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px">
+      <h3 id="recordModalTitle" style="margin:0">Record Details</h3>
+      <button type="button" class="secondary" onclick="closeRecordModal()">Close</button>
+    </div>
+    <div id="recordModalBody"></div>
+  </div>
+</div>
+
+<div id="permDeleteModal" class="modal-backdrop hidden">
+  <div class="modal-card" style="max-width:460px">
+    <h3 style="color:#ff9aa9">PERMANENT DELETE</h3>
+    <p>Are you sure you want to permanently delete the selected records?</p>
+    <p class="muted">This action cannot be undone.</p>
+    <p id="permDeleteCountNote" class="msg"></p>
+    <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:14px">
+      <button type="button" class="secondary" onclick="closePermDeleteModal()">GO BACK</button>
+      <button type="button" class="danger" onclick="executeConfirmedPermDelete()">PERMANENT DELETE</button>
+    </div>
+  </div>
+</div>
+
+<script>
+let token = sessionStorage.getItem("ul_token") || "";
+let role = sessionStorage.getItem("ul_role") || "";
+let cachedPlans = [];
+let cachedSubs = [];
+let currentAdminPage = "dash_overview";
+let adminPageState = { page: 1, pageSize: 12, q: "", status: "", fromDate: "", toDate: "" };
+let selectedIds = new Set();
+let pendingPermDelete = null;
+let shotZoomPct = 100;
+
+const $ = function(id){ return document.getElementById(id); };
+const esc = function(s){
+  return String(s == null ? "" : s).replace(/[&<>"']/g, function(c){
+    return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c];
+  });
+};
+function fmtCurr(curr){ return curr === "USD" ? "$" : "₹"; }
+function fmtBytes(n){
+  const v = Number(n || 0);
+  if(v >= 1048576) return (v / 1048576).toFixed(2) + " MB";
+  if(v >= 1024) return (v / 1024).toFixed(1) + " KB";
+  return v + " B";
+}
+function showToast(msg){
+  const box = $("toastBox");
+  if(!box) return;
+  box.textContent = msg;
+  box.classList.remove("hidden");
+  setTimeout(function(){ box.classList.add("hidden"); }, 3200);
+}
+function badgeFor(st){
+  const u = String(st || "").toUpperCase();
+  if(["ACTIVE","VERIFIED","SUCCESSFUL","PUBLISHED","APPROVED"].indexOf(u) >= 0) return "<span class='badge badge-ok'>" + esc(st) + "</span>";
+  if(["PENDING","REVIEW REQUIRED","PENDING REVIEW","PROVISIONAL","DRAFT"].indexOf(u) >= 0) return "<span class='badge badge-warn'>" + esc(st) + "</span>";
+  if(["REVOKED","EXPIRED","REJECTED","CANCELLED","DELETED"].indexOf(u) >= 0) return "<span class='badge badge-err'>" + esc(st) + "</span>";
+  return "<span class='badge'>" + esc(st || "-") + "</span>";
+}
+
+async function request(path, method, body){
+  const r = await fetch("/api" + path, {
+    method: method || "GET",
+    headers: { "Content-Type": "application/json", "Authorization": "Bearer " + token },
+    body: body ? JSON.stringify(body) : undefined
+  });
+  let d;
+  try{ d = await r.json(); }catch{ throw Error("Invalid server response"); }
+  if(!r.ok) throw Error(d.detail ? (d.error + ": " + d.detail) : (d.error || "Request failed"));
+  return d;
+}
+
+async function copyKey(key){
+  try{
+    await navigator.clipboard.writeText(String(key));
+    showToast("Activation key copied to clipboard!");
+  }catch{
+    const area = document.createElement("textarea");
+    area.value = String(key);
+    document.body.appendChild(area);
+    area.select();
+    const ok = document.execCommand("copy");
+    area.remove();
+    showToast(ok ? "Activation key copied!" : "Copy failed — please copy manually.");
+  }
+}
+
+function showView(){
+  $("publicWrap").classList.add("hidden");
+  $("adminShell").classList.add("hidden");
+  $("subdash").classList.add("hidden");
+  if(role === "admin"){
+    $("adminShell").classList.remove("hidden");
+  }else if(role === "subadmin"){
+    $("subdash").classList.remove("hidden");
+  }else{
+    $("publicWrap").classList.remove("hidden");
+  }
+}
+
+function saveSession(t, r){
+  token = t; role = r;
+  sessionStorage.setItem("ul_token", t);
+  sessionStorage.setItem("ul_role", r);
+}
+
+function logout(){
+  sessionStorage.clear();
+  location.reload();
+}
+
+async function adminLogin(){
+  const btn = $("adminLoginBtn");
+  const msg = $("loginmsg");
+  const password = $("apass").value;
+  if(!password.trim()){ msg.textContent = "Enter admin password"; $("apass").focus(); return; }
+  if(btn) btn.disabled = true;
+  msg.textContent = "Signing in...";
+  try{
+    const d = await request("/admin/login", "POST", { password: password });
+    if(!d.ok || !d.token) throw Error(d.error || "Login failed");
+    saveSession(d.token, "admin");
+    msg.textContent = "";
+    await start();
+  }catch(e){
+    msg.textContent = e.message || "Admin login failed";
+  }finally{
+    if(btn) btn.disabled = false;
+  }
+}
+
+async function subLogin(){
+  const username = $("suser").value.trim();
+  const password = $("spass").value;
+  if(!username || !password){ alert("Enter subadmin username and password"); return; }
+  try{
+    const d = await request("/subadmin/login", "POST", { username: username, password: password });
+    if(!d.ok || !d.token) throw Error(d.error || "Subadmin login failed");
+    saveSession(d.token, "subadmin");
+    await start();
+  }catch(e){
+    alert(e.message || "Subadmin login failed");
+  }
+}
+
+async function start(){
+  showView();
+  if(role === "admin"){
+    toggleNavGroup("dashboard", true);
+    await openAdminPage("dash_overview");
+  }else if(role === "subadmin"){
+    await Promise.all([loadWallet(), loadSubKeys(), loadMyTx()]);
+  }
+}
+
+// ==========================================
+// CUSTOMER DOWNLOADS + KEY CHECK + PUBLIC BUY
+// ==========================================
+function renderAppFileListHtml(items, slotLabel){
+  if(!items.length){
+    return "<div class='muted' style='margin-top:8px'>No published files in " + esc(slotLabel) + " yet.</div>";
+  }
+  return items.map(function(f){
+    const dlUrl = "/api/apps/download?releaseId=" + encodeURIComponent(f.id);
+    const canPreview = isPreviewableFile(f.mimeType, f.fileName);
+    return "<div class='item' style='margin-top:8px'>"
+      + "<div style='display:flex;justify-content:space-between;align-items:flex-start;gap:8px;flex-wrap:wrap'>"
+      + "<div><b>" + esc(f.displayName || f.fileName) + "</b> "
+      + "<span class='badge badge-info'>" + esc(f.fileType || "FILE") + "</span> "
+      + (f.versionNumber ? "<span class='badge'>v" + esc(f.versionNumber) + "</span>" : "") + "</div>"
+      + "<div class='muted'>" + fmtBytes(f.fileSize) + " &bull; " + esc((f.releasedAt || f.createdAt || "").slice(0, 10)) + "</div>"
+      + "</div>"
+      + (f.releaseNotes ? "<p class='muted' style='margin:6px 0'>" + esc(f.releaseNotes) + "</p>" : "")
+      + "<div style='margin-top:6px;display:flex;gap:8px;flex-wrap:wrap'>"
+      + "<a class='btn green' href='" + dlUrl + "' download='" + esc(f.fileName) + "'>DOWNLOAD</a>"
+      + (canPreview ? "<button type='button' class='secondary' onclick=\\"previewAppFileModal('" + esc(f.id) + "','" + esc(f.displayName || f.fileName) + "','" + esc(f.mimeType) + "','" + esc(f.fileName) + "')\\">Preview</button>" : "")
+      + "</div></div>";
+  }).join("");
+}
+
+function isPreviewableFile(mime, fileName){
+  const m = String(mime || "").toLowerCase();
+  const n = String(fileName || "").toLowerCase();
+  return m.indexOf("image/") === 0 || m.indexOf("video/") === 0 || m === "application/pdf" || m.indexOf("text/") === 0 || m === "application/json" || n.endsWith(".txt") || n.endsWith(".pdf") || n.endsWith(".mp4");
+}
+
+async function loadCustomerApps(){
+  const box = $("customerAppCards");
+  if(!box) return;
+  try{
+    const r = await fetch("/api/apps", { cache: "no-store" });
+    const d = await r.json();
+    if(!r.ok || !d.ok) throw Error(d.error || "Failed to load downloads");
+    const groups = d.apps || {};
+    const ultraFiles = Array.isArray(groups.ULTRA_LOADER) ? groups.ULTRA_LOADER : [];
+    const vpnFiles = Array.isArray(groups.VPN_APP) ? groups.VPN_APP : [];
+    const loaderIcon = "<svg width='26' height='26' viewBox='0 0 24 24' fill='none' stroke='#58d9ff' stroke-width='2'><polygon points='13 2 3 14 12 14 11 22 21 10 12 10 13 2'/></svg>";
+    const vpnIcon = "<svg width='26' height='26' viewBox='0 0 24 24' fill='none' stroke='#49d17d' stroke-width='2'><path d='M12 2l7 4v6c0 5-3.5 9.5-7 10-3.5-.5-7-5-7-10V6l7-4z'/><path d='M9 12l2 2 4-4'/></svg>";
+    box.innerHTML = ""
+      + "<div class='app-card'><div><div class='app-head'><div class='app-icon'>" + loaderIcon + "</div><div><h3 style='margin:0'>ULTRA LOADER</h3><span class='muted'>" + ultraFiles.length + " published file(s)</span></div></div>"
+      + renderAppFileListHtml(ultraFiles, "ULTRA LOADER") + "</div></div>"
+      + "<div class='app-card'><div><div class='app-head'><div class='app-icon'>" + vpnIcon + "</div><div><h3 style='margin:0'>VPN APP</h3><span class='muted'>" + vpnFiles.length + " published file(s)</span></div></div>"
+      + renderAppFileListHtml(vpnFiles, "VPN APP") + "</div></div>";
+  }catch(e){
+    box.innerHTML = "<div class='msg'>" + esc(e.message || "Could not load downloads") + "</div>";
+  }
+}
+
+async function checkPublicKeyStatus(){
+  const key = ($("pubCheckKeyInput")?.value || "").trim();
+  const out = $("pubKeyCheckResult");
+  if(!out) return;
+  if(!key){ out.classList.remove("hidden"); out.innerHTML = "<div class='item'>Enter an activation key first.</div>"; return; }
+  out.classList.remove("hidden");
+  out.innerHTML = "<div class='item'>Checking key status...</div>";
+  try{
+    const r = await fetch("/api/keys/status?key=" + encodeURIComponent(key), { cache: "no-store" });
+    const d = await r.json();
+    if(!r.ok || !d.ok) throw Error(d.error || "Key not found");
+    out.innerHTML = "<div class='item'><b>Key:</b> " + esc(d.keyHint) + " | Status: " + badgeFor(d.status)
+      + " | Package: <b>" + esc(d.planName || (d.durationDays + "d")) + "</b> | Expiry: " + esc(d.expiresAt) + "</div>";
+  }catch(e){
+    out.innerHTML = "<div class='item'><span class='badge badge-err'>INVALID</span> " + esc(e.message) + "</div>";
+  }
+}
+
+let pubPackages = [];
+let pubSelectedPkgId = "";
+let pubSelectedMethod = "PHONEPE";
+let pubCurrentOrder = null;
+let pubCountdownTimer = null;
+let pubPollTimer = null;
+let pubClockOffsetMs = 0;
+
+function getPubDeviceId(){
+  let id = "";
+  try{ id = localStorage.getItem("ul_pub_device_id") || ""; }catch{}
+  if(!id){
+    const raw = (window.crypto && crypto.randomUUID) ? crypto.randomUUID().replace(/-/g,"").slice(0,16).toUpperCase() : Math.random().toString(36).slice(2,18).toUpperCase();
+    id = "WEB-" + raw;
+    try{ localStorage.setItem("ul_pub_device_id", id); }catch{}
+  }
+  return id;
+}
+
+function saveActivePubOrder(orderId){
+  try{ if(orderId) localStorage.setItem("ul_active_pub_order", orderId); else localStorage.removeItem("ul_active_pub_order"); }catch{}
+}
+
+function stopPubTimers(){
+  if(pubCountdownTimer){ clearInterval(pubCountdownTimer); pubCountdownTimer = null; }
+  if(pubPollTimer){ clearInterval(pubPollTimer); pubPollTimer = null; }
+}
+
+function openPublicBuy(){
+  $("publicBuy").classList.remove("hidden");
+  loadPublicPackages();
+  $("publicBuy").scrollIntoView({ behavior: "smooth", block: "start" });
+}
+
+function closePublicBuy(){
+  stopPubTimers();
+  $("publicBuy").classList.add("hidden");
+}
+
+function pubMethodLabel(code){
+  return ({PHONEPE:"PhonePe",GPAY:"Google Pay",PAYTM:"Paytm",BHIM:"BHIM UPI",UPI_OTHER:"Other UPI App",QR_OTHER_PHONE:"UPI App"})[code] || "UPI App";
+}
+
+function renderPubPackages(){
+  const list = $("pubPkgList");
+  if(!list) return;
+  if(!pubPackages.length){ list.innerHTML = "<div class='muted'>No active packages available right now.</div>"; return; }
+  if(!pubSelectedPkgId || !pubPackages.some(function(p){ return p.id === pubSelectedPkgId; })){
+    pubSelectedPkgId = pubPackages[0].id;
+  }
+  list.innerHTML = pubPackages.map(function(p){
+    const sel = p.id === pubSelectedPkgId ? " selected" : "";
+    return "<div class='pkg-card" + sel + "' onclick=\\"selectPubPackage('" + esc(p.id) + "')\\">"
+      + "<div style='font-size:16px;font-weight:bold;color:#58d9ff'>" + esc(p.name) + "</div>"
+      + "<div style='font-size:19px;font-weight:bold;margin:5px 0;color:#62f3bd'>" + fmtCurr(p.currency) + esc(p.price) + " <span class='muted'>" + esc(p.currency || "INR") + "</span></div>"
+      + "<div class='muted'>Validity: <b>" + esc(p.durationDays) + " Day(s)</b></div>"
+      + (p.description ? "<div class='muted' style='margin-top:4px;font-size:12px'>" + esc(p.description) + "</div>" : "")
+      + "</div>";
+  }).join("");
+}
+
+function selectPubPackage(id){ pubSelectedPkgId = id; renderPubPackages(); }
+
+async function loadPublicPackages(){
+  const list = $("pubPkgList");
+  if(list) list.innerHTML = "Loading live packages...";
+  try{
+    const r = await fetch("/api/packages", { cache: "no-store" });
+    const d = await r.json();
+    if(!r.ok || !d.ok) throw Error(d.error || "Could not load packages");
+    pubPackages = (d.packages || []).filter(function(p){ return p.active !== false; });
+    renderPubPackages();
+  }catch(e){
+    if(list) list.innerHTML = "<div class='msg'>" + esc(e.message) + "</div>";
+  }
+}
+
+function selectPubMethod(method, btn){
+  pubSelectedMethod = method;
+  document.querySelectorAll("#pubMethodList .method-btn").forEach(function(b){
+    b.classList.toggle("selected", b === btn || b.getAttribute("data-method") === method);
+  });
+  if(pubCurrentOrder && method === "QR_OTHER_PHONE") toggleAnotherPhoneQr(true);
+}
+
+function showPubOrderUI(d){
+  pubCurrentOrder = d;
+  saveActivePubOrder(d.orderId);
+  $("pubOrderBox").classList.remove("hidden");
+  $("pubOrderSummary").innerHTML = ""
+    + "<b>Order ID:</b> " + esc(d.orderId) + " | <b>Method:</b> " + esc(pubMethodLabel(d.paymentMethod)) + "<br>"
+    + "<b>Package:</b> " + esc(d.packageName) + " (" + esc(d.durationDays) + "d) | <b>Amount:</b> " + fmtCurr(d.currency) + esc(d.amount) + " " + esc(d.currency) + "<br>"
+    + "<b>Receiver UPI ID:</b> <b>" + esc(d.recipientUpi) + "</b>"
+    + (d.customerRef ? "<br><b>Customer Ref:</b> " + esc(d.customerRef) : "");
+  const upiLink = $("pubUpiLaunchLink");
+  if(upiLink){
+    upiLink.href = d.upiUri || "#";
+    upiLink.textContent = "Open " + pubMethodLabel(d.paymentMethod) + " (" + fmtCurr(d.currency) + d.amount + ")";
+  }
+  if($("pubQrSvg") && (d.qrPayload || d.upiUri)){
+    $("pubQrSvg").innerHTML = renderUpiQrSvg(d.qrPayload || d.upiUri);
+  }
+  if($("pubQrCaption")){
+    $("pubQrCaption").textContent = d.recipientUpi + " • " + fmtCurr(d.currency) + d.amount + " • Order " + d.orderId;
+  }
+  $("pubQrBox").classList.toggle("hidden", pubSelectedMethod !== "QR_OTHER_PHONE");
+  startPubCountdown(d.expiresAt);
+  if(d.activationKey || d.verificationResult === "REJECTED" || d.verificationResult === "REVIEW REQUIRED"){
+    renderPublicOrderResult(d, !!d.activationKey);
+  }
+}
+
+async function createPublicOrder(){
+  const msg = $("pubOrderMsg");
+  const btn = $("pubCreateOrderBtn");
+  if(!pubSelectedPkgId){ if(msg) msg.textContent = "Please select a package first."; return; }
+  if(btn) btn.disabled = true;
+  if(msg) msg.textContent = "Creating payment order...";
+  stopPubTimers();
+  try{
+    const r = await fetch("/api/payments/create", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        packageId: pubSelectedPkgId,
+        deviceId: getPubDeviceId(),
+        customerRef: ($("pubCustomerRef")?.value || "").trim(),
+        paymentMethod: pubSelectedMethod,
+        requestId: (window.crypto && crypto.randomUUID) ? crypto.randomUUID() : ("req-" + Date.now() + "-" + Math.random())
+      })
+    });
+    const d = await r.json();
+    if(!r.ok || !d.ok) throw Error(d.error || "Order creation failed");
+    pubClockOffsetMs = Date.parse(d.createdAt) ? (Date.parse(d.createdAt) - Date.now()) : 0;
+    if(msg) msg.textContent = "";
+    $("pubResultBox").classList.add("hidden");
+    $("pubResultBox").innerHTML = "";
+    $("pubUploadArea").classList.remove("hidden");
+    if($("pubShotFile")) $("pubShotFile").value = "";
+    if($("pubUploadBtn")) $("pubUploadBtn").disabled = false;
+    showPubOrderUI(d);
+  }catch(e){
+    if(msg) msg.textContent = e.message || "Could not create order";
+  }finally{
+    if(btn) btn.disabled = false;
+  }
+}
+
+function toggleAnotherPhoneQr(forceShow){
+  if(!pubCurrentOrder){
+    selectPubMethod("QR_OTHER_PHONE", document.querySelector('#pubMethodList .method-btn[data-method="QR_OTHER_PHONE"]'));
+    createPublicOrder();
+    return;
+  }
+  const box = $("pubQrBox");
+  if(!box) return;
+  if(forceShow === true) box.classList.remove("hidden"); else box.classList.toggle("hidden");
+}
+
+function startPubCountdown(expiresAtIso){
+  if(pubCountdownTimer){ clearInterval(pubCountdownTimer); pubCountdownTimer = null; }
+  const badge = $("pubCountdown");
+  if(!badge) return;
+  const endMs = Date.parse(expiresAtIso || "");
+  function tick(){
+    if(pubCurrentOrder && pubCurrentOrder.activationKey){
+      badge.className = "badge badge-ok";
+      badge.textContent = pubCurrentOrder.bankVerified ? "Confirmed" : "VERIFIED — Key Issued";
+      clearInterval(pubCountdownTimer); pubCountdownTimer = null; return;
+    }
+    const leftMs = Number.isFinite(endMs) ? Math.max(0, endMs - (Date.now() + pubClockOffsetMs)) : 600000;
+    const secTotal = Math.ceil(leftMs / 1000);
+    badge.textContent = "Expires in " + String(Math.floor(secTotal / 60)).padStart(2, "0") + ":" + String(secTotal % 60).padStart(2, "0");
+    if(leftMs <= 0){
+      badge.className = "badge badge-err";
+      badge.textContent = "Expired (00:00)";
+      if($("pubUploadBtn")) $("pubUploadBtn").disabled = true;
+      clearInterval(pubCountdownTimer); pubCountdownTimer = null;
+    }else{
+      badge.className = "badge badge-warn";
+    }
+  }
+  tick();
+  pubCountdownTimer = setInterval(tick, 1000);
+}
+
+function uploadPublicScreenshot(){
+  if(!pubCurrentOrder || !pubCurrentOrder.orderId){ alert("Create an order first."); return; }
+  const input = $("pubShotFile");
+  const file = input && input.files && input.files[0];
+  if(!file){ alert("Please choose a payment screenshot file (JPG, JPEG, PNG, or WebP)."); return; }
+  const name = String(file.name || "").toLowerCase();
+  if(!new RegExp("\\\\.(jpe?g|png|webp)$").test(name) && file.type && !new RegExp("^image/(jpeg|png|webp)$").test(file.type)){
+    alert("Only JPG, JPEG, PNG, or WebP screenshot files are accepted.");
+    return;
+  }
+  if(file.size > 1536 * 1024){
+    alert("Screenshot exceeds 1.5 MB limit.");
+    return;
+  }
+  const btn = $("pubUploadBtn");
+  const resultBox = $("pubResultBox");
+  const progWrap = $("pubUploadProgWrap");
+  const progBar = $("pubUploadProgBar");
+  if(btn) btn.disabled = true;
+  if(progWrap){ progWrap.classList.remove("hidden"); progBar.style.width = "10%"; }
+  resultBox.classList.remove("hidden");
+  resultBox.innerHTML = "<div class='item'>Uploading full-resolution screenshot and running AI verification...</div>";
+
+  const form = new FormData();
+  form.append("orderId", pubCurrentOrder.orderId);
+  form.append("deviceId", getPubDeviceId());
+  form.append("screenshot", file, file.name || "screenshot.png");
+
+  const xhr = new XMLHttpRequest();
+  xhr.open("POST", "/api/payments/upload");
+  xhr.upload.onprogress = function(ev){
+    if(ev.lengthComputable && progBar){
+      progBar.style.width = Math.min(95, Math.round((ev.loaded / ev.total) * 100)) + "%";
+    }
+  };
+  xhr.onload = function(){
+    if(progBar) progBar.style.width = "100%";
+    let d;
+    try{ d = JSON.parse(xhr.responseText || "{}"); }catch{ d = { error: "Invalid server response" }; }
+    if(d && d.orderId) pubCurrentOrder = Object.assign({}, pubCurrentOrder, d);
+    renderPublicOrderResult(d, xhr.status >= 200 && xhr.status < 300);
+    if(d && (d.verificationResult === "REVIEW REQUIRED" || d.paymentStatus === "Pending")){
+      startPubStatusPoll();
+    }
+  };
+  xhr.onerror = function(){
+    resultBox.innerHTML = "<div class='item'><span class='badge badge-err'>UPLOAD ERROR</span><p class='msg'>Network error while uploading screenshot.</p></div>";
+    if(btn) btn.disabled = false;
+  };
+  xhr.send(form);
+}
+
+function startPubStatusPoll(){
+  if(pubPollTimer){ clearInterval(pubPollTimer); pubPollTimer = null; }
+  pubPollTimer = setInterval(refreshPublicOrderStatus, 6000);
+}
+
+async function refreshPublicOrderStatus(){
+  if(!pubCurrentOrder || !pubCurrentOrder.orderId) return;
+  try{
+    const r = await fetch("/api/payments/status?orderId=" + encodeURIComponent(pubCurrentOrder.orderId) + "&deviceId=" + encodeURIComponent(getPubDeviceId()), { cache: "no-store" });
+    const d = await r.json();
+    if(!r.ok || !d.ok) return;
+    pubCurrentOrder = Object.assign({}, pubCurrentOrder, d);
+    if(d.activationKey || d.paymentStatus !== "Pending" || d.verificationResult !== "NONE"){
+      renderPublicOrderResult(d, !!d.activationKey);
+    }
+    if(d.activationKey || ["Rejected","Cancelled","Expired"].indexOf(d.paymentStatus) >= 0){
+      clearInterval(pubPollTimer); pubPollTimer = null;
+    }
+  }catch{}
+}
+
+function renderPublicOrderResult(d, isOk){
+  const box = $("pubResultBox");
+  const uploadArea = $("pubUploadArea");
+  if(!box) return;
+  box.classList.remove("hidden");
+
+  if(d && d.activationKey){
+    if(uploadArea) uploadArea.classList.add("hidden");
+    startPubCountdown(d.expiresAt);
+    const kEsc = esc(d.activationKey);
+    const note = d.bankVerified
+      ? "Payment confirmed by Main Admin."
+      : "Verified via screenshot-based AI analysis (not independent bank confirmation).";
+    box.innerHTML = ""
+      + "<div class='key-box'>"
+      + "<div style='font-size:15px;font-weight:800;color:#62f3bd;letter-spacing:.4px'>PAYMENT SCREENSHOT VERIFIED</div>"
+      + "<div style='font-size:12px;color:#bde9d7;margin-top:6px;font-weight:700'>YOUR ACTIVATION KEY</div>"
+      + "<div style='font-family:monospace;font-size:20px;font-weight:800;background:#07151a;padding:10px 12px;border-radius:8px;border:1px solid #21d49a;margin:8px 0;word-break:break-all'>" + kEsc + "</div>"
+      + "<button type='button' class='green' onclick=\\"copyKey('" + kEsc + "')\\">COPY KEY</button>"
+      + "<div style='margin-top:8px'><b>Package:</b> " + esc(d.packageName) + " (" + esc(d.durationDays) + "d) | <b>Key Status:</b> " + badgeFor(d.keyStatus || "ACTIVE") + "</div>"
+      + "<div class='muted' style='margin-top:6px'>" + esc(note) + "</div>"
+      + "</div>";
+    return;
+  }
+
+  const vr = (d && d.verificationResult) || (isOk ? "PENDING" : "REJECTED");
+  const ps = (d && d.paymentStatus) || "Rejected";
+  const reasons = (d && d.verificationReasons && d.verificationReasons.length) ? d.verificationReasons : [(d && d.error) || "Verification did not pass."];
+  const badgeCls = vr === "REVIEW REQUIRED" ? "badge-warn" : "badge-err";
+  box.innerHTML = ""
+    + "<div class='item'>"
+    + "<div><span class='badge " + badgeCls + "'>" + esc(vr) + " (" + esc(ps) + ")</span></div>"
+    + "<p class='msg' style='margin:8px 0'>" + esc(reasons.join("\\n")) + "</p>"
+    + "<div class='muted'>No activation key was generated.</div>"
+    + (vr === "REVIEW REQUIRED"
+        ? "<div style='margin-top:8px'><button type='button' class='secondary' onclick='refreshPublicOrderStatus()'>Refresh Status</button></div>"
+        : "")
+    + "</div>";
+}
+
+function startNewPublicOrder(){
+  stopPubTimers();
+  pubCurrentOrder = null;
+  saveActivePubOrder("");
+  $("pubOrderBox").classList.add("hidden");
+  $("pubResultBox").classList.add("hidden");
+  $("pubResultBox").innerHTML = "";
+  $("pubUploadArea").classList.remove("hidden");
+  if($("pubShotFile")) $("pubShotFile").value = "";
+  if($("pubUploadBtn")) $("pubUploadBtn").disabled = false;
+  if($("pubOrderMsg")) $("pubOrderMsg").textContent = "";
+}
+
+async function restoreActivePubOrder(){
+  let savedId = "";
+  try{ savedId = localStorage.getItem("ul_active_pub_order") || ""; }catch{}
+  if(!savedId) return;
+  try{
+    const r = await fetch("/api/payments/status?orderId=" + encodeURIComponent(savedId) + "&deviceId=" + encodeURIComponent(getPubDeviceId()), { cache: "no-store" });
+    const d = await r.json();
+    if(r.ok && d.ok && d.orderId && d.paymentStatus !== "Cancelled"){
+      $("publicBuy").classList.remove("hidden");
+      loadPublicPackages();
+      showPubOrderUI(d);
+      if(d.verificationResult === "REVIEW REQUIRED") startPubStatusPoll();
+    }else if(r.status === 404){
+      saveActivePubOrder("");
+    }
+  }catch{}
+}
+
+// ==========================================
+// MAIN ADMIN SIDEBAR, BREADCRUMB & ROUTER
+// ==========================================
+const PAGE_META = {
+  dash_overview: ["Dashboard", "Overview"],
+  dash_activity: ["Dashboard", "Recent Activity"],
+  key_generate: ["Activation Management", "Generate Activation Key"],
+  key_list: ["Activation Management", "View Activation Keys"],
+  key_requests: ["Activation Management", "Key Requests"],
+  key_active: ["Activation Management", "Active Keys"],
+  key_expired: ["Activation Management", "Expired Keys"],
+  key_revoked: ["Activation Management", "Revoked Keys"],
+  key_history: ["Activation Management", "Activation Key History"],
+  pkg_create: ["Package Management", "Create New Package"],
+  pkg_list: ["Package Management", "View Packages"],
+  pkg_edit: ["Package Management", "Edit Packages"],
+  pkg_history: ["Package Management", "Package History"],
+  pay_requests: ["Payment Management", "Payment Requests"],
+  pay_tx: ["Payment Management", "View Transactions"],
+  pay_ai: ["Payment Management", "AI Screenshot Verification"],
+  pay_history: ["Payment Management", "Payment History"],
+  pay_rejected: ["Payment Management", "Rejected Payments"],
+  app_ultraloader: ["Application Management", "ULTRA LOADER"],
+  app_vpnapp: ["Application Management", "VPN APP"],
+  app_upload: ["Application Management", "Add / Upload Files (+)"],
+  app_published: ["Application Management", "Published Files"],
+  app_history: ["Application Management", "File History"],
+  app_downloads: ["Application Management", "Download Management"],
+  usr_customers: ["User Management", "All Customers"],
+  usr_devices: ["User Management", "Device Management"],
+  usr_subadmins: ["User Management", "Sub Admin Management"],
+  sys_logs: ["System Management", "Admin Activity Logs"],
+  sys_deleted: ["System Management", "Deleted Records"],
+  sys_settings: ["System Management", "System Settings"]
+};
+
+function toggleMobileDrawer(open){
+  $("adminSidebar")?.classList.toggle("open", !!open);
+  $("drawerBackdrop")?.classList.toggle("hidden", !open);
+}
+
+function toggleNavGroup(group, forceOpen){
+  const el = $("grp_" + group);
+  if(!el) return;
+  const open = forceOpen === true ? true : el.classList.contains("hidden");
+  document.querySelectorAll("#adminNavMenu .nav-items").forEach(function(n){
+    if(n.id !== "grp_" + group) n.classList.add("hidden");
+  });
+  el.classList.toggle("hidden", !open);
+}
+
+async function openAdminPage(pageId, resetFilters){
+  currentAdminPage = pageId;
+  selectedIds.clear();
+  if(resetFilters !== false){
+    adminPageState = { page: 1, pageSize: 12, q: "", status: "", fromDate: "", toDate: "" };
+  }
+  document.querySelectorAll("#adminNavMenu .nav-item").forEach(function(btn){
+    btn.classList.toggle("active", btn.getAttribute("data-page") === pageId);
+  });
+  const activeBtn = document.querySelector('#adminNavMenu .nav-item[data-page="' + pageId + '"]');
+  const grpEl = activeBtn && activeBtn.closest(".nav-group");
+  if(grpEl) toggleNavGroup(grpEl.getAttribute("data-group"), true);
+  toggleMobileDrawer(false);
+
+  const meta = PAGE_META[pageId] || ["Admin", pageId];
+  $("adminBreadcrumb").innerHTML = "ULTRA LOADER &rsaquo; " + esc(meta[0]) + " &rsaquo; <b>" + esc(meta[1]) + "</b>";
+  await renderAdminPage();
+}
+
+function refreshCurrentAdminPage(){ return renderAdminPage(); }
+
+function resetListFilters(){
+  adminPageState.page = 1; adminPageState.q = ""; adminPageState.status = ""; adminPageState.fromDate = ""; adminPageState.toDate = "";
+  renderAdminPage();
+}
+
+function applyListFilters(){
+  adminPageState.page = 1;
+  adminPageState.q = ($("fltQ")?.value || "").trim();
+  adminPageState.status = ($("fltStatus")?.value || "");
+  adminPageState.fromDate = ($("fltFrom")?.value || "");
+  adminPageState.toDate = ($("fltTo")?.value || "");
+  renderAdminPage();
+}
+
+function gotoPage(p){
+  adminPageState.page = Math.max(1, Number(p) || 1);
+  renderAdminPage();
+}
+
+function toggleRowSel(id, checked){
+  if(checked) selectedIds.add(String(id)); else selectedIds.delete(String(id));
+  updateBulkCount();
+}
+
+function toggleSelectAllRows(masterChecked){
+  document.querySelectorAll("input.row-chk").forEach(function(c){
+    c.checked = !!masterChecked;
+    const id = c.getAttribute("data-id");
+    if(masterChecked) selectedIds.add(id); else selectedIds.delete(id);
+  });
+  updateBulkCount();
+}
+
+function deselectAllRows(){
+  selectedIds.clear();
+  document.querySelectorAll("input.row-chk, input#chkSelectAll").forEach(function(c){ c.checked = false; });
+  updateBulkCount();
+}
+
+function updateBulkCount(){
+  const lbl = $("bulkSelectedCount");
+  if(lbl) lbl.textContent = "SELECTED: " + selectedIds.size;
+  const bar = $("bulkActionBar");
+  if(bar) bar.classList.toggle("hidden", selectedIds.size === 0 && !document.querySelector("input.row-chk"));
+}
+
+function renderFilterBar(statusOpts, extraHtml){
+  const opts = (statusOpts || []).map(function(o){
+    return "<option value='" + esc(o[0]) + "'" + (adminPageState.status === o[0] ? " selected" : "") + ">" + esc(o[1]) + "</option>";
+  }).join("");
+  return "<div class='toolbar'>"
+    + "<input id='fltQ' value='" + esc(adminPageState.q) + "' placeholder='Search customer, key, order ID, txn ID, device, package, version...' onkeydown='if(event.keyCode===13)applyListFilters()'>"
+    + (opts ? "<select id='fltStatus'>" + opts + "</select>" : "")
+    + "<input id='fltFrom' type='date' value='" + esc(adminPageState.fromDate) + "' title='From Date'>"
+    + "<input id='fltTo' type='date' value='" + esc(adminPageState.toDate) + "' title='To Date'>"
+    + "<button type='button' onclick='applyListFilters()'>Search &amp; Filter</button>"
+    + "<button type='button' class='secondary' onclick='resetListFilters()'>Clear</button>"
+    + (extraHtml || "")
+    + "</div>";
+}
+
+function renderBulkBar(entityType, allowedActions){
+  const btns = [];
+  if(allowedActions.indexOf("APPROVE") >= 0) btns.push("<button type='button' class='green' onclick=\\"runBulk('" + entityType + "','APPROVE')\\">APPROVE SELECTED</button>");
+  if(allowedActions.indexOf("REJECT") >= 0) btns.push("<button type='button' class='warn' onclick=\\"runBulk('" + entityType + "','REJECT')\\">REJECT SELECTED</button>");
+  if(allowedActions.indexOf("CANCEL") >= 0) btns.push("<button type='button' class='warn' onclick=\\"runBulk('" + entityType + "','CANCEL')\\">CANCEL SELECTED</button>");
+  if(allowedActions.indexOf("DELETE") >= 0) btns.push("<button type='button' class='danger' onclick=\\"runBulk('" + entityType + "','DELETE')\\">DELETE SELECTED</button>");
+  if(allowedActions.indexOf("RESTORE") >= 0) btns.push("<button type='button' class='green' onclick=\\"runBulk('" + entityType + "','RESTORE')\\">RESTORE SELECTED</button>");
+  if(allowedActions.indexOf("PERM_DELETE") >= 0) btns.push("<button type='button' class='danger' onclick=\\"confirmPermDelete('" + entityType + "')\\">PERMANENT DELETE</button>");
+  if(allowedActions.indexOf("EXPORT") >= 0) btns.push("<button type='button' class='secondary' onclick=\\"exportSelectedCsv()\\">EXPORT SELECTED</button>");
+  return "<div id='bulkActionBar' class='bulk-bar'>"
+    + "<div><label style='display:inline-flex;align-items:center;gap:6px;margin:0'><input id='chkSelectAllBtn' type='checkbox' onchange='toggleSelectAllRows(this.checked)'> Select All</label> "
+    + "<button type='button' class='secondary' onclick='deselectAllRows()'>Deselect All</button> "
+    + "<b id='bulkSelectedCount' style='margin-left:6px;color:var(--accent)'>SELECTED: " + selectedIds.size + "</b></div>"
+    + "<div>" + btns.join("") + "</div>"
+    + "</div>";
+}
+
+function renderPager(pg){
+  if(!pg) return "";
+  return "<div class='pager'>"
+    + "<span class='muted'>Showing page <b>" + pg.page + "</b> of <b>" + pg.totalPages + "</b> (" + pg.total + " records)</span>"
+    + "<div>"
+    + "<button type='button' class='secondary' " + (pg.page <= 1 ? "disabled" : "") + " onclick='gotoPage(" + (pg.page - 1) + ")'>Prev</button>"
+    + "<button type='button' class='secondary' " + (pg.page >= pg.totalPages ? "disabled" : "") + " onclick='gotoPage(" + (pg.page + 1) + ")'>Next</button>"
+    + "</div></div>";
+}
+
+function buildListQuery(){
+  const p = new URLSearchParams();
+  p.set("page", String(adminPageState.page));
+  p.set("pageSize", String(adminPageState.pageSize));
+  if(adminPageState.q) p.set("q", adminPageState.q);
+  if(adminPageState.status) p.set("status", adminPageState.status);
+  if(adminPageState.fromDate) p.set("fromDate", adminPageState.fromDate);
+  if(adminPageState.toDate) p.set("toDate", adminPageState.toDate);
+  return p;
+}
+
+async function runBulk(entityType, action, idsOverride){
+  const ids = idsOverride || Array.from(selectedIds);
+  if(!ids.length){ alert("Select at least one record first."); return; }
+  const reason = (action === "REJECT" || action === "CANCEL")
+    ? (prompt("Enter optional reason / note:") || "")
+    : "";
+  try{
+    const d = await request("/admin/bulk", "POST", { entityType: entityType, action: action, ids: ids, reason: reason });
+    selectedIds.clear();
+    showToast(d.message || ("Action " + action + " completed (" + (d.affected || 0) + " record(s))."));
+    await renderAdminPage();
+  }catch(e){
+    alert(e.message);
+  }
+}
+
+function confirmPermDelete(entityType, idsOverride){
+  const ids = idsOverride || Array.from(selectedIds);
+  if(!ids.length){ alert("Select at least one record first."); return; }
+  pendingPermDelete = { entityType: entityType, ids: ids };
+  $("permDeleteCountNote").textContent = "Target records selected: " + ids.length + " (" + entityType + ")";
+  $("permDeleteModal").classList.remove("hidden");
+}
+function closePermDeleteModal(){ pendingPermDelete = null; $("permDeleteModal").classList.add("hidden"); }
+async function executeConfirmedPermDelete(){
+  if(!pendingPermDelete) return;
+  const payload = pendingPermDelete;
+  closePermDeleteModal();
+  await runBulk(payload.entityType, "PERMANENT_DELETE", payload.ids);
+}
+
+function exportSelectedCsv(){
+  const table = $("adminPageContent").querySelector("table");
+  if(!table){ alert("No table to export."); return; }
+  const rows = [];
+  const headers = Array.from(table.querySelectorAll("thead th")).slice(1, -1).map(function(th){ return '"' + th.textContent.replace(/"/g,'""') + '"'; });
+  rows.push(headers.join(","));
+  table.querySelectorAll("tbody tr").forEach(function(tr){
+    const chk = tr.querySelector("input.row-chk");
+    if(selectedIds.size > 0 && (!chk || !selectedIds.has(chk.getAttribute("data-id")))) return;
+    const cols = Array.from(tr.querySelectorAll("td")).slice(1, -1).map(function(td){ return '"' + td.textContent.trim().replace(/"/g,'""') + '"'; });
+    rows.push(cols.join(","));
+  });
+  const blob = new Blob([rows.join("\\n")], { type: "text/csv;charset=utf-8" });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = currentAdminPage + "_export.csv";
+  a.click();
+  setTimeout(function(){ URL.revokeObjectURL(a.href); }, 1000);
+}
+
+function closeRecordModal(){ $("recordModal").classList.add("hidden"); $("recordModalBody").innerHTML = ""; }
+function openRecordModal(title, html){
+  $("recordModalTitle").textContent = title;
+  $("recordModalBody").innerHTML = html;
+  $("recordModal").classList.remove("hidden");
+}
+
+// ==========================================
+// RENDER EACH DEDICATED MANAGEMENT PAGE
+// ==========================================
+async function renderAdminPage(){
+  const target = $("adminPageContent");
+  if(!target) return;
+  target.innerHTML = "<div class='panel'>Loading " + esc((PAGE_META[currentAdminPage] || ["",""])[1]) + "...</div>";
+  try{
+    if(currentAdminPage === "dash_overview") return await renderOverview(target);
+    if(currentAdminPage === "dash_activity") return await renderLogsPage(target, "Recent Activity", "");
+    if(currentAdminPage === "key_generate") return await renderGenerateKeyPage(target);
+    if(["key_list","key_active","key_expired","key_revoked"].indexOf(currentAdminPage) >= 0) return await renderKeysPage(target);
+    if(currentAdminPage === "key_requests") return await renderKeyRequestsPage(target, false);
+    if(currentAdminPage === "key_history") return await renderKeyHistoryPage(target);
+    if(currentAdminPage === "pkg_create") return await renderPackageCreatePage(target);
+    if(currentAdminPage === "pkg_list" || currentAdminPage === "pkg_edit") return await renderPackagesPage(target, currentAdminPage === "pkg_edit");
+    if(currentAdminPage === "pkg_history") return await renderPackageHistoryPage(target);
+    if(["pay_requests","pay_tx","pay_ai","pay_history","pay_rejected"].indexOf(currentAdminPage) >= 0) return await renderPaymentsPage(target);
+    if(["app_ultraloader","app_vpnapp","app_upload","app_published","app_history","app_downloads"].indexOf(currentAdminPage) >= 0) return await renderAppsPage(target);
+    if(currentAdminPage === "usr_customers") return await renderCustomersPage(target);
+    if(currentAdminPage === "usr_devices") return await renderDevicesPage(target);
+    if(currentAdminPage === "usr_subadmins") return await renderSubadminsPage(target);
+    if(currentAdminPage === "sys_logs") return await renderLogsPage(target, "Admin Activity Logs", "");
+    if(currentAdminPage === "sys_deleted") return await renderDeletedRecordsPage(target);
+    if(currentAdminPage === "sys_settings") return await renderSystemSettingsPage(target);
+  }catch(e){
+    target.innerHTML = "<div class='panel'><span class='badge badge-err'>ERROR</span> <span class='msg'>" + esc(e.message || "Load failed") + "</span></div>";
+  }
+}
+
+async function renderOverview(target){
+  const d = await request("/admin/overview");
+  const s = d.stats || {};
+  const actHtml = (d.recentActivity || []).map(function(a){
+    return "<div class='item' style='padding:8px 10px'><b>[" + esc(a.module) + "] " + esc(a.action) + "</b> &mdash; " + esc(a.summary) + " <span class='muted'>(" + esc(a.created_at) + ")</span></div>";
+  }).join("") || "<div class='muted'>No recent activity recorded yet.</div>";
+  target.innerHTML = ""
+    + "<div class='panel'><h2>Dashboard Overview</h2><p class='muted'>Compact system snapshot. Use the sidebar to open dedicated management pages.</p>"
+    + "<div class='kpi-grid'>"
+    + "<div class='kpi'><div class='lbl'>Total Customers</div><div class='val'>" + (s.totalCustomers || 0) + "</div></div>"
+    + "<div class='kpi'><div class='lbl'>Total Active Keys</div><div class='val'>" + (s.totalActiveKeys || 0) + "</div></div>"
+    + "<div class='kpi'><div class='lbl'>Pending Payments</div><div class='val'>" + (s.pendingPaymentRequests || 0) + "</div></div>"
+    + "<div class='kpi'><div class='lbl'>Total Transactions</div><div class='val'>" + (s.totalTransactions || 0) + "</div></div>"
+    + "<div class='kpi'><div class='lbl'>Total Packages</div><div class='val'>" + (s.totalPackages || 0) + "</div></div>"
+    + "<div class='kpi'><div class='lbl'>Published App Versions</div><div class='val'>" + (s.publishedAppVersions || 0) + "</div></div>"
+    + "</div></div>"
+    + "<div class='panel'><h3>Recent Activity Summary</h3>" + actHtml + "</div>";
+}
+
+async function renderGenerateKeyPage(target){
+  const pr = await request("/admin/pricing");
+  cachedPlans = pr.plans || [];
+  const opts = cachedPlans.filter(function(p){ return p.active; }).map(function(p){
+    return "<option value='" + esc(p.id) + "'>" + esc(p.name) + " — " + fmtCurr(p.currency) + p.price + " (" + p.durationDays + "d)</option>";
+  }).join("");
+  target.innerHTML = ""
+    + "<div class='panel'><h2>Generate Activation Key</h2>"
+    + "<div class='grid'><div>"
+    + "<label>Validity Mode</label>"
+    + "<select id='mode' onchange='toggleAdminGenMode()'><option value='plan'>Select Package</option><option value='duration'>Custom Duration</option><option value='expiry'>Exact Expiry</option></select>"
+    + "<select id='planSelect'>" + (opts || "<option value=''>No active packages</option>") + "</select>"
+    + "<div id='customDurBox' class='hidden'><input id='days' type='number' min='0' value='30' placeholder='Days'><input id='hours' type='number' min='0' max='23' value='0' placeholder='Hours'><input id='minutes' type='number' min='0' max='59' value='0' placeholder='Minutes'></div>"
+    + "<input id='expiry' class='hidden' type='datetime-local'>"
+    + "</div><div>"
+    + "<label>Customer Name / Ref (Optional)</label><input id='genCustName' placeholder='Customer name or ref'>"
+    + "<label>Device Limit (1–99999)</label><input id='limit' type='number' min='1' max='99999' value='1'>"
+    + "<label>Custom Key Suffix (optional)</label><input id='customSuffix' maxlength='80' placeholder='e.g. VIP2026'>"
+    + "</div></div>"
+    + "<button type='button' class='green' onclick='makeAdminKey()'>Generate Activation Key</button>"
+    + "<pre id='newkey' class='msg'></pre><div id='keyGenActions'></div>"
+    + "</div>";
+}
+
+function toggleAdminGenMode(){
+  const m = $("mode").value;
+  $("planSelect").classList.toggle("hidden", m !== "plan");
+  $("customDurBox").classList.toggle("hidden", m !== "duration");
+  $("expiry").classList.toggle("hidden", m !== "expiry");
+}
+
+async function makeAdminKey(){
+  try{
+    const m = $("mode").value;
+    let body = { maxDevices: Number($("limit").value), customSuffix: $("customSuffix").value.trim(), customerName: ($("genCustName")?.value || "").trim(), requestId: crypto.randomUUID() };
+    if(m === "plan") body.planId = $("planSelect").value;
+    else if(m === "expiry") body.expiresAt = new Date($("expiry").value).toISOString();
+    else body.durationMinutes = Number($("days").value)*1440 + Number($("hours").value)*60 + Number($("minutes").value);
+    const d = await request("/admin/keys/generate", "POST", body);
+    $("newkey").textContent = "Generated Key: " + d.key + "\\nPackage: " + d.planName + "\\nExpires: " + d.expiresAt;
+    $("keyGenActions").innerHTML = "<button type='button' class='green' onclick=\\"copyKey('" + esc(d.key) + "')\\">COPY KEY</button>";
+  }catch(e){
+    $("newkey").textContent = e.message;
+  }
+}
+
+async function renderKeysPage(target){
+  const q = buildListQuery();
+  if(currentAdminPage === "key_active") q.set("fixedStatus", "ACTIVE");
+  else if(currentAdminPage === "key_expired") q.set("fixedStatus", "EXPIRED");
+  else if(currentAdminPage === "key_revoked") q.set("fixedStatus", "REVOKED");
+  const d = await request("/admin/keys?" + q.toString());
+  const rowsHtml = (d.keys || []).map(function(k){
+    const kid = esc(k.key_hint);
+    return "<tr>"
+      + "<td><input type='checkbox' class='row-chk' data-id='" + kid + "' onchange='toggleRowSel(this.dataset.id,this.checked)'></td>"
+      + "<td><b>" + kid + "</b></td>"
+      + "<td>" + esc(k.plan_name || k.plan_id || (k.duration_days + "d")) + "</td>"
+      + "<td>" + esc(k.device_ids || (k.device_count + "/" + k.max_devices + " devices")) + "</td>"
+      + "<td>" + esc(k.customer_name || k.creator_username || k.owner_id || "-") + "</td>"
+      + "<td>" + badgeFor(k.status) + "</td>"
+      + "<td>" + esc((k.created_at || "").slice(0,10)) + "</td>"
+      + "<td>" + esc((k.expires_at || "").slice(0,10)) + "</td>"
+      + "<td style='white-space:nowrap'>"
+      + "<button type='button' class='secondary' onclick=\\"copyKey('" + kid + "')\\">Copy</button>"
+      + "<button type='button' onclick=\\"viewKeyDetail('" + kid + "')\\">View Details</button>"
+      + (k.status === "REVOKED"
+          ? "<button type='button' class='green' onclick=\\"toggleKeyStatus('" + kid + "',false)\\">Activate</button>"
+          : "<button type='button' class='warn' onclick=\\"toggleKeyStatus('" + kid + "',true)\\">Revoke</button>")
+      + "<button type='button' class='danger' onclick=\\"runBulk('KEYS','DELETE',['" + kid + "'])\\">Delete</button>"
+      + "</td></tr>";
+  }).join("") || "<tr><td colspan='9' class='muted'>No activation keys found.</td></tr>";
+
+  target.innerHTML = "<div class='panel'><h2>" + esc(PAGE_META[currentAdminPage][1]) + "</h2>"
+    + (currentAdminPage === "key_list" ? renderFilterBar([["","All Statuses"],["ACTIVE","Active"],["EXPIRED","Expired"],["REVOKED","Revoked"]]) : renderFilterBar([]))
+    + renderBulkBar("KEYS", ["DELETE","PERM_DELETE","EXPORT"])
+    + "<div class='table-wrap'><table><thead><tr><th><input id='chkSelectAll' type='checkbox' onchange='toggleSelectAllRows(this.checked)'></th><th>Activation Key</th><th>Package</th><th>Device ID</th><th>Customer</th><th>Status</th><th>Created Date</th><th>Expiry Date</th><th>Actions</th></tr></thead><tbody>" + rowsHtml + "</tbody></table></div>"
+    + renderPager(d.pagination) + "</div>";
+  updateBulkCount();
+}
+
+async function toggleKeyStatus(key, revoked){
+  await request("/admin/keys/status", "POST", { key: key, revoked: revoked });
+  showToast(revoked ? "Key revoked" : "Key activated");
+  renderAdminPage();
+}
+
+async function viewKeyDetail(key){
+  const d = await request("/admin/keys/detail?key=" + encodeURIComponent(key));
+  const k = d.key;
+  const devs = (d.devices || []).map(function(x){ return "<div class='item'>" + esc(x.device_id) + " (" + esc(x.device_name || x.device_model || "-") + ") • Last seen: " + esc(x.last_seen) + "</div>"; }).join("") || "<div class='muted'>No bound devices.</div>";
+  openRecordModal("Activation Key — " + k.key_hint, ""
+    + "<p><b>Key:</b> " + esc(k.key_hint) + " | <b>Status:</b> " + badgeFor(k.status) + "<br>"
+    + "<b>Package:</b> " + esc(k.plan_name || k.plan_id) + " (" + k.duration_days + "d) | <b>Customer:</b> " + esc(k.customer_name || "-") + "<br>"
+    + "<b>Created:</b> " + esc(k.created_at) + " | <b>Expires:</b> " + esc(k.expires_at) + "</p>"
+    + "<button type='button' class='green' onclick=\\"copyKey('" + esc(k.key_hint) + "')\\">COPY KEY</button> "
+    + "<button type='button' class='warn' onclick=\\"editKeyModal('" + esc(k.key_hint) + "'," + k.max_devices + ",'" + esc(k.customer_name || "") + "')\\">Edit Settings</button> "
+    + "<button type='button' class='danger' onclick=\\"closeRecordModal();confirmPermDelete('KEYS',['" + esc(k.key_hint) + "'])\\">Permanent Delete</button>"
+    + "<h4 style='margin-top:12px'>Bound Devices (" + (d.devices || []).length + "/" + k.max_devices + ")</h4>" + devs);
+}
+
+async function editKeyModal(key, maxDev, custName){
+  const newMax = prompt("Enter max device limit (1-99999):", String(maxDev));
+  if(newMax === null) return;
+  const newCust = prompt("Customer name / reference:", custName);
+  if(newCust === null) return;
+  await request("/admin/keys/update", "POST", { key: key, maxDevices: Number(newMax), customerName: newCust });
+  closeRecordModal();
+  showToast("Activation key updated");
+  renderAdminPage();
+}
+
+async function renderKeyRequestsPage(target){
+  const q = buildListQuery();
+  const d = await request("/admin/key-requests?" + q.toString());
+  const rows = (d.requests || []).map(function(r){
+    const id = esc(r.id);
+    return "<tr><td><input type='checkbox' class='row-chk' data-id='" + id + "' onchange='toggleRowSel(this.dataset.id,this.checked)'></td>"
+      + "<td><b>" + id + "</b></td><td>" + esc(r.customer_ref || r.requester_id || "-") + "</td><td>" + esc(r.plan_name) + "</td>"
+      + "<td>" + esc(r.device_id || "-") + "</td><td>" + badgeFor(r.status) + "</td><td>" + esc((r.created_at || "").slice(0,10)) + "</td>"
+      + "<td style='white-space:nowrap'>"
+      + (r.status === "PENDING" ? "<button type='button' class='green' onclick=\\"runBulk('KEY_REQUESTS','APPROVE',['" + id + "'])\\">Approve</button><button type='button' class='warn' onclick=\\"runBulk('KEY_REQUESTS','CANCEL',['" + id + "'])\\">Cancel</button>" : "")
+      + "<button type='button' class='danger' onclick=\\"runBulk('KEY_REQUESTS','DELETE',['" + id + "'])\\">Delete</button></td></tr>";
+  }).join("") || "<tr><td colspan='8' class='muted'>No key requests found.</td></tr>";
+
+  target.innerHTML = "<div class='panel'><h2>Key Requests</h2>"
+    + renderFilterBar([["","All Statuses"],["PENDING","Pending"],["APPROVED","Approved"],["CANCELLED","Cancelled"]])
+    + renderBulkBar("KEY_REQUESTS", ["APPROVE","CANCEL","DELETE","PERM_DELETE","EXPORT"])
+    + "<div class='table-wrap'><table><thead><tr><th><input id='chkSelectAll' type='checkbox' onchange='toggleSelectAllRows(this.checked)'></th><th>Request ID</th><th>Customer</th><th>Package</th><th>Device ID</th><th>Status</th><th>Date</th><th>Actions</th></tr></thead><tbody>" + rows + "</tbody></table></div>"
+    + renderPager(d.pagination) + "</div>";
+  updateBulkCount();
+}
+
+async function renderKeyHistoryPage(target){
+  const q = buildListQuery();
+  const d = await request("/admin/key-transactions?" + q.toString());
+  const rows = (d.transactions || []).map(function(t){
+    return "<tr><td>" + esc(t.action_type) + "</td><td><b>" + esc(t.key_hint) + "</b></td><td>" + esc(t.plan_name || "-") + "</td><td>" + esc(t.owner_name || t.owner_id) + "</td><td>" + esc(t.note) + "</td><td>" + esc((t.created_at || "").slice(0,19).replace("T"," ")) + "</td></tr>";
+  }).join("") || "<tr><td colspan='6' class='muted'>No activation key history records.</td></tr>";
+  target.innerHTML = "<div class='panel'><h2>Activation Key History</h2>" + renderFilterBar([])
+    + "<div class='table-wrap'><table><thead><tr><th>Action</th><th>Key</th><th>Package</th><th>Actor/Owner</th><th>Details</th><th>Date</th></tr></thead><tbody>" + rows + "</tbody></table></div>"
+    + renderPager(d.pagination) + "</div>";
+}
+
+async function renderPackageCreatePage(target){
+  target.innerHTML = "<div class='panel'><h2>Create New Package</h2>"
+    + "<div class='grid'>"
+    + "<div><label>Package Name</label><input id='newPkgName' placeholder='e.g. 60 Days VIP'></div>"
+    + "<div><label>Duration (Days)</label><input id='newPkgDays' type='number' min='1' placeholder='30'></div>"
+    + "<div><label>Price</label><input id='newPkgPrice' type='number' min='0' placeholder='400'></div>"
+    + "<div><label>Currency</label><select id='newPkgCurr'><option value='INR'>INR (₹)</option><option value='USD'>USD ($)</option></select></div>"
+    + "</div><label>Description / Label</label><input id='newPkgDesc' placeholder='Optional package details'>"
+    + "<label><input id='newPkgActive' type='checkbox' checked> Enable Immediately</label><br>"
+    + "<button type='button' class='green' onclick='submitNewPackage()'>Create Package</button>"
+    + "<p id='pkgCreateMsg' class='msg'></p></div>";
+}
+
+async function submitNewPackage(){
+  try{
+    const d = await request("/admin/packages", "POST", {
+      name: $("newPkgName").value.trim(), durationDays: Number($("newPkgDays").value),
+      price: Number($("newPkgPrice").value), currency: $("newPkgCurr").value,
+      description: $("newPkgDesc").value.trim(), active: $("newPkgActive").checked
+    });
+    $("pkgCreateMsg").textContent = "Created package: " + d.plan.name + " (v" + d.version + ")";
+    showToast("Package created");
+  }catch(e){ $("pkgCreateMsg").textContent = e.message; }
+}
+
+async function renderPackagesPage(target, editMode){
+  const q = buildListQuery();
+  const d = await request("/admin/packages?" + q.toString());
+  const rows = (d.packages || []).map(function(p){
+    const id = esc(p.id);
+    return "<tr><td><input type='checkbox' class='row-chk' data-id='" + id + "' onchange='toggleRowSel(this.dataset.id,this.checked)'></td>"
+      + "<td><b>" + esc(p.name) + "</b>" + (p.description ? "<div class='muted'>" + esc(p.description) + "</div>" : "") + "</td>"
+      + "<td>" + p.durationDays + " Days</td>"
+      + "<td><b>" + fmtCurr(p.currency) + p.price + "</b> " + esc(p.currency) + "</td>"
+      + "<td>" + badgeFor(p.active ? "ACTIVE" : "DISABLED") + "</td>"
+      + "<td>" + esc((p.updatedAt || "").slice(0,10)) + "</td>"
+      + "<td style='white-space:nowrap'>"
+      + "<button type='button' onclick=\\"openEditPackageModal('" + id + "')\\">Edit</button>"
+      + "<button type='button' class='" + (p.active ? "warn" : "green") + "' onclick=\\"togglePkgActive('" + id + "'," + (!p.active) + ")\\">" + (p.active ? "Disable" : "Enable") + "</button>"
+      + "<button type='button' class='danger' onclick=\\"runBulk('PACKAGES','DELETE',['" + id + "'])\\">Delete</button>"
+      + "</td></tr>";
+  }).join("") || "<tr><td colspan='7' class='muted'>No packages found.</td></tr>";
+
+  target.innerHTML = "<div class='panel'><h2>" + (editMode ? "Edit Packages" : "View Packages") + "</h2>"
+    + renderFilterBar([["","All"],["ACTIVE","Active"],["DISABLED","Disabled"]], "<button type='button' class='green' onclick=\\"openAdminPage('pkg_create')\\">+ New Package</button>")
+    + renderBulkBar("PACKAGES", ["DELETE","PERM_DELETE","EXPORT"])
+    + "<div class='table-wrap'><table><thead><tr><th><input id='chkSelectAll' type='checkbox' onchange='toggleSelectAllRows(this.checked)'></th><th>Package Name</th><th>Duration</th><th>Price</th><th>Status</th><th>Updated Date</th><th>Actions</th></tr></thead><tbody>" + rows + "</tbody></table></div>"
+    + renderPager(d.pagination) + "</div>";
+  cachedPlans = d.packages || [];
+  updateBulkCount();
+}
+
+function openEditPackageModal(id){
+  const p = cachedPlans.find(function(x){ return x.id === id; });
+  if(!p) return;
+  openRecordModal("Edit Package — " + p.name, ""
+    + "<label>Package Name</label><input id='edPkgName' value='" + esc(p.name) + "'>"
+    + "<label>Duration (Days)</label><input id='edPkgDays' type='number' min='1' value='" + p.durationDays + "'>"
+    + "<label>Price</label><input id='edPkgPrice' type='number' min='0' value='" + p.price + "'>"
+    + "<label>Currency</label><select id='edPkgCurr'><option value='INR'" + (p.currency==="INR"?" selected":"") + ">INR (₹)</option><option value='USD'" + (p.currency==="USD"?" selected":"") + ">USD ($)</option></select>"
+    + "<label>Description</label><input id='edPkgDesc' value='" + esc(p.description || "") + "'>"
+    + "<label><input id='edPkgAct' type='checkbox'" + (p.active ? " checked" : "") + "> Enabled</label><br>"
+    + "<button type='button' class='green' onclick=\\"saveEditedPackage('" + esc(id) + "')\\">Save Changes</button>");
+}
+
+async function saveEditedPackage(id){
+  await request("/admin/packages", "POST", {
+    id: id, name: $("edPkgName").value.trim(), durationDays: Number($("edPkgDays").value),
+    price: Number($("edPkgPrice").value), currency: $("edPkgCurr").value,
+    description: $("edPkgDesc").value.trim(), active: $("edPkgAct").checked
+  });
+  closeRecordModal(); showToast("Package updated"); renderAdminPage();
+}
+
+async function togglePkgActive(id, active){
+  await request("/admin/packages/status", "POST", { id: id, active: active });
+  showToast(active ? "Package enabled" : "Package disabled"); renderAdminPage();
+}
+
+async function renderPackageHistoryPage(target){
+  const q = buildListQuery();
+  const d = await request("/admin/packages/history?" + q.toString());
+  const rows = (d.history || []).map(function(h){
+    return "<tr><td><b>" + esc(h.package_name) + "</b></td><td>" + esc(h.action) + "</td><td>" + fmtCurr(h.currency) + h.price + " / " + h.duration_days + "d</td><td>" + esc(h.actor) + "</td><td>" + esc((h.created_at || "").slice(0,19).replace("T"," ")) + "</td></tr>";
+  }).join("") || "<tr><td colspan='5' class='muted'>No package history yet.</td></tr>";
+  target.innerHTML = "<div class='panel'><h2>Package History</h2>" + renderFilterBar([])
+    + "<div class='table-wrap'><table><thead><tr><th>Package</th><th>Action</th><th>Snapshot</th><th>Actor</th><th>Date</th></tr></thead><tbody>" + rows + "</tbody></table></div>"
+    + renderPager(d.pagination) + "</div>";
+}
+
+async function renderPaymentsPage(target){
+  const q = buildListQuery();
+  if(currentAdminPage === "pay_requests") q.set("view", "requests");
+  else if(currentAdminPage === "pay_tx") q.set("view", "transactions");
+  else if(currentAdminPage === "pay_ai") q.set("view", "ai");
+  else if(currentAdminPage === "pay_history") q.set("view", "history");
+  else if(currentAdminPage === "pay_rejected") q.set("view", "rejected");
+
+  const d = await request("/admin/purchases?" + q.toString());
+  const isAiPage = currentAdminPage === "pay_ai";
+  const rows = (d.purchases || []).map(function(p){
+    const id = esc(p.orderId);
+    if(isAiPage){
+      return "<tr><td><input type='checkbox' class='row-chk' data-id='" + id + "' onchange='toggleRowSel(this.dataset.id,this.checked)'></td>"
+        + "<td><b>" + id + "</b><div class='muted'>" + esc(p.customerRef || p.deviceId) + "</div></td>"
+        + "<td>" + esc(p.packageName) + "<br><b>" + fmtCurr(p.currency) + p.amount + "</b></td>"
+        + "<td>" + esc(p.upiTxnRef || "-") + "<div class='muted'>" + esc((p.paymentDate + " " + p.paymentTime).trim() || "-") + "</div></td>"
+        + "<td>Conf: <b>" + (p.verificationConfidence || 0) + "%</b><br>Manip: <b>" + (p.manipulationScore || 0) + "%</b></td>"
+        + "<td>" + badgeFor(p.verificationResult) + "<div class='muted'>" + esc(p.generatedKeyHint || "No key") + "</div></td>"
+        + "<td style='white-space:nowrap'>"
+        + "<button type='button' onclick=\\"openAiPaymentInspector('" + id + "')\\">View AI &amp; Zoom</button>"
+        + (p.paymentStatus !== "Successful" ? "<button type='button' class='green' onclick=\\"adminOrderAction('" + id + "','APPROVE')\\">Approve</button>" : "")
+        + (p.paymentStatus !== "Rejected" ? "<button type='button' class='warn' onclick=\\"adminOrderAction('" + id + "','REJECT')\\">Reject</button>" : "")
+        + "<button type='button' class='danger' onclick=\\"runBulk('PAYMENTS','DELETE',['" + id + "'])\\">Delete</button>"
+        + "</td></tr>";
+    }
+    return "<tr><td><input type='checkbox' class='row-chk' data-id='" + id + "' onchange='toggleRowSel(this.dataset.id,this.checked)'></td>"
+      + "<td>" + esc(p.customerRef || p.deviceId) + "</td>"
+      + "<td><b>" + id + "</b></td>"
+      + "<td><b>" + fmtCurr(p.currency) + p.amount + "</b></td>"
+      + "<td>" + esc(p.upiTxnRef || "-") + "</td>"
+      + "<td>" + badgeFor(p.paymentStatus) + " " + (p.verificationResult !== "NONE" ? badgeFor(p.verificationResult) : "") + "</td>"
+      + "<td>" + esc((p.createdAt || "").slice(0,10)) + "</td>"
+      + "<td style='white-space:nowrap'>"
+      + "<button type='button' onclick=\\"openAiPaymentInspector('" + id + "')\\">View Details</button>"
+      + (p.paymentStatus !== "Successful" && p.paymentStatus !== "Cancelled" ? "<button type='button' class='green' onclick=\\"adminOrderAction('" + id + "','APPROVE')\\">Approve</button>" : "")
+      + (p.paymentStatus === "Pending" || p.verificationResult === "REVIEW REQUIRED" ? "<button type='button' class='warn' onclick=\\"adminOrderAction('" + id + "','CANCEL')\\">Cancel</button>" : "")
+      + "<button type='button' class='danger' onclick=\\"runBulk('PAYMENTS','DELETE',['" + id + "'])\\">Delete</button>"
+      + "</td></tr>";
+  }).join("") || "<tr><td colspan='8' class='muted'>No matching payment records.</td></tr>";
+
+  const headCols = isAiPage
+    ? "<th>Order / Customer</th><th>Package &amp; Amount</th><th>UTR &amp; Txn Time</th><th>AI Scores</th><th>Status &amp; Key</th><th>Actions</th>"
+    : "<th>Customer</th><th>Order ID</th><th>Amount</th><th>Transaction ID</th><th>Status</th><th>Date</th><th>Actions</th>";
+
+  target.innerHTML = "<div class='panel'><h2>" + esc(PAGE_META[currentAdminPage][1]) + "</h2>"
+    + renderFilterBar([["","All Statuses"],["Pending","Pending"],["VERIFIED","Verified"],["REVIEW REQUIRED","Review Required"],["Successful","Successful"],["Rejected","Rejected"],["Cancelled","Cancelled"],["Expired","Expired"]])
+    + renderBulkBar("PAYMENTS", ["APPROVE","REJECT","CANCEL","DELETE","PERM_DELETE","EXPORT"])
+    + "<div class='table-wrap'><table><thead><tr><th><input id='chkSelectAll' type='checkbox' onchange='toggleSelectAllRows(this.checked)'></th>" + headCols + "</tr></thead><tbody>" + rows + "</tbody></table></div>"
+    + renderPager(d.pagination) + "</div>";
+  updateBulkCount();
+}
+
+async function openAiPaymentInspector(orderId){
+  const d = await request("/admin/purchases/detail?orderId=" + encodeURIComponent(orderId));
+  const p = d.purchase;
+  const ai = d.aiAnalysis || {};
+  const ts = ai.timestampComparison || {};
+  const f = ai.forensics || {};
+  let shotHtml = "<p class='muted'>No screenshot uploaded for this order.</p>";
+  if(p.hasScreenshot){
+    const sRes = await request("/admin/purchases/screenshot?orderId=" + encodeURIComponent(orderId) + "&format=json");
+    const s = sRes.screenshot;
+    shotZoomPct = 100;
+    shotHtml = ""
+      + "<div class='toolbar'>"
+      + "<button type='button' onclick='adjustShotZoom(-25)'>Zoom Out (-)</button>"
+      + "<button type='button' onclick='adjustShotZoom(25)'>Zoom In (+)</button>"
+      + "<button type='button' class='secondary' onclick='resetShotZoom()'>Reset (100%)</button>"
+      + "<span id='shotZoomLbl' class='badge'>100%</span>"
+      + "</div>"
+      + "<div class='shot-stage'><img id='inspectorShotImg' class='shot-img' style='width:100%' src='" + esc(s.dataUrl) + "' alt='Original Screenshot'></div>"
+      + "<div class='muted' style='margin-top:4px'>Original Dimensions: " + s.width + "x" + s.height + " px | " + fmtBytes(s.byteSize) + " | SHA-256: " + esc(s.sha256Hash) + "</div>";
+  }
+  const logsHtml = (d.auditLogs || []).map(function(a){
+    return "<div class='item' style='padding:6px 9px'>[" + esc(a.created_at) + "] <b>" + esc(a.actor) + "</b> &rarr; " + esc(a.action) + (a.reason ? " (" + esc(a.reason) + ")" : "") + "</div>";
+  }).join("") || "<div class='muted'>No audit entries.</div>";
+
+  openRecordModal("AI Payment Verification — " + p.orderId, ""
+    + "<div class='grid'>"
+    + "<div class='item'><b>Customer / Device:</b> " + esc(p.customerRef || "-") + " / " + esc(p.deviceId) + "<br>"
+    + "<b>Package:</b> " + esc(p.packageName) + " (" + fmtCurr(p.currency) + p.amount + ")<br>"
+    + "<b>UTR / Txn ID:</b> " + esc(p.upiTxnRef || "-") + "<br>"
+    + "<b>Extracted Date/Time:</b> " + esc((p.paymentDate + " " + p.paymentTime).trim() || "-") + "<br>"
+    + "<b>Timestamp Comparison:</b> " + esc(ts.note || "N/A") + (ts.deltaSeconds !== null && ts.deltaSeconds !== undefined ? " (" + ts.deltaSeconds + "s)" : "") + "</div>"
+    + "<div class='item'><b>Verification Status:</b> " + badgeFor(p.verificationResult) + " | <b>Order Status:</b> " + badgeFor(p.paymentStatus) + "<br>"
+    + "<b>Confidence:</b> " + (p.verificationConfidence || 0) + "% | <b>Manipulation Score:</b> " + (p.manipulationScore || 0) + "%<br>"
+    + "<b>Forensics Indicators:</b> " + esc((ai.manipIndicators || []).join("; ") || "None detected") + "<br>"
+    + "<b>Generated Key:</b> " + esc(p.generatedKeyHint || "None")
+    + (p.generatedKeyHint ? " <button type='button' class='secondary' onclick=\\"copyKey('" + esc(p.generatedKeyHint) + "')\\">Copy</button>" : "")
+    + "</div></div>"
+    + "<div style='margin:8px 0'>"
+    + (p.paymentStatus !== "Successful" ? "<button type='button' class='green' onclick=\\"adminOrderAction('" + esc(p.orderId) + "','APPROVE')\\">Approve Manually</button>" : "")
+    + (p.paymentStatus !== "Rejected" ? "<button type='button' class='warn' onclick=\\"adminOrderAction('" + esc(p.orderId) + "','REJECT')\\">Reject Manually</button>" : "")
+    + (p.paymentStatus !== "Cancelled" ? "<button type='button' class='secondary' onclick=\\"adminOrderAction('" + esc(p.orderId) + "','CANCEL')\\">Cancel Order</button>" : "")
+    + "<button type='button' class='danger' onclick=\\"closeRecordModal();runBulk('PAYMENTS','DELETE',['" + esc(p.orderId) + "'])\\">Delete</button>"
+    + "</div>"
+    + shotHtml
+    + "<h4 style='margin-top:12px'>Audit Trail</h4>" + logsHtml);
+}
+
+function adjustShotZoom(delta){
+  shotZoomPct = Math.max(50, Math.min(400, shotZoomPct + delta));
+  const img = $("inspectorShotImg");
+  if(img) img.style.width = shotZoomPct + "%";
+  if($("shotZoomLbl")) $("shotZoomLbl").textContent = shotZoomPct + "%";
+}
+function resetShotZoom(){ shotZoomPct = 100; adjustShotZoom(0); }
+
+async function adminOrderAction(orderId, action){
+  let upiTxnRef = "";
+  if(action === "APPROVE"){
+    upiTxnRef = prompt("Confirm or enter UPI UTR / Transaction ID (blank to keep existing):") || "";
+  }
+  const reason = prompt("Reason / Admin note for audit log:") || "";
+  await request("/admin/purchases/decision", "POST", { orderId: orderId, action: action, reason: reason.trim(), upiTxnRef: upiTxnRef.trim() });
+  closeRecordModal();
+  showToast("Order " + orderId + " updated (" + action + ")");
+  renderAdminPage();
+}
+
+let uploadTargetSlot = "ULTRA_LOADER";
+function openAddFileForm(slot){
+  uploadTargetSlot = slot || "ULTRA_LOADER";
+  openAdminPage("app_upload");
+}
+
+function previewSelectedFilesInfo(){
+  const files = Array.from($("apkFile")?.files || []);
+  const info = $("apkSelInfo");
+  if(!info) return;
+  if(!files.length){ info.textContent = "No files selected."; return; }
+  const total = files.reduce(function(acc, f){ return acc + (f.size || 0); }, 0);
+  info.textContent = files.length + " file(s) selected (" + fmtBytes(total) + "): " + files.map(function(f){ return f.name; }).join(", ");
+  if(files.length === 1 && $("apkDisplayName") && !$("apkDisplayName").value.trim()){
+    $("apkDisplayName").value = files[0].name.replace(/\\.[^/.]+$/, "");
+  }
+  if($("apkFileTypePreview")){
+    const exts = files.map(function(f){ const p = f.name.split("."); return p.length > 1 ? "." + p.pop().toUpperCase() : "FILE"; });
+    $("apkFileTypePreview").value = exts.join(", ");
+  }
+}
+
+async function renderAppsPage(target){
+  if(currentAdminPage === "app_upload"){
+    target.innerHTML = "<div class='panel'><h2>Add / Upload Application Files (+)</h2>"
+      + "<p class='muted'>Upload unlimited files separately into <b>ULTRA LOADER</b> or <b>VPN APP</b>. Supports APKs, images (PNG/JPG/WEBP), videos (MP4/WEBM/MOV), documents (PDF/TXT/DOC/DOCX), ZIP/archives, and other safe files. Existing files are never overwritten when adding new files.</p>"
+      + "<div class='grid'>"
+      + "<div><label>Target Application Section</label><select id='apkSlot'><option value='ULTRA_LOADER'" + (uploadTargetSlot === "ULTRA_LOADER" ? " selected" : "") + ">ULTRA LOADER</option><option value='VPN_APP'" + (uploadTargetSlot === "VPN_APP" ? " selected" : "") + ">VPN APP</option></select></div>"
+      + "<div><label>File Display Name (Admin Title)</label><input id='apkDisplayName' placeholder='e.g. Ultra Loader v3 APK / Setup Guide PDF'></div>"
+      + "<div><label>File Selection (Single or Multiple)</label><input id='apkFile' type='file' multiple onchange='previewSelectedFilesInfo()'></div>"
+      + "<div><label>Detected File Type(s)</label><input id='apkFileTypePreview' readonly placeholder='Auto-detected on selection'></div>"
+      + "<div><label>Version (Optional)</label><input id='apkVersion' placeholder='e.g. 2.4.0 (optional)'></div>"
+      + "<div><label>Version Code (Optional)</label><input id='apkCode' type='number' min='1' value='1'></div>"
+      + "</div>"
+      + "<label>File Description (Optional)</label><textarea id='apkNotes' placeholder='Describe what this file is for, changelog, or install notes...'></textarea>"
+      + "<p id='apkSelInfo' class='muted'>Select one or multiple files to upload.</p>"
+      + "<label><input id='apkPublish' type='checkbox' checked> Publish to Customer Download Area immediately (keeps existing published files)</label>"
+      + "<label><input id='apkDlEnabled' type='checkbox' checked> Enable Customer Download</label><br>"
+      + "<div id='apkProgWrap' class='progress-track hidden'><div id='apkProgBar' class='progress-fill'></div></div>"
+      + "<button id='apkUploadBtn' type='button' class='green' onclick='uploadAppFiles()'>Save &amp; Upload File(s)</button> "
+      + "<button type='button' class='secondary' onclick=\\"openAdminPage(uploadTargetSlot==='VPN_APP'?'app_vpnapp':'app_ultraloader')\\">Back to App File List</button>"
+      + "<pre id='apkUploadMsg' class='msg'></pre></div>";
+    return;
+  }
+
+  const q = buildListQuery();
+  let fixedSlot = "";
+  if(currentAdminPage === "app_ultraloader") fixedSlot = "ULTRA_LOADER";
+  if(currentAdminPage === "app_vpnapp") fixedSlot = "VPN_APP";
+  if(fixedSlot) q.set("slot", fixedSlot);
+  if(currentAdminPage === "app_published") q.set("publishedOnly", "1");
+
+  const d = await request("/admin/apps?" + q.toString());
+  const rows = (d.releases || []).map(function(r){
+    const id = esc(r.id);
+    const dlUrl = "/api/apps/download?releaseId=" + encodeURIComponent(r.id);
+    const inlineBtn = isPreviewableFile(r.mimeType, r.fileName)
+      ? "<button type='button' class='secondary' onclick=\\"previewAppFileModal('" + id + "','" + esc(r.displayName || r.fileName) + "','" + esc(r.mimeType) + "','" + esc(r.fileName) + "',true)\\">Preview</button>"
+      : "";
+    return "<tr><td><input type='checkbox' class='row-chk' data-id='" + id + "' onchange='toggleRowSel(this.dataset.id,this.checked)'></td>"
+      + "<td><span class='badge'>" + esc(r.appName) + "</span></td>"
+      + "<td><b>" + esc(r.displayName || r.fileName) + "</b><br><span class='muted'>" + esc(r.fileName) + (r.releaseNotes ? " &mdash; " + esc(r.releaseNotes) : "") + "</span></td>"
+      + "<td>" + esc(r.fileType || r.mimeType) + (r.versionNumber ? "<br><span class='muted'>v" + esc(r.versionNumber) + "</span>" : "") + "</td>"
+      + "<td>" + fmtBytes(r.fileSize) + "</td>"
+      + "<td>" + esc((r.releasedAt || r.createdAt || "").slice(0, 10)) + "</td>"
+      + "<td>" + badgeFor(r.isPublished ? "PUBLISHED" : "UNPUBLISHED") + " " + (r.downloadEnabled ? "<span class='badge badge-ok'>DL ON</span>" : "<span class='badge badge-err'>DL OFF</span>") + "</td>"
+      + "<td style='white-space:nowrap'>"
+      + inlineBtn
+      + "<a class='btn' href='" + dlUrl + "' download='" + esc(r.fileName) + "'>Download</a>"
+      + "<button type='button' class='secondary' onclick=\\"openEditAppModal('" + id + "')\\">Edit</button>"
+      + "<button type='button' class='secondary' onclick=\\"openReplaceAppModal('" + id + "','" + esc(r.displayName || r.fileName) + "')\\">Replace File</button>"
+      + "<button type='button' class='" + (r.isPublished ? "warn" : "green") + "' onclick=\\"appReleaseAction('" + id + "','" + (r.isPublished ? "UNPUBLISH" : "PUBLISH") + "')\\">" + (r.isPublished ? "Unpublish" : "Publish") + "</button>"
+      + "<button type='button' class='secondary' onclick=\\"appReleaseAction('" + id + "','TOGGLE_DL'," + (!r.downloadEnabled) + ")\\">" + (r.downloadEnabled ? "Disable DL" : "Enable DL") + "</button>"
+      + "<button type='button' class='danger' onclick=\\"runBulk('APPS','DELETE',['" + id + "'])\\">Delete</button>"
+      + "</td></tr>";
+  }).join("") || "<tr><td colspan='8' class='muted'>No files uploaded in this view yet. Click + ADD FILE (+) to upload.</td></tr>";
+
+  window.__lastAppReleases = d.releases || [];
+  const addSlot = fixedSlot || "ULTRA_LOADER";
+  const slotBtns = fixedSlot
+    ? "<button type='button' class='green' onclick=\\"openAddFileForm('" + addSlot + "')\\">+ ADD FILE (+)</button>"
+    : "<button type='button' class='green' onclick=\\"openAddFileForm('ULTRA_LOADER')\\">+ ADD TO ULTRA LOADER</button><button type='button' class='green' onclick=\\"openAddFileForm('VPN_APP')\\">+ ADD TO VPN APP</button>";
+
+  const slotFilterOpts = fixedSlot ? [] : [["","All Apps"],["ULTRA_LOADER","ULTRA LOADER"],["VPN_APP","VPN APP"]];
+
+  target.innerHTML = "<div class='panel'><h2>" + esc(PAGE_META[currentAdminPage][1]) + "</h2>"
+    + renderFilterBar(slotFilterOpts, slotBtns)
+    + renderBulkBar("APPS", ["DELETE","PERM_DELETE","EXPORT"])
+    + "<div class='table-wrap'><table><thead><tr><th><input id='chkSelectAll' type='checkbox' onchange='toggleSelectAllRows(this.checked)'></th><th>App</th><th>Display Name &amp; File</th><th>Type / Version</th><th>Size</th><th>Upload Date</th><th>Status</th><th>Actions</th></tr></thead><tbody>" + rows + "</tbody></table></div>"
+    + renderPager(d.pagination) + "</div>";
+  updateBulkCount();
+}
+
+function uploadSingleXhr(form, onProgress){
+  return new Promise(function(resolve, reject){
+    const xhr = new XMLHttpRequest();
+    xhr.open("POST", "/api/admin/apps/upload");
+    xhr.setRequestHeader("Authorization", "Bearer " + token);
+    xhr.upload.onprogress = function(ev){ if(ev.lengthComputable && onProgress) onProgress(ev.loaded, ev.total); };
+    xhr.onload = function(){
+      let d = {};
+      try{ d = JSON.parse(xhr.responseText || "{}"); }catch{ d = { error: "Invalid server response" }; }
+      if(xhr.status >= 200 && xhr.status < 300 && d.ok) resolve(d);
+      else reject(new Error(d.error || ("Upload failed (" + xhr.status + ")")));
+    };
+    xhr.onerror = function(){ reject(new Error("Network upload error")); };
+    xhr.send(form);
+  });
+}
+
+async function uploadAppFiles(){
+  const files = Array.from($("apkFile")?.files || []);
+  const msg = $("apkUploadMsg");
+  if(!files.length){ msg.textContent = "Select at least one file first."; return; }
+  const btn = $("apkUploadBtn");
+  const progWrap = $("apkProgWrap"), progBar = $("apkProgBar");
+  if(btn) btn.disabled = true;
+  progWrap.classList.remove("hidden"); progBar.style.width = "5%";
+  const appSlot = $("apkSlot").value;
+  uploadTargetSlot = appSlot;
+  const baseDisplay = ($("apkDisplayName")?.value || "").trim();
+  const versionNumber = ($("apkVersion")?.value || "").trim();
+  const versionCode = $("apkCode")?.value || "1";
+  const releaseNotes = ($("apkNotes")?.value || "").trim();
+  const publish = $("apkPublish")?.checked ? "true" : "false";
+  const downloadEnabled = $("apkDlEnabled")?.checked ? "true" : "false";
+
+  const results = [];
+  let failCount = 0;
+  for(let i = 0; i < files.length; i++){
+    const f = files[i];
+    msg.textContent = "Uploading file " + (i + 1) + " of " + files.length + ": " + f.name + "...";
+    const displayName = files.length === 1
+      ? (baseDisplay || f.name.replace(/\\.[^/.]+$/, ""))
+      : (baseDisplay ? (baseDisplay + " - " + f.name) : f.name.replace(/\\.[^/.]+$/, ""));
+    const form = new FormData();
+    form.append("appSlot", appSlot);
+    form.append("displayName", displayName);
+    form.append("versionNumber", versionNumber);
+    form.append("versionCode", versionCode);
+    form.append("releaseNotes", releaseNotes);
+    form.append("publish", publish);
+    form.append("downloadEnabled", downloadEnabled);
+    form.append("file", f, f.name);
+    try{
+      const d = await uploadSingleXhr(form, function(loaded, total){
+        const pct = Math.round(((i + loaded / Math.max(1, total)) / files.length) * 100);
+        progBar.style.width = Math.min(98, Math.max(5, pct)) + "%";
+      });
+      const rec = d.release || (d.releases && d.releases[0]);
+      results.push("OK: " + (rec ? (rec.displayName + " (" + fmtBytes(rec.fileSize) + ")") : f.name));
+    }catch(err){
+      failCount++;
+      results.push("ERROR (" + f.name + "): " + err.message);
+    }
+  }
+  progBar.style.width = "100%";
+  if(btn) btn.disabled = false;
+  msg.textContent = results.join("\\n");
+  if(failCount === 0){
+    showToast(files.length + " file(s) uploaded to " + (appSlot === "VPN_APP" ? "VPN APP" : "ULTRA LOADER"));
+    loadCustomerApps();
+  }else{
+    showToast("Upload finished with " + failCount + " error(s)");
+  }
+}
+
+function openEditAppModal(id){
+  const rec = (window.__lastAppReleases || []).find(function(x){ return x.id === id; });
+  if(!rec) return;
+  openRecordModal("Edit File Details", ""
+    + "<label>Display Name</label><input id='editAppName' value='" + esc(rec.displayName || rec.fileName) + "'>"
+    + "<label>Description / Notes</label><textarea id='editAppDesc'>" + esc(rec.releaseNotes || "") + "</textarea>"
+    + "<label>Version (Optional)</label><input id='editAppVer' value='" + esc(rec.versionNumber || "") + "'>"
+    + "<button type='button' class='green' onclick=\\"saveEditAppFile('" + esc(id) + "')\\">Save Changes</button>");
+}
+
+async function saveEditAppFile(id){
+  await request("/admin/apps/update", "POST", {
+    id: id,
+    displayName: $("editAppName").value.trim(),
+    releaseNotes: $("editAppDesc").value.trim(),
+    versionNumber: $("editAppVer").value.trim()
+  });
+  closeRecordModal();
+  showToast("File metadata updated");
+  renderAdminPage();
+}
+
+function openReplaceAppModal(id, title){
+  openRecordModal("Replace Uploaded File", ""
+    + "<p class='muted'>Replace binary file for <b>" + esc(title) + "</b>. Existing record, metadata, and other uploaded files remain intact.</p>"
+    + "<label>Select New File</label><input id='repAppFile' type='file'>"
+    + "<button type='button' class='green' onclick=\\"submitReplaceAppFile('" + esc(id) + "')\\">Upload &amp; Replace File</button>"
+    + "<p id='repAppMsg' class='msg'></p>");
+}
+
+async function submitReplaceAppFile(id){
+  const file = $("repAppFile")?.files?.[0];
+  const msg = $("repAppMsg");
+  if(!file){ msg.textContent = "Select a replacement file."; return; }
+  msg.textContent = "Uploading replacement...";
+  const form = new FormData();
+  form.append("id", id);
+  form.append("file", file, file.name);
+  const r = await fetch("/api/admin/apps/replace", {
+    method: "POST",
+    headers: { "Authorization": "Bearer " + token },
+    body: form
+  });
+  const d = await r.json();
+  if(!r.ok || !d.ok){ msg.textContent = d.error || "Replace failed"; return; }
+  closeRecordModal();
+  showToast("File replaced successfully");
+  renderAdminPage();
+}
+
+async function previewAppFileModal(id, title, mime, fileName, isAdminMode){
+  const dlUrl = "/api/apps/download?releaseId=" + encodeURIComponent(id);
+  const m = String(mime || "").toLowerCase();
+  const inlineUrl = dlUrl + "&inline=1" + (isAdminMode && token ? ("&token=" + encodeURIComponent(token)) : "");
+  let body = "";
+  if(m.indexOf("image/") === 0){
+    body = "<img src='" + inlineUrl + "' style='max-width:100%;max-height:70vh;border-radius:8px;display:block;margin:auto'>";
+  }else if(m.indexOf("video/") === 0){
+    body = "<video controls style='width:100%;max-height:70vh;border-radius:8px' src='" + inlineUrl + "'></video>";
+  }else if(m === "application/pdf"){
+    body = "<iframe style='width:100%;height:70vh;border:0;border-radius:8px;background:#fff' src='" + inlineUrl + "'></iframe>";
+  }else if(m.indexOf("text/") === 0 || m === "application/json"){
+    try{
+      const resp = await fetch(inlineUrl, isAdminMode && token ? { headers: { "Authorization": "Bearer " + token } } : {});
+      const txt = await resp.text();
+      body = "<pre style='max-height:65vh;overflow:auto'>" + esc(txt.slice(0, 20000)) + "</pre>";
+    }catch{ body = "<p class='muted'>Preview failed; use Download.</p>"; }
+  }else{
+    body = "<p class='muted'>Inline preview not available for " + esc(fileName) + ". Use Download below.</p>";
+  }
+  openRecordModal("File Preview: " + title, body + "<div style='margin-top:10px'><a class='btn green' href='" + dlUrl + "' download='" + esc(fileName) + "'>Download File</a></div>");
+}
+
+async function appReleaseAction(id, action, downloadEnabled){
+  await request("/admin/apps/action", "POST", { id: id, action: action, downloadEnabled: downloadEnabled });
+  showToast("Application file updated"); renderAdminPage();
+}
+
+async function renderCustomersPage(target){
+  const q = buildListQuery();
+  const d = await request("/admin/customers?" + q.toString());
+  const rows = (d.customers || []).map(function(c){
+    return "<tr><td><b>" + esc(c.customerName || c.deviceId) + "</b></td><td>" + esc(c.deviceId) + "</td><td>" + (c.orderCount || 0) + "</td><td>" + (c.keyCount || 0) + "</td><td>₹" + (c.totalSpent || 0) + "</td><td>" + esc((c.lastSeen || "").slice(0,19).replace("T"," ")) + "</td></tr>";
+  }).join("") || "<tr><td colspan='6' class='muted'>No customers found.</td></tr>";
+  target.innerHTML = "<div class='panel'><h2>All Customers</h2>" + renderFilterBar([])
+    + "<div class='table-wrap'><table><thead><tr><th>Customer</th><th>Primary Device ID</th><th>Orders</th><th>Keys</th><th>Paid Total</th><th>Last Activity</th></tr></thead><tbody>" + rows + "</tbody></table></div>"
+    + renderPager(d.pagination) + "</div>";
+}
+
+async function renderDevicesPage(target){
+  const q = buildListQuery();
+  const d = await request("/admin/devices?" + q.toString());
+  const rows = (d.devices || []).map(function(x){
+    return "<tr><td><b>" + esc(x.device_id) + "</b></td><td>" + esc((x.device_name + " " + x.device_model).trim() || "-") + "</td><td>" + esc(x.key_hint || "-") + "</td><td>" + esc(x.os_version || "-") + "</td><td>" + esc((x.last_seen || "").slice(0,19).replace("T"," ")) + "</td></tr>";
+  }).join("") || "<tr><td colspan='5' class='muted'>No connected devices.</td></tr>";
+  target.innerHTML = "<div class='panel'><h2>Device Management</h2>" + renderFilterBar([])
+    + "<div class='table-wrap'><table><thead><tr><th>Device ID</th><th>Device</th><th>Activation Key</th><th>OS</th><th>Last Seen</th></tr></thead><tbody>" + rows + "</tbody></table></div>"
+    + renderPager(d.pagination) + "</div>";
+}
+
+async function renderSubadminsPage(target){
+  const d = await request("/admin/subadmins");
+  cachedSubs = d.subadmins || [];
+  const rows = cachedSubs.map(function(s){
+    return "<tr><td><b>" + esc(s.username) + "</b></td><td>$" + s.balance + "</td><td>" + s.total_keys + " (" + s.active_keys + " active)</td><td>" + badgeFor(s.active ? "ACTIVE" : "DISABLED") + "</td><td style='white-space:nowrap'>"
+      + "<button type='button' onclick=\\"subWalletOp('" + s.id + "','add')\\">+ Balance</button>"
+      + "<button type='button' class='secondary' onclick=\\"subWalletOp('" + s.id + "','deduct')\\">- Deduct</button>"
+      + "<button type='button' class='warn' onclick=\\"toggleSubAct('" + s.id + "'," + (!s.active) + ")\\">" + (s.active ? "Disable" : "Enable") + "</button>"
+      + "<button type='button' class='danger' onclick=\\"delSub('" + s.id + "')\\">Delete</button></td></tr>";
+  }).join("") || "<tr><td colspan='5' class='muted'>No subadmins.</td></tr>";
+  target.innerHTML = "<div class='panel'><h2>Sub Admin Management</h2>"
+    + "<div class='grid'><input id='newuser' placeholder='New subadmin username'><input id='newpass' type='password' placeholder='Password (8+ chars)'><button type='button' class='green' onclick='createSub()'>Create Subadmin</button></div><p id='submsg' class='msg'></p>"
+    + "<div class='table-wrap'><table><thead><tr><th>Username</th><th>Balance</th><th>Keys</th><th>Status</th><th>Actions</th></tr></thead><tbody>" + rows + "</tbody></table></div></div>";
+}
+async function createSub(){
+  try{ await request("/admin/subadmins", "POST", { username: $("newuser").value, password: $("newpass").value }); showToast("Subadmin created"); renderAdminPage(); }catch(e){ alert(e.message); }
+}
+async function subWalletOp(id, type){
+  const amt = Number(prompt("Amount in USD:")); if(!Number.isInteger(amt) || amt < 1) return;
+  const note = prompt("Note (optional):") || "";
+  await request("/admin/subadmins/balance", "POST", { subadminId: id, type: type, amount: amt, note: note, requestId: crypto.randomUUID() });
+  renderAdminPage();
+}
+async function toggleSubAct(id, active){ await request("/admin/subadmins/status", "POST", { subadminId: id, active: active }); renderAdminPage(); }
+async function delSub(id){ if(!confirm("Delete subadmin?")) return; await request("/admin/subadmins/delete", "POST", { subadminId: id }); renderAdminPage(); }
+
+async function renderLogsPage(target, title){
+  const q = buildListQuery();
+  const d = await request("/admin/activity-logs?" + q.toString());
+  const rows = (d.logs || []).map(function(l){
+    return "<tr><td><b>" + esc(l.module) + "</b></td><td>" + esc(l.action) + "</td><td>" + esc(l.actor) + "</td><td>" + esc(l.summary) + "</td><td>" + esc((l.created_at || "").slice(0,19).replace("T"," ")) + "</td></tr>";
+  }).join("") || "<tr><td colspan='5' class='muted'>No activity logs yet.</td></tr>";
+  target.innerHTML = "<div class='panel'><h2>" + esc(title) + "</h2>" + renderFilterBar([])
+    + "<div class='table-wrap'><table><thead><tr><th>Module</th><th>Action</th><th>Actor</th><th>Summary</th><th>Date</th></tr></thead><tbody>" + rows + "</tbody></table></div>"
+    + renderPager(d.pagination) + "</div>";
+}
+
+async function renderDeletedRecordsPage(target){
+  const q = buildListQuery();
+  const d = await request("/admin/deleted-records?" + q.toString());
+  const items = d.records || [];
+  const rows = items.map(function(r){
+    const tok = esc(r.entityType + ":" + r.id);
+    return "<tr><td><input type='checkbox' class='row-chk' data-id='" + tok + "' onchange='toggleRowSel(this.dataset.id,this.checked)'></td>"
+      + "<td><span class='badge'>" + esc(r.entityType) + "</span></td><td><b>" + esc(r.label) + "</b></td><td>" + esc(r.detail) + "</td><td>" + esc((r.deletedAt || "").slice(0,19).replace("T"," ")) + "</td>"
+      + "<td style='white-space:nowrap'>"
+      + "<button type='button' class='green' onclick=\\"restoreOneDeleted('" + esc(r.entityType) + "','" + esc(r.id) + "')\\">Restore</button>"
+      + "<button type='button' class='danger' onclick=\\"confirmPermDelete('" + esc(r.entityType) + "',['" + esc(r.id) + "'])\\">Permanent Delete</button></td></tr>";
+  }).join("") || "<tr><td colspan='6' class='muted'>Trash is empty — no deleted records.</td></tr>";
+  target.innerHTML = "<div class='panel'><h2>Deleted Records</h2><p class='muted'>Deleted items stay completely hidden from active lists. Restore or permanently delete eligible records below.</p>"
+    + renderFilterBar([["","All Types"],["KEYS","Activation Keys"],["PAYMENTS","Payment Orders"],["PACKAGES","Packages"],["APPS","App Releases"],["KEY_REQUESTS","Key Requests"]])
+    + "<div class='table-wrap'><table><thead><tr><th><input id='chkSelectAll' type='checkbox' onchange='toggleSelectAllRows(this.checked)'></th><th>Type</th><th>Record</th><th>Details</th><th>Deleted At</th><th>Actions</th></tr></thead><tbody>" + rows + "</tbody></table></div>"
+    + renderPager(d.pagination) + "</div>";
+}
+
+async function restoreOneDeleted(entityType, id){
+  await request("/admin/bulk", "POST", { entityType: entityType, action: "RESTORE", ids: [id] });
+  showToast("Record restored"); renderAdminPage();
+}
+
+async function renderSystemSettingsPage(target){
+  const s = await request("/admin/settings/system");
+  const cfg = s.settings || {};
+  target.innerHTML = "<div class='panel'><h2>System Settings &amp; AI Verification Config</h2>"
+    + "<div class='grid'>"
+    + "<div><label>AI Verification Confidence Threshold (%)</label><input id='setConf' type='number' min='40' max='99' value='" + esc(cfg.ai_confidence_threshold || 75) + "'></div>"
+    + "<div><label>Payment Timestamp Tolerance (seconds)</label><input id='setTol' type='number' min='30' max='900' value='" + esc(cfg.payment_time_tolerance_sec || 120) + "'></div>"
+    + "<div><label>Legacy Global Key Price</label><input id='setKeyPrice' type='number' min='0' value='" + esc(cfg.key_price || 200) + "'></div>"
+    + "</div>"
+    + "<button type='button' class='green' onclick='saveSystemSettings()'>Save System Settings</button>"
+    + "<p id='sysSetMsg' class='msg'></p></div>";
+}
+async function saveSystemSettings(){
+  await request("/admin/settings/system", "POST", {
+    aiConfidenceThreshold: Number($("setConf").value),
+    paymentTimeToleranceSec: Number($("setTol").value),
+    keyPrice: Number($("setKeyPrice").value)
+  });
+  showToast("System settings saved");
+  if($("sysSetMsg")) $("sysSetMsg").textContent = "Saved successfully.";
+}
+
+// ==========================================
+// SUBADMIN HELPER FUNCTIONS (PRESERVED)
+// ==========================================
+function toggleSubMode(){
+  const m = $("smode").value;
+  $("splanSelect").classList.toggle("hidden", m !== "plan");
+  $("scustomDurBox").classList.toggle("hidden", m !== "duration");
+  $("sexpiry").classList.toggle("hidden", m !== "expiry");
+}
+async function loadWallet(){
+  const d = await request("/subadmin/me");
+  cachedPlans = d.plans || [];
+  $("wallet").textContent = "User: " + d.username + " | Available Balance: $" + d.balance;
+  $("subPlansBanner").textContent = "Server Pricing: " + (cachedPlans.map(function(p){ return p.name + " $" + p.price; }).join(" • ") || "None");
+  if($("splanSelect")) $("splanSelect").innerHTML = cachedPlans.map(function(p){ return "<option value='" + esc(p.id) + "'>" + esc(p.name) + " — $" + p.price + "</option>"; }).join("") || "<option value=''>No plans</option>";
+}
+async function loadSubKeys(){
+  const d = await request("/subadmin/keys");
+  $("subkeys").innerHTML = (d.keys || []).map(function(k){
+    return "<div class='item'><b>" + esc(k.key_hint) + "</b> | Status: <b>" + esc(k.status) + "</b> | Devices: " + k.device_count + "/" + k.max_devices + " | Expiry: " + esc(k.expires_at) + "<br>"
+      + "<button type='button' class='secondary' onclick=\\"copyKey('" + esc(k.key_hint) + "')\\">COPY KEY</button>"
+      + "<button type='button' onclick=\\"subKeyStatus('" + esc(k.key_hint) + "',true)\\">Disable</button>"
+      + "<button type='button' onclick=\\"subKeyStatus('" + esc(k.key_hint) + "',false)\\">Enable</button>"
+      + "<button type='button' class='danger' onclick=\\"subDeleteKey('" + esc(k.key_hint) + "')\\">Delete</button></div>";
+  }).join("") || "No keys";
+}
+async function makeSubKey(){
+  try{
+    const m = $("smode").value;
+    let body = { requestId: crypto.randomUUID(), customSuffix: $("scustomSuffix").value.trim() };
+    if(m === "plan") body.planId = $("splanSelect").value;
+    else if(m === "expiry") body.expiresAt = new Date($("sexpiry").value).toISOString();
+    else body.durationMinutes = Number($("sdays").value)*1440 + Number($("shours").value)*60 + Number($("sminutes").value);
+    const d = await request("/subadmin/keys/generate", "POST", body);
+    $("snewkey").textContent = d.key + "\\nPlan: " + d.planName + "\\nExpires: " + d.expiresAt;
+    $("smsg").textContent = "Key created";
+    await Promise.all([loadWallet(), loadSubKeys(), loadMyTx()]);
+  }catch(e){ $("smsg").textContent = e.message; }
+}
+async function subKeyStatus(key, revoked){ await request("/subadmin/keys/status", "POST", { key: key, revoked: revoked }); await loadSubKeys(); }
+async function subDeleteKey(key){ if(!confirm("Delete key?")) return; await request("/subadmin/keys/delete", "POST", { key: key }); await loadSubKeys(); }
+async function loadMyTx(){ const d = await request("/subadmin/wallet/transactions"); $("mytx").innerHTML = (d.transactions || []).map(function(t){ return "<div class='item'><b>" + esc(t.type) + "</b> | $" + t.amount + " | " + esc(t.created_at) + "</div>"; }).join("") || "No transactions"; }
+async function loadMyKeyTx(){ const d = await request("/subadmin/key-transactions"); $("mytx").innerHTML = (d.transactions || []).map(function(t){ return "<div class='item'><b>" + esc(t.action_type) + "</b> | " + esc(t.key_hint) + " | $" + t.charged_amount + "</div>"; }).join("") || "No key transactions"; }
+
+// ==========================================
+// PURE-JS QR CODE SVG ENCODER (Byte Mode, ECC L, V1-V11)
+// ==========================================
+const QR_GF_EXP = new Uint8Array(512);
+const QR_GF_LOG = new Uint8Array(256);
+(function(){
+  let x = 1;
+  for(let i = 0; i < 255; i++){
+    QR_GF_EXP[i] = x; QR_GF_LOG[x] = i; x <<= 1; if(x & 256) x ^= 0x11d;
+  }
+  for(let i = 255; i < 512; i++) QR_GF_EXP[i] = QR_GF_EXP[i - 255];
+})();
+function qrGfMul(a, b){ return (a === 0 || b === 0) ? 0 : QR_GF_EXP[QR_GF_LOG[a] + QR_GF_LOG[b]]; }
+function qrRsGenPoly(ecLen){
+  let p = [1];
+  for(let i = 0; i < ecLen; i++){
+    const next = new Array(p.length + 1).fill(0), root = QR_GF_EXP[i];
+    for(let j = 0; j < p.length; j++){ next[j] ^= p[j]; next[j + 1] ^= qrGfMul(p[j], root); }
+    p = next;
+  }
+  return p;
+}
+function qrRsEncode(data, ecLen){
+  const gen = qrRsGenPoly(ecLen), res = new Uint8Array(data.length + ecLen);
+  res.set(data);
+  for(let i = 0; i < data.length; i++){
+    const coef = res[i];
+    if(coef !== 0){ for(let j = 0; j < gen.length; j++) res[i + j] ^= qrGfMul(gen[j], coef); }
+  }
+  return res.slice(data.length);
+}
+const QR_SPEC_L = [
+  null,
+  [1,19,7,1,19,0,0,[]],[2,34,10,1,34,0,0,[6,18]],[3,55,15,1,55,0,0,[6,22]],
+  [4,80,20,1,80,0,0,[6,26]],[5,108,26,1,108,0,0,[6,30]],[6,136,18,2,68,0,0,[6,34]],
+  [7,156,20,2,78,0,0,[6,22,38]],[8,194,24,2,97,0,0,[6,24,42]],[9,232,30,2,116,0,0,[6,26,46]],
+  [10,274,18,2,68,2,69,[6,28,50]],[11,324,20,4,81,0,0,[6,30,54]]
+];
+function encodeQrCodeMatrix(text){
+  const bytes = new TextEncoder().encode(String(text || ""));
+  let spec = QR_SPEC_L[11];
+  for(let v = 1; v < QR_SPEC_L.length; v++){
+    const s = QR_SPEC_L[v];
+    if(4 + (v >= 10 ? 16 : 8) + bytes.length * 8 <= s[1] * 8){ spec = s; break; }
+  }
+  const ver = spec[0], totalData = spec[1], ecPerBlock = spec[2], bits = [];
+  function pushBits(val, len){ for(let i = len - 1; i >= 0; i--) bits.push((val >> i) & 1); }
+  pushBits(4, 4);
+  const maxBytes = Math.min(bytes.length, totalData - (ver >= 10 ? 3 : 2));
+  pushBits(maxBytes, ver >= 10 ? 16 : 8);
+  for(let i = 0; i < maxBytes; i++) pushBits(bytes[i], 8);
+  for(let i = 0; i < 4 && bits.length < totalData * 8; i++) bits.push(0);
+  while(bits.length % 8 !== 0) bits.push(0);
+  const dataCW = [];
+  for(let i = 0; i < bits.length; i += 8){ let b = 0; for(let j = 0; j < 8; j++) b = (b << 1) | bits[i + j]; dataCW.push(b); }
+  let padIdx = 0; while(dataCW.length < totalData) dataCW.push((padIdx++ % 2 === 0) ? 0xec : 0x11);
+  const blocks = [], ecBlocks = []; let offset = 0;
+  for(let i = 0; i < spec[3]; i++){ const blk = Uint8Array.from(dataCW.slice(offset, offset + spec[4])); offset += spec[4]; blocks.push(blk); ecBlocks.push(qrRsEncode(blk, ecPerBlock)); }
+  for(let i = 0; i < spec[5]; i++){ const blk = Uint8Array.from(dataCW.slice(offset, offset + spec[6])); offset += spec[6]; blocks.push(blk); ecBlocks.push(qrRsEncode(blk, ecPerBlock)); }
+  const finalCW = [], maxDataLen = Math.max(spec[4], spec[6] || 0);
+  for(let i = 0; i < maxDataLen; i++) for(let b = 0; b < blocks.length; b++) if(i < blocks[b].length) finalCW.push(blocks[b][i]);
+  for(let i = 0; i < ecPerBlock; i++) for(let b = 0; b < ecBlocks.length; b++) finalCW.push(ecBlocks[b][i]);
+  const size = ver * 4 + 17, grid = Array.from({ length: size }, function(){ return new Int8Array(size); }), isFn = Array.from({ length: size }, function(){ return new Uint8Array(size); });
+  function setFn(r, c, val){ if(r >= 0 && r < size && c >= 0 && c < size){ grid[r][c] = val ? 1 : 0; isFn[r][c] = 1; } }
+  function drawFinder(r0, c0){
+    for(let dr = -1; dr <= 7; dr++) for(let dc = -1; dc <= 7; dc++){
+      const r = r0 + dr, c = c0 + dc;
+      if(r >= 0 && r < size && c >= 0 && c < size) setFn(r, c, (dr>=0&&dr<=6&&dc>=0&&dc<=6)&&(dr===0||dr===6||dc===0||dc===6||(dr>=2&&dr<=4&&dc>=2&&dc<=4)));
+    }
+  }
+  drawFinder(0,0); drawFinder(0,size-7); drawFinder(size-7,0);
+  for(let i = 8; i < size - 8; i++){ if(!isFn[6][i]) setFn(6,i,i%2===0); if(!isFn[i][6]) setFn(i,6,i%2===0); }
+  const align = spec[7];
+  for(let i = 0; i < align.length; i++) for(let j = 0; j < align.length; j++){
+    const cr = align[i], cc = align[j]; if(isFn[cr][cc]) continue;
+    for(let dr = -2; dr <= 2; dr++) for(let dc = -2; dc <= 2; dc++) setFn(cr+dr,cc+dc,Math.max(Math.abs(dr),Math.abs(dc))!==1);
+  }
+  for(let i = 0; i < 9; i++) if(i !== 6){ if(!isFn[8][i]) setFn(8,i,0); if(!isFn[i][8]) setFn(i,8,0); }
+  for(let i = 0; i < 8; i++){ setFn(8,size-1-i,0); if(i<7) setFn(size-1-i,8,0); }
+  setFn(size-8,8,1);
+  if(ver >= 7){
+    let vrem = ver; for(let i = 0; i < 12; i++) vrem = (vrem << 1) ^ (((vrem >> 11) & 1) * 0x1f25);
+    const vbits = (ver << 12) | vrem;
+    for(let i = 0; i < 18; i++){ const bit = (vbits >> i) & 1; const r = Math.floor(i/3), c = size - 11 + (i%3); setFn(r,c,bit); setFn(c,r,bit); }
+  }
+  const streamBits = [];
+  for(let i = 0; i < finalCW.length; i++) for(let b = 7; b >= 0; b--) streamBits.push((finalCW[i] >> b) & 1);
+  let bitIdx = 0, dirUp = true;
+  for(let col = size - 1; col > 0; col -= 2){
+    if(col === 6) col--;
+    for(let i = 0; i < size; i++){
+      const r = dirUp ? (size - 1 - i) : i;
+      for(let c = col; c >= col - 1; c--) if(!isFn[r][c]) grid[r][c] = bitIdx < streamBits.length ? streamBits[bitIdx++] : 0;
+    }
+    dirUp = !dirUp;
+  }
+  let bestPenalty = Infinity, bestGrid = grid;
+  for(let m = 0; m < 8; m++){
+    const cand = grid.map(function(row, r){
+      const nr = Int8Array.from(row);
+      for(let c = 0; c < size; c++){
+        if(isFn[r][c]) continue;
+        let inv = false;
+        if(m===0) inv=(r+c)%2===0; else if(m===1) inv=r%2===0; else if(m===2) inv=c%3===0; else if(m===3) inv=(r+c)%3===0;
+        else if(m===4) inv=(Math.floor(r/2)+Math.floor(c/3))%2===0; else if(m===5) inv=((r*c)%2+(r*c)%3)===0;
+        else if(m===6) inv=(((r*c)%2+(r*c)%3)%2)===0; else inv=(((r+c)%2+(r*c)%3)%2)===0;
+        if(inv) nr[c] ^= 1;
+      }
+      return nr;
+    });
+    const fmtData = (1 << 3) | m; let frem = fmtData << 10;
+    for(let i = 14; i >= 10; i--) if((frem >> i) & 1) frem ^= (0x537 << (i - 10));
+    const fmt = ((fmtData << 10) | frem) ^ 0x5412;
+    for(let i = 0; i <= 5; i++){ cand[8][i] = (fmt >> i) & 1; cand[size - 1 - i][8] = (fmt >> i) & 1; }
+    cand[8][7] = (fmt >> 6) & 1; cand[size - 7][8] = (fmt >> 6) & 1;
+    cand[8][8] = (fmt >> 7) & 1; cand[8][size - 8] = (fmt >> 7) & 1;
+    cand[7][8] = (fmt >> 8) & 1; cand[8][size - 7] = (fmt >> 8) & 1;
+    for(let i = 9; i < 15; i++){ cand[14 - i][8] = (fmt >> i) & 1; cand[8][size - 15 + i] = (fmt >> i) & 1; }
+    let pen = 0, dark = 0;
+    for(let r = 0; r < size; r++){
+      let runH = 1, runV = 1;
+      for(let c = 0; c < size; c++){
+        if(cand[r][c]) dark++;
+        if(c > 0){
+          if(cand[r][c] === cand[r][c-1]) runH++; else { if(runH >= 5) pen += runH - 2; runH = 1; }
+          if(cand[c][r] === cand[c-1][r]) runV++; else { if(runV >= 5) pen += runV - 2; runV = 1; }
+        }
+        if(r < size - 1 && c < size - 1){ const v = cand[r][c]; if(v === cand[r+1][c] && v === cand[r][c+1] && v === cand[r+1][c+1]) pen += 3; }
+      }
+      if(runH >= 5) pen += runH - 2; if(runV >= 5) pen += runV - 2;
+    }
+    pen += Math.floor(Math.abs(dark * 100 / (size * size) - 50) / 5) * 10;
+    if(pen < bestPenalty){ bestPenalty = pen; bestGrid = cand; }
+  }
+  return bestGrid;
+}
+function renderUpiQrSvg(text){
+  const mat = encodeQrCodeMatrix(text), n = mat.length, q = 3, dim = n + q * 2;
+  let path = "";
+  for(let r = 0; r < n; r++) for(let c = 0; c < n; c++) if(mat[r][c]) path += "M" + (c + q) + "," + (r + q) + "h1v1h-1z";
+  return "<svg xmlns='http://www.w3.org/2000/svg' width='220' height='220' viewBox='0 0 " + dim + " " + dim + "' shape-rendering='crispEdges'><rect width='100%' height='100%' fill='#ffffff'/><path d='" + path + "' fill='#000000'/></svg>";
+}
+
+// Initial boot
+if(token && role){
+  start().catch(function(e){ alert(e.message); logout(); });
+}else{
+  loadCustomerApps();
+  restoreActivePubOrder();
+  if(location.hash === "#buy" || new URLSearchParams(location.search).get("buy") === "1"){
+    openPublicBuy();
+  }
+}
+</script>
+</body>
+</html>`;

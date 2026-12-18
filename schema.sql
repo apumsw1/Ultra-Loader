@@ -11,9 +11,15 @@ CREATE TABLE IF NOT EXISTS activation_keys (
   duration_minutes INTEGER NOT NULL DEFAULT 0,
   duration_days INTEGER NOT NULL DEFAULT 0,
   plan_id TEXT NOT NULL DEFAULT '',
+  plan_name TEXT NOT NULL DEFAULT '',
+  customer_name TEXT NOT NULL DEFAULT '',
+  order_id TEXT NOT NULL DEFAULT '',
   status TEXT NOT NULL DEFAULT 'ACTIVE',
   activated_at TEXT NOT NULL DEFAULT '',
-  last_reset_at TEXT NOT NULL DEFAULT ''
+  last_reset_at TEXT NOT NULL DEFAULT '',
+  deleted INTEGER NOT NULL DEFAULT 0,
+  deleted_at TEXT NOT NULL DEFAULT '',
+  deleted_by TEXT NOT NULL DEFAULT ''
 );
 
 CREATE INDEX IF NOT EXISTS idx_activation_keys_created
@@ -21,6 +27,9 @@ ON activation_keys(created_at);
 
 CREATE INDEX IF NOT EXISTS idx_keys_owner
 ON activation_keys(owner_id);
+
+CREATE INDEX IF NOT EXISTS idx_keys_deleted_status
+ON activation_keys(deleted, status, created_at);
 
 CREATE TABLE IF NOT EXISTS devices (
   device_id TEXT NOT NULL,
@@ -52,12 +61,31 @@ CREATE TABLE IF NOT EXISTS pricing_plans (
   description TEXT NOT NULL DEFAULT '',
   currency TEXT NOT NULL DEFAULT 'INR',
   deleted INTEGER NOT NULL DEFAULT 0,
+  deleted_at TEXT NOT NULL DEFAULT '',
+  deleted_by TEXT NOT NULL DEFAULT '',
   is_default INTEGER NOT NULL DEFAULT 0,
   active INTEGER NOT NULL DEFAULT 1,
   sort_order INTEGER NOT NULL DEFAULT 0,
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS package_history (
+  id TEXT PRIMARY KEY,
+  package_id TEXT NOT NULL,
+  package_name TEXT NOT NULL,
+  action TEXT NOT NULL,
+  actor TEXT NOT NULL DEFAULT 'MAIN',
+  price INTEGER NOT NULL DEFAULT 0,
+  duration_days INTEGER NOT NULL DEFAULT 0,
+  currency TEXT NOT NULL DEFAULT 'INR',
+  active INTEGER NOT NULL DEFAULT 1,
+  details_json TEXT NOT NULL DEFAULT '{}',
+  created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_package_history_created
+ON package_history(package_id, created_at);
 
 CREATE TABLE IF NOT EXISTS payment_orders (
   id TEXT PRIMARY KEY,
@@ -77,6 +105,10 @@ CREATE TABLE IF NOT EXISTS payment_orders (
   activation_status TEXT NOT NULL DEFAULT 'Pending',
   verification_result TEXT NOT NULL DEFAULT 'NONE',
   verification_reasons TEXT NOT NULL DEFAULT '',
+  verification_confidence INTEGER NOT NULL DEFAULT 0,
+  manipulation_score INTEGER NOT NULL DEFAULT 0,
+  ai_analysis_json TEXT NOT NULL DEFAULT '{}',
+  payer_info TEXT NOT NULL DEFAULT '',
   client_signal TEXT NOT NULL DEFAULT 'NONE',
   client_signal_source TEXT NOT NULL DEFAULT '',
   client_signal_detail TEXT NOT NULL DEFAULT '',
@@ -94,6 +126,10 @@ CREATE TABLE IF NOT EXISTS payment_orders (
   key_generated_at TEXT NOT NULL DEFAULT '',
   activated_at TEXT NOT NULL DEFAULT '',
   expires_at TEXT NOT NULL DEFAULT '',
+  cancelled_at TEXT NOT NULL DEFAULT '',
+  deleted INTEGER NOT NULL DEFAULT 0,
+  deleted_at TEXT NOT NULL DEFAULT '',
+  deleted_by TEXT NOT NULL DEFAULT '',
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
 );
@@ -110,7 +146,7 @@ CREATE INDEX IF NOT EXISTS idx_payment_orders_device
 ON payment_orders(device_id, created_at);
 
 CREATE INDEX IF NOT EXISTS idx_payment_orders_status
-ON payment_orders(payment_status, activation_status, created_at);
+ON payment_orders(deleted, payment_status, activation_status, created_at);
 
 CREATE TABLE IF NOT EXISTS payment_screenshots (
   id TEXT PRIMARY KEY,
@@ -143,6 +179,82 @@ CREATE TABLE IF NOT EXISTS purchase_audit_logs (
 
 CREATE INDEX IF NOT EXISTS idx_purchase_audit_order
 ON purchase_audit_logs(order_id, created_at);
+
+CREATE TABLE IF NOT EXISTS activation_key_requests (
+  id TEXT PRIMARY KEY,
+  requester_type TEXT NOT NULL DEFAULT 'PUBLIC',
+  requester_id TEXT NOT NULL DEFAULT '',
+  customer_ref TEXT NOT NULL DEFAULT '',
+  device_id TEXT NOT NULL DEFAULT '',
+  plan_id TEXT NOT NULL DEFAULT '',
+  plan_name TEXT NOT NULL DEFAULT '',
+  amount INTEGER NOT NULL DEFAULT 0,
+  status TEXT NOT NULL DEFAULT 'PENDING',
+  order_id TEXT NOT NULL DEFAULT '',
+  key_hash TEXT NOT NULL DEFAULT '',
+  key_hint TEXT NOT NULL DEFAULT '',
+  note TEXT NOT NULL DEFAULT '',
+  deleted INTEGER NOT NULL DEFAULT 0,
+  deleted_at TEXT NOT NULL DEFAULT '',
+  deleted_by TEXT NOT NULL DEFAULT '',
+  cancelled_at TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_key_req_status
+ON activation_key_requests(deleted, status, created_at);
+
+CREATE TABLE IF NOT EXISTS app_releases (
+  id TEXT PRIMARY KEY,
+  app_slot TEXT NOT NULL,
+  app_name TEXT NOT NULL,
+  display_name TEXT NOT NULL DEFAULT '',
+  version_number TEXT NOT NULL DEFAULT '',
+  version_code INTEGER NOT NULL DEFAULT 1,
+  release_notes TEXT NOT NULL DEFAULT '',
+  file_name TEXT NOT NULL,
+  file_type TEXT NOT NULL DEFAULT '',
+  mime_type TEXT NOT NULL DEFAULT 'application/octet-stream',
+  file_size INTEGER NOT NULL,
+  sha256_hash TEXT NOT NULL,
+  storage_mode TEXT NOT NULL DEFAULT 'D1_CHUNKS',
+  storage_key TEXT NOT NULL DEFAULT '',
+  is_published INTEGER NOT NULL DEFAULT 0,
+  download_enabled INTEGER NOT NULL DEFAULT 1,
+  uploaded_by TEXT NOT NULL DEFAULT 'MAIN',
+  deleted INTEGER NOT NULL DEFAULT 0,
+  deleted_at TEXT NOT NULL DEFAULT '',
+  deleted_by TEXT NOT NULL DEFAULT '',
+  released_at TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_app_releases_slot
+ON app_releases(app_slot, deleted, is_published, created_at);
+
+CREATE TABLE IF NOT EXISTS app_release_chunks (
+  release_id TEXT NOT NULL,
+  chunk_index INTEGER NOT NULL,
+  chunk_data TEXT NOT NULL,
+  PRIMARY KEY (release_id, chunk_index)
+);
+
+CREATE TABLE IF NOT EXISTS admin_activity_logs (
+  id TEXT PRIMARY KEY,
+  actor TEXT NOT NULL DEFAULT 'MAIN',
+  module TEXT NOT NULL,
+  action TEXT NOT NULL,
+  target_type TEXT NOT NULL DEFAULT '',
+  target_id TEXT NOT NULL DEFAULT '',
+  summary TEXT NOT NULL DEFAULT '',
+  details_json TEXT NOT NULL DEFAULT '{}',
+  created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_admin_activity_created
+ON admin_activity_logs(module, created_at);
 
 CREATE TABLE IF NOT EXISTS public_rate_limits (
   bucket_key TEXT PRIMARY KEY,
@@ -262,3 +374,4 @@ CREATE TABLE IF NOT EXISTS flash_messages (
   file_name TEXT NOT NULL DEFAULT '',
   updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
+

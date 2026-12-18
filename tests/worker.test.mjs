@@ -846,6 +846,9 @@ test("11. Login Page exposes BUY ACTIVATION KEY alongside Admin/Subadmin, QR SVG
   assert.ok(html.includes("9339310095@ybl"));
   assert.ok(html.includes("PAY USING ANOTHER PHONE"));
   assert.ok(html.includes("UPLOAD PAYMENT SCREENSHOT"));
+  assert.ok(html.includes("ULTRA LOADER"));
+  assert.ok(html.includes("VPN APP"));
+  assert.equal(/ULTRA\s+VPN|TRADING/i.test(html), false);
 
   // Validate browser script parses cleanly & pure-JS QR SVG generator builds a valid QR SVG
   const scriptMatch = html.match(/<script>([\s\S]*?)<\/script>/);
@@ -853,7 +856,7 @@ test("11. Login Page exposes BUY ACTIVATION KEY alongside Admin/Subadmin, QR SVG
   new Function(scriptMatch[1]);
   const qrSection = scriptMatch[1].slice(
     scriptMatch[1].indexOf("// PURE-JS QR CODE SVG ENCODER"),
-    scriptMatch[1].indexOf("if(token&&role)")
+    scriptMatch[1].indexOf("// Initial boot")
   );
   const renderUpiQrSvg = new Function(qrSection + "\nreturn renderUpiQrSvg;")();
   const svg = renderUpiQrSvg("upi://pay?pa=9339310095@ybl&pn=ULTRA%20LOADER&tr=ORD-TEST123456&am=200.00&cu=INR");
@@ -921,12 +924,13 @@ test("12-13. Valid Screenshot (PNG/JPEG/WebP) Auto-Check -> PROVISIONAL Key, Cop
   assert.equal(up1.status, 200);
   assert.equal(up1.data.ok, true);
   assert.equal(up1.data.paymentStatus, "Provisional");
-  assert.equal(up1.data.verificationResult, "PROVISIONAL_APPROVED");
-  assert.equal(up1.data.keyStatus, "PROVISIONAL");
+  assert.equal(up1.data.verificationResult, "VERIFIED");
+  assert.equal(up1.data.verificationBanner, "PAYMENT SCREENSHOT VERIFIED");
+  assert.equal(up1.data.keyStatus, "ACTIVE");
   assert.equal(up1.data.bankVerified, false);
-  assert.equal(up1.data.copyInstruction, "Please First Copy Your Key");
+  assert.equal(up1.data.copyInstruction, "COPY KEY");
   assert.ok(up1.data.activationKey.startsWith("UL-"));
-  const provisionalKey = up1.data.activationKey;
+  const issuedKey = up1.data.activationKey;
 
   // Duplicate upload retry on same order MUST return the same key and never generate a second key
   const upRetry = await uploadMultipart(env, {
@@ -936,17 +940,17 @@ test("12-13. Valid Screenshot (PNG/JPEG/WebP) Auto-Check -> PROVISIONAL Key, Cop
   });
   assert.equal(upRetry.status, 200);
   assert.equal(upRetry.data.idempotentReplay, true);
-  assert.equal(upRetry.data.activationKey, provisionalKey);
+  assert.equal(upRetry.data.activationKey, issuedKey);
   assert.equal(sqlite.prepare("SELECT COUNT(*) AS n FROM activation_keys").get().n, 1);
 
-  // Provisional key activates cleanly in Ultra Loader & keeps keyStatus='PROVISIONAL'
+  // Issued ACTIVE key activates cleanly in Ultra Loader & keeps keyStatus='ACTIVE'
   const act = await api(env, "/api/activate", {
     method: "POST",
-    body: { key: provisionalKey, deviceId: "ANDROID-PROVISIONAL-01", deviceName: "OnePlus 12" }
+    body: { key: issuedKey, deviceId: "ANDROID-VERIFIED-01", deviceName: "OnePlus 12" }
   });
   assert.equal(act.status, 200);
   assert.equal(act.data.status, "VALID");
-  assert.equal(act.data.keyStatus, "PROVISIONAL");
+  assert.equal(act.data.keyStatus, "ACTIVE");
 
   const statusAfterAct = await api(
     env,
@@ -967,7 +971,8 @@ test("12-13. Valid Screenshot (PNG/JPEG/WebP) Auto-Check -> PROVISIONAL Key, Cop
     receiptText = `Payment Completed ₹50.00 receiver 9339310095@ybl Txn ID: TXN889900112${idx} at ${new Date().toISOString()}`;
     const res = await uploadMultipart(env, { orderId: o.data.orderId, deviceId: `WEB-FMT-${idx}`, screenshot: fmt[1] });
     assert.equal(res.status, 200);
-    assert.equal(res.data.verificationResult, "PROVISIONAL_APPROVED");
+    assert.equal(res.data.verificationResult, "VERIFIED");
+    assert.equal(res.data.keyStatus, "ACTIVE");
   }
 });
 
@@ -976,7 +981,7 @@ test("14-15. Unconfigured OCR Guard + Spoofable Client Text Blocked + Negative V
   const env = makeEnv(sqlite);
   const deviceId = "WEB-NEG-01";
 
-  // 14. Without SCREENSHOT_ANALYZER or AI, client ocrText MUST be ignored -> Pending Review, ZERO key
+  // 14. Without SCREENSHOT_ANALYZER or AI, client ocrText MUST be ignored -> REVIEW REQUIRED, ZERO key
   const oNoOcr = await api(env, "/api/payments/create", {
     method: "POST",
     body: { packageId: "plan_7d", deviceId, paymentMethod: "PHONEPE", requestId: "neg-noocr" }
@@ -989,7 +994,7 @@ test("14-15. Unconfigured OCR Guard + Spoofable Client Text Blocked + Negative V
   });
   assert.equal(spoofAttempt.status, 422);
   assert.equal(spoofAttempt.data.paymentStatus, "Pending Review");
-  assert.equal(spoofAttempt.data.verificationResult, "PENDING_REVIEW");
+  assert.equal(spoofAttempt.data.verificationResult, "REVIEW REQUIRED");
   assert.equal(spoofAttempt.data.activationKey, null);
 
   // 15. Bind analyzer and test every failure scenario: wrong amount, wrong UPI, failed status, missing UTR, blurry, outside 5m window
@@ -1032,12 +1037,12 @@ test("16-18. 5-Min Expiry (410), Duplicate UTR (409), Duplicate Screenshot SHA-2
   env.SCREENSHOT_ANALYZER = async () => receiptText;
   const deviceId = "WEB-SEC-01";
 
-  // 16. Expired order (> 5 minutes) rejected with 410 and ZERO key
+  // 16. Expired order (> 10 minutes) rejected with 410 and ZERO key
   const expOrd = await api(env, "/api/payments/create", {
     method: "POST",
     body: { packageId: "plan_1d", deviceId, paymentMethod: "PAYTM", requestId: "exp-1" }
   });
-  const pastIso = new Date(Date.now() - 6 * 60_000).toISOString();
+  const pastIso = new Date(Date.now() - 12 * 60_000).toISOString();
   sqlite.prepare("UPDATE payment_orders SET created_at=?, expires_at=? WHERE id=?").run(pastIso, pastIso, expOrd.data.orderId);
   const expUpload = await uploadMultipart(env, {
     orderId: expOrd.data.orderId,
@@ -1120,7 +1125,7 @@ test("16-18. 5-Min Expiry (410), Duplicate UTR (409), Duplicate Screenshot SHA-2
   const oversizedReject = await uploadMultipart(env, {
     orderId: oD.data.orderId,
     deviceId,
-    screenshot: { bytes: makeMinimalPng(800, 1400, 74, 780 * 1024), name: "huge.png", type: "image/png" }
+    screenshot: { bytes: makeMinimalPng(800, 1400, 74, 1600 * 1024), name: "huge.png", type: "image/png" }
   });
   assert.equal(oversizedReject.status, 400);
 });
@@ -1181,17 +1186,17 @@ test("19-21. Main Admin Only Screenshot Viewer, Key Promote/Revoke/Enable/Reject
   assert.equal(shotJson.status, 200);
   assert.ok(shotJson.data.screenshot.dataUrl.startsWith("data:image/png;base64,"));
 
-  // 20. Filter by keyStatus=PROVISIONAL and search UTR
-  const filteredProv = await api(
+  // 20. Filter by keyStatus=ACTIVE and search UTR
+  const filteredActive = await api(
     env,
-    `/api/admin/purchases?keyStatus=PROVISIONAL&q=811223344556`,
+    `/api/admin/purchases?keyStatus=ACTIVE&q=811223344556`,
     { token: adminToken }
   );
-  assert.equal(filteredProv.status, 200);
-  assert.equal(filteredProv.data.purchases.length, 1);
-  assert.equal(filteredProv.data.purchases[0].customerRef, "VIP Buyer");
+  assert.equal(filteredActive.status, 200);
+  assert.equal(filteredActive.data.purchases.length, 1);
+  assert.equal(filteredActive.data.purchases[0].customerRef, "VIP Buyer");
 
-  // Promote PROVISIONAL -> ACTIVE (no duplicate key created)
+  // Promote Provisional bank settlement -> bankVerified=true (no duplicate key created)
   const promoteRes = await api(env, "/api/admin/purchases/decision", {
     method: "POST",
     token: adminToken,
@@ -1248,7 +1253,7 @@ test("19-21. Main Admin Only Screenshot Viewer, Key Promote/Revoke/Enable/Reject
   assert.equal(detail1.status, 200);
   const actions = detail1.data.auditLogs.map(a => a.action);
   assert.ok(actions.includes("ORDER_CREATED"));
-  assert.ok(actions.includes("SCREENSHOT_PROVISIONAL_APPROVED"));
+  assert.ok(actions.includes("AI_SCREENSHOT_VERIFIED"));
   assert.ok(actions.includes("ADMIN_PROMOTE_PROVISIONAL_TO_ACTIVE"));
   assert.ok(actions.includes("ADMIN_REVOKE_KEY"));
   assert.ok(actions.includes("ADMIN_ENABLE_KEY"));
@@ -1269,4 +1274,398 @@ test("19-21. Main Admin Only Screenshot Viewer, Key Promote/Revoke/Enable/Reject
   }
   assert.equal(hit429, true);
 });
+
+// ==========================================
+// DUAL-APP UNLIMITED MULTI-FILE UPLOAD HELPERS & TESTS
+// ==========================================
+
+function makeMinimalApkBytes(label = "UltraApp") {
+  const header = new Uint8Array([0x50, 0x4b, 0x03, 0x04, 0x14, 0x00, 0x00, 0x00]);
+  const body = new TextEncoder().encode(`AndroidManifest.xml::${label}::classes.dex::resources.arsc`);
+  const out = new Uint8Array(header.length + body.length + 32);
+  out.set(header, 0);
+  out.set(body, header.length);
+  return out;
+}
+
+function makeMinimalPdfBytes(title = "Setup Guide") {
+  return new TextEncoder().encode(`%PDF-1.4\n1 0 obj\n<< /Title (${title}) >>\nendobj\n%%EOF\n`);
+}
+
+function makeMinimalZipBytes(note = "config") {
+  const header = new Uint8Array([0x50, 0x4b, 0x03, 0x04, 0x14, 0x00, 0x00, 0x00]);
+  const body = new TextEncoder().encode(`config.ovpn::${note}`);
+  const out = new Uint8Array(header.length + body.length + 16);
+  out.set(header, 0);
+  out.set(body, header.length);
+  return out;
+}
+
+function makePngWithTextChunk(width = 800, height = 1400, keyword = "Software", text = "Adobe Photoshop CC") {
+  const base = makeMinimalPng(width, height, 99, 120);
+  const sigLen = 8 + 25; // IHDR ends at byte 33
+  const head = base.subarray(0, sigLen);
+  const tail = base.subarray(sigLen);
+  const rawTxt = new TextEncoder().encode(`${keyword}\0${text}`);
+  const chunk = new Uint8Array(12 + rawTxt.length);
+  chunk[0] = (rawTxt.length >>> 24) & 0xff;
+  chunk[1] = (rawTxt.length >>> 16) & 0xff;
+  chunk[2] = (rawTxt.length >>> 8) & 0xff;
+  chunk[3] = rawTxt.length & 0xff;
+  chunk.set([0x74, 0x45, 0x58, 0x74], 4); // tEXt
+  chunk.set(rawTxt, 8);
+  const out = new Uint8Array(head.length + chunk.length + tail.length);
+  out.set(head, 0);
+  out.set(chunk, head.length);
+  out.set(tail, head.length + chunk.length);
+  return out;
+}
+
+async function uploadAdminAppMultipart(env, token, formFields) {
+  const form = new FormData();
+  for (const [k, v] of Object.entries(formFields)) {
+    if (Array.isArray(v)) {
+      for (const item of v) {
+        form.append(k, new Blob([item.bytes], { type: item.type || "application/octet-stream" }), item.name);
+      }
+    } else if (v && typeof v === "object" && v.bytes) {
+      form.append(k, new Blob([v.bytes], { type: v.type || "application/octet-stream" }), v.name);
+    } else if (v !== undefined) {
+      form.append(k, String(v));
+    }
+  }
+  const req = new Request("https://worker.test/api/admin/apps/upload", {
+    method: "POST",
+    headers: token ? { Authorization: `Bearer ${token}` } : {},
+    body: form
+  });
+  const res = await worker.fetch(req, env);
+  const data = await res.json();
+  return { status: res.status, data };
+}
+
+test("22. Dual-App (ULTRA_LOADER & VPN_APP) Unlimited Multi-File Upload, Separation, Preview, Edit, Replace, Publish & RBAC", async () => {
+  const sqlite = new DatabaseSync(":memory:");
+  const env = makeEnv(sqlite);
+
+  const adminToken = (await api(env, "/api/admin/login", {
+    method: "POST",
+    body: { password: "admin-secret-password" }
+  })).data.token;
+
+  await api(env, "/api/admin/subadmins", {
+    method: "POST",
+    token: adminToken,
+    body: { username: "subapps", password: "Password123!" }
+  });
+  const subToken = (await api(env, "/api/subadmin/login", {
+    method: "POST",
+    body: { username: "subapps", password: "Password123!" }
+  })).data.token;
+
+  // Subadmin / Unauth blocked from app upload & listing
+  const subAttempt = await uploadAdminAppMultipart(env, subToken, {
+    appSlot: "ULTRA_LOADER",
+    file: { bytes: makeMinimalApkBytes("Blocked"), name: "x.apk", type: "application/vnd.android.package-archive" }
+  });
+  assert.equal(subAttempt.status, 401);
+  assert.equal((await api(env, "/api/admin/apps", { token: subToken })).status, 401);
+
+  // Blocked unsafe extensions & disallowed slots rejected
+  const badExt = await uploadAdminAppMultipart(env, adminToken, {
+    appSlot: "ULTRA_LOADER",
+    file: { bytes: new TextEncoder().encode("<script>alert(1)</script>"), name: "xss.html", type: "text/html" }
+  });
+  assert.equal(badExt.status, 400);
+
+  const badSlot = await uploadAdminAppMultipart(env, adminToken, {
+    appSlot: "ULTRA_VPN",
+    file: { bytes: makeMinimalApkBytes("WrongSlot"), name: "vpn.apk" }
+  });
+  assert.equal(badSlot.status, 400);
+
+  // Upload 3 files in ULTRA LOADER simultaneously (APK + PDF + PNG) + 1 more sequentially (no cap!)
+  const ultraBatch = await uploadAdminAppMultipart(env, adminToken, {
+    appSlot: "ULTRA_LOADER",
+    displayName: "Ultra Core Bundle",
+    versionNumber: "3.1.0",
+    releaseNotes: "Core APK + PDF Manual + Banner",
+    publish: "true",
+    files: [
+      { bytes: makeMinimalApkBytes("UltraCore31"), name: "UltraLoader_v3.apk", type: "application/vnd.android.package-archive" },
+      { bytes: makeMinimalPdfBytes("Ultra Install Guide"), name: "guide.pdf", type: "application/pdf" },
+      { bytes: makeMinimalPng(600, 800, 5), name: "preview.png", type: "image/png" }
+    ]
+  });
+  assert.equal(ultraBatch.status, 200);
+  assert.equal(ultraBatch.data.count, 3);
+
+  const ultraVideo = await uploadAdminAppMultipart(env, adminToken, {
+    appSlot: "ULTRA_LOADER",
+    displayName: "Tutorial Video",
+    releaseNotes: "Walkthrough video",
+    publish: "true",
+    file: { bytes: new Uint8Array(64).fill(0x41), name: "tutorial.mp4", type: "video/mp4" }
+  });
+  assert.equal(ultraVideo.status, 200);
+
+  // Upload 3 files into VPN APP separately (including 1 unpublished draft)
+  const vpnApk = await uploadAdminAppMultipart(env, adminToken, {
+    appSlot: "VPN_APP",
+    displayName: "VPN Client APK",
+    versionNumber: "2.0.5",
+    publish: "true",
+    file: { bytes: makeMinimalApkBytes("VpnClient205"), name: "vpn_client.apk", type: "application/vnd.android.package-archive" }
+  });
+  assert.equal(vpnApk.status, 200);
+
+  const vpnZip = await uploadAdminAppMultipart(env, adminToken, {
+    appSlot: "VPN_APP",
+    displayName: "VPN Config Archive",
+    publish: "true",
+    file: { bytes: makeMinimalZipBytes("configs-pack"), name: "configs.zip", type: "application/zip" }
+  });
+  assert.equal(vpnZip.status, 200);
+
+  const vpnDraft = await uploadAdminAppMultipart(env, adminToken, {
+    appSlot: "VPN_APP",
+    displayName: "VPN Beta Note",
+    publish: "false",
+    file: { bytes: new TextEncoder().encode("Internal beta notes"), name: "beta_notes.txt", type: "text/plain" }
+  });
+  assert.equal(vpnDraft.status, 200);
+
+  // Verify strict separation & unlimited count in Admin lists
+  const adminUltra = await api(env, "/api/admin/apps?slot=ULTRA_LOADER", { token: adminToken });
+  assert.equal(adminUltra.data.releases.length, 4);
+  assert.ok(adminUltra.data.releases.every(r => r.appSlot === "ULTRA_LOADER"));
+
+  const adminVpn = await api(env, "/api/admin/apps?slot=VPN_APP", { token: adminToken });
+  assert.equal(adminVpn.data.releases.length, 3);
+  assert.ok(adminVpn.data.releases.every(r => r.appSlot === "VPN_APP"));
+
+  // Customer /api/apps sees ALL 4 ULTRA_LOADER files + ONLY the 2 published VPN_APP files (draft hidden!)
+  const pubApps = await api(env, "/api/apps");
+  assert.equal(pubApps.status, 200);
+  assert.equal(pubApps.data.apps.ULTRA_LOADER.length, 4);
+  assert.equal(pubApps.data.apps.VPN_APP.length, 2);
+  assert.equal(pubApps.data.apps.VPN_APP.some(r => r.id === vpnDraft.data.release.id), false);
+
+  // Public download of unpublished file returns 403; Admin download & inline preview succeed!
+  const draftId = vpnDraft.data.release.id;
+  const pubBlocked = await worker.fetch(new Request(`https://worker.test/api/apps/download?releaseId=${draftId}`), env);
+  assert.equal(pubBlocked.status, 403);
+
+  const admPreview = await worker.fetch(new Request(`https://worker.test/api/apps/download?releaseId=${draftId}&inline=1&token=${encodeURIComponent(adminToken)}`), env);
+  assert.equal(admPreview.status, 200);
+  assert.equal(await admPreview.text(), "Internal beta notes");
+  assert.ok(admPreview.headers.get("Content-Disposition").includes("inline"));
+
+  // Public download of published VPN ZIP returns exact binary
+  const pubZipDl = await worker.fetch(new Request(`https://worker.test/api/apps/download?releaseId=${vpnZip.data.release.id}`), env);
+  assert.equal(pubZipDl.status, 200);
+  assert.deepEqual(new Uint8Array(await pubZipDl.arrayBuffer()), makeMinimalZipBytes("configs-pack"));
+
+  // Admin Edit metadata + Replace binary file + Publish/Unpublish
+  const editRes = await api(env, "/api/admin/apps/update", {
+    method: "POST",
+    token: adminToken,
+    body: { id: vpnApk.data.release.id, displayName: "VPN Client Pro", releaseNotes: "Updated notes", versionNumber: "2.0.6" }
+  });
+  assert.equal(editRes.status, 200);
+  assert.equal(editRes.data.release.displayName, "VPN Client Pro");
+  assert.equal(editRes.data.release.versionNumber, "2.0.6");
+
+  const repForm = new FormData();
+  repForm.append("id", vpnZip.data.release.id);
+  repForm.append("file", new Blob([makeMinimalZipBytes("updated-pack-v2")], { type: "application/zip" }), "configs_v2.zip");
+  const repRes = await worker.fetch(new Request("https://worker.test/api/admin/apps/replace", {
+    method: "POST",
+    headers: { Authorization: `Bearer ${adminToken}` },
+    body: repForm
+  }), env);
+  assert.equal(repRes.status, 200);
+
+  const pubZipDl2 = await worker.fetch(new Request(`https://worker.test/api/apps/download?releaseId=${vpnZip.data.release.id}`), env);
+  assert.deepEqual(new Uint8Array(await pubZipDl2.arrayBuffer()), makeMinimalZipBytes("updated-pack-v2"));
+
+  // Soft delete -> hidden from Admin & Public -> Restore -> back -> Permanent delete removes chunks too
+  await api(env, "/api/admin/bulk", {
+    method: "POST",
+    token: adminToken,
+    body: { entityType: "APPS", action: "DELETE", ids: [draftId] }
+  });
+  assert.equal((await api(env, "/api/admin/apps?slot=VPN_APP", { token: adminToken })).data.releases.length, 2);
+  assert.equal((await api(env, "/api/admin/deleted-records?status=APPS", { token: adminToken })).data.records.length, 1);
+
+  await api(env, "/api/admin/bulk", {
+    method: "POST",
+    token: adminToken,
+    body: { entityType: "APPS", action: "RESTORE", ids: [draftId] }
+  });
+  assert.equal((await api(env, "/api/admin/apps?slot=VPN_APP", { token: adminToken })).data.releases.length, 3);
+
+  await api(env, "/api/admin/bulk", {
+    method: "POST",
+    token: adminToken,
+    body: { entityType: "APPS", action: "PERMANENT_DELETE", ids: [draftId] }
+  });
+  assert.equal(sqlite.prepare("SELECT COUNT(*) AS n FROM app_release_chunks WHERE release_id=?").get(draftId).n, 0);
+});
+
+test("23. AI Forensics Tampering Rejection, JFIF DPI Safe Pass, Configurable Settings, & Public Key Checker", async () => {
+  const sqlite = new DatabaseSync(":memory:");
+  const env = makeEnv(sqlite);
+  let receiptText = "";
+  env.SCREENSHOT_ANALYZER = async () => receiptText;
+
+  const adminToken = (await api(env, "/api/admin/login", {
+    method: "POST",
+    body: { password: "admin-secret-password" }
+  })).data.token;
+
+  // Tampered PNG containing "Adobe Photoshop CC" tEXt chunk MUST be REJECTED (score >= 65) -> ZERO key
+  const oTamper = await api(env, "/api/payments/create", {
+    method: "POST",
+    body: { packageId: "plan_1d", deviceId: "FORENSIC-1", paymentMethod: "GPAY", requestId: "for-1" }
+  });
+  receiptText = `Payment Successful ₹50.00 to 9339310095@ybl UTR: 912345678901 ${new Date().toISOString()}`;
+  const tamperRes = await uploadMultipart(env, {
+    orderId: oTamper.data.orderId,
+    deviceId: "FORENSIC-1",
+    screenshot: { bytes: makePngWithTextChunk(800, 1400, "Software", "Adobe Photoshop CC"), name: "edited.png", type: "image/png" }
+  });
+  assert.equal(tamperRes.status, 422);
+  assert.equal(tamperRes.data.verificationResult, "REJECTED");
+  assert.equal(tamperRes.data.paymentStatus, "Rejected");
+  assert.ok(tamperRes.data.manipulationScore >= 65);
+  assert.equal(tamperRes.data.activationKey, null);
+
+  // JFIF APP0 DPI JPEG with valid payment details MUST pass cleanly with manipulationScore === 0
+  const oClean = await api(env, "/api/payments/create", {
+    method: "POST",
+    body: { packageId: "plan_7d", deviceId: "FORENSIC-2", paymentMethod: "PHONEPE", requestId: "for-2" }
+  });
+  receiptText = `PhonePe Payment Successful ₹200.00 to 9339310095@ybl UTR: 922345678902 ${new Date().toISOString()}`;
+  const cleanRes = await uploadMultipart(env, {
+    orderId: oClean.data.orderId,
+    deviceId: "FORENSIC-2",
+    screenshot: { bytes: makeMinimalJpeg(720, 1280, 7), name: "clean.jpg", type: "image/jpeg" }
+  });
+  assert.equal(cleanRes.status, 200);
+  assert.equal(cleanRes.data.verificationResult, "VERIFIED");
+  assert.equal(cleanRes.data.manipulationScore, 0);
+  assert.ok(cleanRes.data.verificationConfidence >= 75);
+  const validKey = cleanRes.data.activationKey;
+  assert.ok(validKey);
+
+  // Public /api/keys/status checks live key
+  const statusOk = await api(env, `/api/keys/status?key=${encodeURIComponent(validKey)}`);
+  assert.equal(statusOk.status, 200);
+  assert.equal(statusOk.data.status, "ACTIVE");
+
+  // Configurable System Settings persisted in D1
+  const setRes = await api(env, "/api/admin/settings/system", {
+    method: "POST",
+    token: adminToken,
+    body: { aiConfidenceThreshold: 88, paymentTimeToleranceSec: 240, keyPrice: 350 }
+  });
+  assert.equal(setRes.status, 200);
+  assert.equal(setRes.data.settings.ai_confidence_threshold, 88);
+  assert.equal(setRes.data.settings.payment_time_tolerance_sec, 240);
+  assert.equal(setRes.data.settings.key_price, 350);
+});
+
+test("24. Admin Overview KPIs, Search/Pagination, Bulk Cancel/Soft-Delete/Restore, & Financial Retention Guard", async () => {
+  const sqlite = new DatabaseSync(":memory:");
+  const env = makeEnv(sqlite);
+  const adminToken = (await api(env, "/api/admin/login", {
+    method: "POST",
+    body: { password: "admin-secret-password" }
+  })).data.token;
+
+  // Generate 3 keys with customerName + verify search & pagination
+  for (let i = 1; i <= 3; i++) {
+    await api(env, "/api/admin/keys/generate", {
+      method: "POST",
+      token: adminToken,
+      body: { planId: "plan_1d", customerName: `AliceBuyer${i}`, maxDevices: 1, requestId: `kgen-${i}` }
+    });
+  }
+  const pagedKeys = await api(env, "/api/admin/keys?q=AliceBuyer&page=1&pageSize=2", { token: adminToken });
+  assert.equal(pagedKeys.status, 200);
+  assert.equal(pagedKeys.data.keys.length, 2);
+  assert.equal(pagedKeys.data.pagination.total, 3);
+  assert.equal(pagedKeys.data.pagination.totalPages, 2);
+
+  // Create 2 payment orders: one settled as Successful, one cancelled
+  const oPaid = await api(env, "/api/payments/create", {
+    method: "POST",
+    body: { packageId: "plan_7d", deviceId: "DEV-RET-1", customerRef: "SettledBuyer", paymentMethod: "GPAY", requestId: "ret-1" }
+  });
+  await api(env, "/api/admin/purchases/confirm", {
+    method: "POST",
+    token: adminToken,
+    body: { orderId: oPaid.data.orderId, upiTxnRef: "UTRRET11223344" }
+  });
+
+  const oCanc = await api(env, "/api/payments/create", {
+    method: "POST",
+    body: { packageId: "plan_1d", deviceId: "DEV-RET-2", customerRef: "CancelledBuyer", paymentMethod: "PAYTM", requestId: "ret-2" }
+  });
+
+  // Bulk CANCEL removes pending order from Pending Requests view
+  const cancelRes = await api(env, "/api/admin/bulk", {
+    method: "POST",
+    token: adminToken,
+    body: { entityType: "PAYMENTS", action: "CANCEL", ids: [oCanc.data.orderId], reason: "User changed mind" }
+  });
+  assert.equal(cancelRes.status, 200);
+  const reqsView = await api(env, "/api/admin/purchases?view=requests", { token: adminToken });
+  assert.equal(reqsView.data.purchases.some(p => p.orderId === oCanc.data.orderId), false);
+
+  // Financial Retention Guard: PERMANENT_DELETE on Successful payment order MUST return 409!
+  const blockedPermDel = await api(env, "/api/admin/bulk", {
+    method: "POST",
+    token: adminToken,
+    body: { entityType: "PAYMENTS", action: "PERMANENT_DELETE", ids: [oPaid.data.orderId] }
+  });
+  assert.equal(blockedPermDel.status, 409);
+
+  // Cancelled order CAN be soft-deleted, restored, and permanently deleted
+  await api(env, "/api/admin/bulk", {
+    method: "POST",
+    token: adminToken,
+    body: { entityType: "PAYMENTS", action: "DELETE", ids: [oCanc.data.orderId] }
+  });
+  const trashPay = await api(env, "/api/admin/deleted-records?status=PAYMENTS", { token: adminToken });
+  assert.equal(trashPay.data.records.some(r => r.id === oCanc.data.orderId), true);
+
+  await api(env, "/api/admin/bulk", {
+    method: "POST",
+    token: adminToken,
+    body: { entityType: "PAYMENTS", action: "PERMANENT_DELETE", ids: [oCanc.data.orderId] }
+  });
+  assert.equal(sqlite.prepare("SELECT COUNT(*) AS n FROM payment_orders WHERE id=?").get(oCanc.data.orderId).n, 0);
+
+  // Dashboard Overview, Customers, Key Requests & Activity Logs respond with populated KPIs
+  const overview = await api(env, "/api/admin/overview", { token: adminToken });
+  assert.equal(overview.status, 200);
+  assert.ok(overview.data.stats.totalActiveKeys >= 4);
+  assert.ok(overview.data.stats.totalCustomers >= 1);
+  assert.ok(overview.data.recentActivity.length >= 1);
+
+  const custs = await api(env, "/api/admin/customers", { token: adminToken });
+  assert.equal(custs.status, 200);
+  assert.ok(custs.data.customers.some(c => c.customerName === "SettledBuyer"));
+
+  const keyReqs = await api(env, "/api/admin/key-requests", { token: adminToken });
+  assert.equal(keyReqs.status, 200);
+  assert.ok(keyReqs.data.requests.length >= 1);
+
+  const logs = await api(env, "/api/admin/activity-logs", { token: adminToken });
+  assert.equal(logs.status, 200);
+  assert.ok(logs.data.logs.length >= 1);
+});
+
 

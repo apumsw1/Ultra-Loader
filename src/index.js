@@ -1,3 +1,23 @@
+import { ADMIN_PAGE } from "./ui.js";
+import {
+  OWNER_UPI_ID,
+  MAX_SCREENSHOT_BYTES,
+  ORDER_WINDOW_MS,
+  DEFAULT_TIME_TOLERANCE_SEC,
+  DEFAULT_AI_CONFIDENCE_THRESHOLD,
+  MAX_APK_BYTES,
+  APK_CHUNK_BYTES,
+  cleanStr,
+  sha256Bytes,
+  bytesToBase64,
+  base64ToBytes,
+  inspectImageBytes,
+  analyzeScreenshotEvidence,
+  evaluateVerificationChecks,
+  inspectApkBytes,
+  inspectAppUploadFile
+} from "./forensics.js";
+
 const CORS = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
@@ -6,16 +26,10 @@ const CORS = {
 
 const enc = new TextEncoder();
 
-const OWNER_UPI_ID = "9339310095@ybl";
 const OWNER_UPI_NAME = "Ultra Loader";
 const PAYMENT_METHODS = new Set(["PHONEPE", "GPAY", "PAYTM", "BHIM", "UPI_OTHER", "QR_OTHER_PHONE"]);
 const VALID_CURRENCIES = new Set(["INR", "USD"]);
 const PAYMENT_SIGNALS = new Set(["DETECTED_SUCCESS", "PENDING", "CANCELLED", "FAILED"]);
-const ORDER_WINDOW_MS = 5 * 60 * 1000;
-const MAX_SCREENSHOT_BYTES = 750 * 1024;
-const MIN_SCREENSHOT_BYTES = 32;
-const MIN_SCREENSHOT_DIM = 150;
-const MAX_SCREENSHOT_DIM = 6000;
 const ALLOWED_PAYMENT_STATUSES = new Set([
   "Pending",
   "Provisional",
@@ -26,6 +40,16 @@ const ALLOWED_PAYMENT_STATUSES = new Set([
   "Rejected",
   "Expired"
 ]);
+const APP_SLOTS = {
+  ULTRA_LOADER: "ULTRA LOADER",
+  VPN_APP: "VPN APP"
+};
+function resolveAppSlot(raw) {
+  const s = str(raw, 40).toUpperCase().replace(/\s+/g, "_");
+  if (s === "ULTRA_LOADER" || s === "ULTRALOADER") return { appSlot: "ULTRA_LOADER", appName: "ULTRA LOADER" };
+  if (s === "VPN_APP" || s === "VPNAPP") return { appSlot: "VPN_APP", appName: "VPN APP" };
+  return null;
+}
 const PACKAGE_VERSION_KEY = "packages_version";
 const PACKAGE_UPDATED_AT_KEY = "packages_updated_at";
 
@@ -49,18 +73,46 @@ const json = (data, status = 200, extraHeaders = {}) => new Response(JSON.string
 
 const nowISO = () => new Date().toISOString();
 
+function parsePaging(urlObj, defaultSize = 12, maxSize = 100) {
+  const page = Math.max(1, Number.parseInt(urlObj.searchParams.get("page") || "1", 10) || 1);
+  const rawSize = Number.parseInt(urlObj.searchParams.get("pageSize") || String(defaultSize), 10) || defaultSize;
+  const pageSize = Math.max(1, Math.min(maxSize, rawSize));
+  return { page, pageSize, offset: (page - 1) * pageSize };
+}
+
+function paginateSlice(items, page, pageSize) {
+  const total = items.length;
+  const totalPages = Math.max(1, Math.ceil(total / pageSize));
+  const safePage = Math.min(page, totalPages);
+  const start = (safePage - 1) * pageSize;
+  return {
+    rows: items.slice(start, start + pageSize),
+    pagination: { page: safePage, pageSize, total, totalPages }
+  };
+}
+
+function paginateMeta(total, page, pageSize) {
+  const totalPages = Math.max(1, Math.ceil(total / pageSize));
+  return {
+    page: Math.min(page, totalPages),
+    pageSize,
+    total,
+    totalPages
+  };
+}
+
 async function cleanupExpiredDeviceRegistries(db, now = nowISO()) {
   const results = await db.batch([
     db.prepare(`
       UPDATE activation_keys
       SET status = 'EXPIRED'
-      WHERE revoked = 0 AND expires_at <= ? AND status <> 'EXPIRED'
+      WHERE COALESCE(deleted, 0) = 0 AND revoked = 0 AND expires_at <= ? AND status <> 'EXPIRED'
     `).bind(now),
 
     db.prepare(`
       UPDATE activation_keys
       SET status = 'REVOKED'
-      WHERE revoked = 1 AND status <> 'REVOKED'
+      WHERE COALESCE(deleted, 0) = 0 AND revoked = 1 AND status <> 'REVOKED'
     `),
 
     db.prepare(`
@@ -68,7 +120,7 @@ async function cleanupExpiredDeviceRegistries(db, now = nowISO()) {
       WHERE key_hash IN (
         SELECT key_hash
         FROM activation_keys
-        WHERE expires_at <= ? OR revoked = 1
+        WHERE expires_at <= ? OR revoked = 1 OR COALESCE(deleted, 0) = 1
       )
     `).bind(now)
   ]);
@@ -381,9 +433,15 @@ async function init(db) {
   await ensureColumn(db, "activation_keys", "duration_minutes", "INTEGER NOT NULL DEFAULT 0");
   await ensureColumn(db, "activation_keys", "duration_days", "INTEGER NOT NULL DEFAULT 0");
   await ensureColumn(db, "activation_keys", "plan_id", "TEXT NOT NULL DEFAULT ''");
+  await ensureColumn(db, "activation_keys", "plan_name", "TEXT NOT NULL DEFAULT ''");
+  await ensureColumn(db, "activation_keys", "customer_name", "TEXT NOT NULL DEFAULT ''");
+  await ensureColumn(db, "activation_keys", "order_id", "TEXT NOT NULL DEFAULT ''");
   await ensureColumn(db, "activation_keys", "status", "TEXT NOT NULL DEFAULT 'ACTIVE'");
   await ensureColumn(db, "activation_keys", "activated_at", "TEXT NOT NULL DEFAULT ''");
   await ensureColumn(db, "activation_keys", "last_reset_at", "TEXT NOT NULL DEFAULT ''");
+  await ensureColumn(db, "activation_keys", "deleted", "INTEGER NOT NULL DEFAULT 0");
+  await ensureColumn(db, "activation_keys", "deleted_at", "TEXT NOT NULL DEFAULT ''");
+  await ensureColumn(db, "activation_keys", "deleted_by", "TEXT NOT NULL DEFAULT ''");
 
   await db.prepare(`CREATE TABLE IF NOT EXISTS pricing_plans (
     id TEXT PRIMARY KEY,
@@ -394,6 +452,8 @@ async function init(db) {
     description TEXT NOT NULL DEFAULT '',
     currency TEXT NOT NULL DEFAULT 'INR',
     deleted INTEGER NOT NULL DEFAULT 0,
+    deleted_at TEXT NOT NULL DEFAULT '',
+    deleted_by TEXT NOT NULL DEFAULT '',
     is_default INTEGER NOT NULL DEFAULT 0,
     active INTEGER NOT NULL DEFAULT 1,
     sort_order INTEGER NOT NULL DEFAULT 0,
@@ -404,6 +464,22 @@ async function init(db) {
   await ensureColumn(db, "pricing_plans", "description", "TEXT NOT NULL DEFAULT ''");
   await ensureColumn(db, "pricing_plans", "currency", "TEXT NOT NULL DEFAULT 'INR'");
   await ensureColumn(db, "pricing_plans", "deleted", "INTEGER NOT NULL DEFAULT 0");
+  await ensureColumn(db, "pricing_plans", "deleted_at", "TEXT NOT NULL DEFAULT ''");
+  await ensureColumn(db, "pricing_plans", "deleted_by", "TEXT NOT NULL DEFAULT ''");
+
+  await db.prepare(`CREATE TABLE IF NOT EXISTS package_history (
+    id TEXT PRIMARY KEY,
+    package_id TEXT NOT NULL,
+    package_name TEXT NOT NULL,
+    action TEXT NOT NULL,
+    actor TEXT NOT NULL DEFAULT 'MAIN',
+    price INTEGER NOT NULL DEFAULT 0,
+    duration_days INTEGER NOT NULL DEFAULT 0,
+    currency TEXT NOT NULL DEFAULT 'INR',
+    active INTEGER NOT NULL DEFAULT 1,
+    details_json TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL
+  )`).run();
 
   await db.prepare(`CREATE TABLE IF NOT EXISTS payment_orders (
     id TEXT PRIMARY KEY,
@@ -423,6 +499,10 @@ async function init(db) {
     activation_status TEXT NOT NULL DEFAULT 'Pending',
     verification_result TEXT NOT NULL DEFAULT 'NONE',
     verification_reasons TEXT NOT NULL DEFAULT '',
+    verification_confidence INTEGER NOT NULL DEFAULT 0,
+    manipulation_score INTEGER NOT NULL DEFAULT 0,
+    ai_analysis_json TEXT NOT NULL DEFAULT '{}',
+    payer_info TEXT NOT NULL DEFAULT '',
     client_signal TEXT NOT NULL DEFAULT 'NONE',
     client_signal_source TEXT NOT NULL DEFAULT '',
     client_signal_detail TEXT NOT NULL DEFAULT '',
@@ -440,18 +520,30 @@ async function init(db) {
     key_generated_at TEXT NOT NULL DEFAULT '',
     activated_at TEXT NOT NULL DEFAULT '',
     expires_at TEXT NOT NULL DEFAULT '',
+    cancelled_at TEXT NOT NULL DEFAULT '',
+    deleted INTEGER NOT NULL DEFAULT 0,
+    deleted_at TEXT NOT NULL DEFAULT '',
+    deleted_by TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
   )`).run();
 
   await ensureColumn(db, "payment_orders", "verification_result", "TEXT NOT NULL DEFAULT 'NONE'");
   await ensureColumn(db, "payment_orders", "verification_reasons", "TEXT NOT NULL DEFAULT ''");
+  await ensureColumn(db, "payment_orders", "verification_confidence", "INTEGER NOT NULL DEFAULT 0");
+  await ensureColumn(db, "payment_orders", "manipulation_score", "INTEGER NOT NULL DEFAULT 0");
+  await ensureColumn(db, "payment_orders", "ai_analysis_json", "TEXT NOT NULL DEFAULT '{}'");
+  await ensureColumn(db, "payment_orders", "payer_info", "TEXT NOT NULL DEFAULT ''");
   await ensureColumn(db, "payment_orders", "payment_date", "TEXT NOT NULL DEFAULT ''");
   await ensureColumn(db, "payment_orders", "payment_time", "TEXT NOT NULL DEFAULT ''");
   await ensureColumn(db, "payment_orders", "payment_timestamp", "TEXT NOT NULL DEFAULT ''");
   await ensureColumn(db, "payment_orders", "screenshot_id", "TEXT NOT NULL DEFAULT ''");
   await ensureColumn(db, "payment_orders", "screenshot_uploaded_at", "TEXT NOT NULL DEFAULT ''");
   await ensureColumn(db, "payment_orders", "expires_at", "TEXT NOT NULL DEFAULT ''");
+  await ensureColumn(db, "payment_orders", "cancelled_at", "TEXT NOT NULL DEFAULT ''");
+  await ensureColumn(db, "payment_orders", "deleted", "INTEGER NOT NULL DEFAULT 0");
+  await ensureColumn(db, "payment_orders", "deleted_at", "TEXT NOT NULL DEFAULT ''");
+  await ensureColumn(db, "payment_orders", "deleted_by", "TEXT NOT NULL DEFAULT ''");
 
   await db.prepare(`CREATE TABLE IF NOT EXISTS payment_screenshots (
     id TEXT PRIMARY KEY,
@@ -475,6 +567,79 @@ async function init(db) {
     actor TEXT NOT NULL,
     action TEXT NOT NULL,
     reason TEXT NOT NULL DEFAULT '',
+    details_json TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL
+  )`).run();
+
+  await db.prepare(`CREATE TABLE IF NOT EXISTS activation_key_requests (
+    id TEXT PRIMARY KEY,
+    requester_type TEXT NOT NULL DEFAULT 'PUBLIC',
+    requester_id TEXT NOT NULL DEFAULT '',
+    customer_ref TEXT NOT NULL DEFAULT '',
+    device_id TEXT NOT NULL DEFAULT '',
+    plan_id TEXT NOT NULL DEFAULT '',
+    plan_name TEXT NOT NULL DEFAULT '',
+    amount INTEGER NOT NULL DEFAULT 0,
+    status TEXT NOT NULL DEFAULT 'PENDING',
+    order_id TEXT NOT NULL DEFAULT '',
+    key_hash TEXT NOT NULL DEFAULT '',
+    key_hint TEXT NOT NULL DEFAULT '',
+    note TEXT NOT NULL DEFAULT '',
+    deleted INTEGER NOT NULL DEFAULT 0,
+    deleted_at TEXT NOT NULL DEFAULT '',
+    deleted_by TEXT NOT NULL DEFAULT '',
+    cancelled_at TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  )`).run();
+
+  await db.prepare(`CREATE TABLE IF NOT EXISTS app_releases (
+    id TEXT PRIMARY KEY,
+    app_slot TEXT NOT NULL,
+    app_name TEXT NOT NULL,
+    display_name TEXT NOT NULL DEFAULT '',
+    version_number TEXT NOT NULL DEFAULT '',
+    version_code INTEGER NOT NULL DEFAULT 1,
+    release_notes TEXT NOT NULL DEFAULT '',
+    file_name TEXT NOT NULL,
+    file_type TEXT NOT NULL DEFAULT '',
+    mime_type TEXT NOT NULL DEFAULT 'application/octet-stream',
+    file_size INTEGER NOT NULL,
+    sha256_hash TEXT NOT NULL,
+    storage_mode TEXT NOT NULL DEFAULT 'D1_CHUNKS',
+    storage_key TEXT NOT NULL DEFAULT '',
+    is_published INTEGER NOT NULL DEFAULT 0,
+    download_enabled INTEGER NOT NULL DEFAULT 1,
+    uploaded_by TEXT NOT NULL DEFAULT 'MAIN',
+    deleted INTEGER NOT NULL DEFAULT 0,
+    deleted_at TEXT NOT NULL DEFAULT '',
+    deleted_by TEXT NOT NULL DEFAULT '',
+    released_at TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  )`).run();
+
+  await ensureColumn(db, "app_releases", "display_name", "TEXT NOT NULL DEFAULT ''");
+  await ensureColumn(db, "app_releases", "file_type", "TEXT NOT NULL DEFAULT ''");
+  await ensureColumn(db, "app_releases", "deleted", "INTEGER NOT NULL DEFAULT 0");
+  await ensureColumn(db, "app_releases", "deleted_at", "TEXT NOT NULL DEFAULT ''");
+  await ensureColumn(db, "app_releases", "deleted_by", "TEXT NOT NULL DEFAULT ''");
+
+  await db.prepare(`CREATE TABLE IF NOT EXISTS app_release_chunks (
+    release_id TEXT NOT NULL,
+    chunk_index INTEGER NOT NULL,
+    chunk_data TEXT NOT NULL,
+    PRIMARY KEY (release_id, chunk_index)
+  )`).run();
+
+  await db.prepare(`CREATE TABLE IF NOT EXISTS admin_activity_logs (
+    id TEXT PRIMARY KEY,
+    actor TEXT NOT NULL DEFAULT 'MAIN',
+    module TEXT NOT NULL,
+    action TEXT NOT NULL,
+    target_type TEXT NOT NULL DEFAULT '',
+    target_id TEXT NOT NULL DEFAULT '',
+    summary TEXT NOT NULL DEFAULT '',
     details_json TEXT NOT NULL DEFAULT '{}',
     created_at TEXT NOT NULL
   )`).run();
@@ -570,6 +735,16 @@ async function init(db) {
 
   await db.prepare(`
     INSERT OR IGNORE INTO ul_settings(setting_key,setting_value)
+    VALUES('ai_confidence_threshold', ?)
+  `).bind(String(DEFAULT_AI_CONFIDENCE_THRESHOLD)).run();
+
+  await db.prepare(`
+    INSERT OR IGNORE INTO ul_settings(setting_key,setting_value)
+    VALUES('payment_time_tolerance_sec', ?)
+  `).bind(String(DEFAULT_TIME_TOLERANCE_SEC)).run();
+
+  await db.prepare(`
+    INSERT OR IGNORE INTO ul_settings(setting_key,setting_value)
     VALUES(?, '1')
   `).bind(PACKAGE_VERSION_KEY).run();
 
@@ -586,18 +761,23 @@ async function init(db) {
   )`).run();
 
   await db.prepare("CREATE INDEX IF NOT EXISTS idx_keys_owner ON activation_keys(owner_id)").run();
+  await db.prepare("CREATE INDEX IF NOT EXISTS idx_keys_deleted_status ON activation_keys(deleted, status, created_at)").run();
   await db.prepare("CREATE INDEX IF NOT EXISTS idx_devices_key ON devices(key_hash)").run();
   await db.prepare("CREATE INDEX IF NOT EXISTS idx_devices_device ON devices(device_id)").run();
   await db.prepare("CREATE INDEX IF NOT EXISTS idx_devices_last_seen ON devices(last_seen)").run();
   await db.prepare("CREATE INDEX IF NOT EXISTS idx_wallet_sub ON wallet_transactions(subadmin_id,created_at)").run();
   await db.prepare("CREATE INDEX IF NOT EXISTS idx_key_tx_key ON key_transactions(key_hash,created_at)").run();
   await db.prepare("CREATE INDEX IF NOT EXISTS idx_key_tx_owner ON key_transactions(owner_id,created_at)").run();
+  await db.prepare("CREATE INDEX IF NOT EXISTS idx_package_history_created ON package_history(package_id, created_at)").run();
   await db.prepare("CREATE UNIQUE INDEX IF NOT EXISTS idx_payment_orders_tx ON payment_orders(upi_txn_ref) WHERE upi_txn_ref IS NOT NULL AND upi_txn_ref <> ''").run();
   await db.prepare("CREATE UNIQUE INDEX IF NOT EXISTS idx_payment_orders_key ON payment_orders(generated_key_hash) WHERE generated_key_hash IS NOT NULL AND generated_key_hash <> ''").run();
   await db.prepare("CREATE INDEX IF NOT EXISTS idx_payment_orders_device ON payment_orders(device_id, created_at)").run();
-  await db.prepare("CREATE INDEX IF NOT EXISTS idx_payment_orders_status ON payment_orders(payment_status, activation_status, created_at)").run();
+  await db.prepare("CREATE INDEX IF NOT EXISTS idx_payment_orders_deleted_status ON payment_orders(deleted, payment_status, activation_status, created_at)").run();
   await db.prepare("CREATE INDEX IF NOT EXISTS idx_payment_screenshots_order ON payment_screenshots(order_id)").run();
   await db.prepare("CREATE INDEX IF NOT EXISTS idx_purchase_audit_order ON purchase_audit_logs(order_id, created_at)").run();
+  await db.prepare("CREATE INDEX IF NOT EXISTS idx_key_req_status ON activation_key_requests(deleted, status, created_at)").run();
+  await db.prepare("CREATE INDEX IF NOT EXISTS idx_app_releases_slot ON app_releases(app_slot, deleted, is_published, created_at)").run();
+  await db.prepare("CREATE INDEX IF NOT EXISTS idx_admin_activity_created ON admin_activity_logs(module, created_at)").run();
 
   const seededFlag = await db.prepare(
     "SELECT setting_value FROM ul_settings WHERE setting_key='pricing_seeded_v1'"
@@ -675,411 +855,15 @@ async function getPrice(db) {
   return Math.max(0, Number(r?.setting_value ?? 200));
 }
 
-async function sha256Bytes(bytes) {
-  const d = await crypto.subtle.digest("SHA-256", bytes);
-  return [...new Uint8Array(d)]
-    .map(x => x.toString(16).padStart(2, "0"))
-    .join("");
-}
-
-function bytesToBase64(bytes) {
-  const chunkSize = 0x8000;
-  let binary = "";
-  for (let i = 0; i < bytes.length; i += chunkSize) {
-    binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
-  }
-  return btoa(binary);
-}
-
-function base64ToBytes(b64) {
-  const clean = String(b64 || "").replace(/^data:image\/[a-z0-9+.-]+;base64,/i, "").replace(/\s+/g, "");
-  if (!clean || !/^[A-Za-z0-9+/=]+$/.test(clean)) {
-    throw new Error("Invalid base64 image payload");
-  }
-  const bin = atob(clean);
-  const out = new Uint8Array(bin.length);
-  for (let i = 0; i < bin.length; i++) {
-    out[i] = bin.charCodeAt(i);
-  }
-  return out;
-}
-
-function inspectImageBytes(bytes) {
-  if (!(bytes instanceof Uint8Array)) {
-    throw new Error("Invalid image buffer");
-  }
-  if (bytes.length < MIN_SCREENSHOT_BYTES) {
-    throw new Error("Uploaded screenshot is empty or corrupted");
-  }
-  if (bytes.length > MAX_SCREENSHOT_BYTES) {
-    throw new Error(`Screenshot exceeds ${Math.round(MAX_SCREENSHOT_BYTES / 1024)} KB limit`);
-  }
-
-  let mimeType = "";
-  let width = 0;
-  let height = 0;
-
-  // PNG magic bytes: 89 50 4E 47 0D 0A 1A 0A + IHDR
-  if (
-    bytes.length >= 24 &&
-    bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4E && bytes[3] === 0x47 &&
-    bytes[4] === 0x0D && bytes[5] === 0x0A && bytes[6] === 0x1A && bytes[7] === 0x0A &&
-    bytes[12] === 0x49 && bytes[13] === 0x48 && bytes[14] === 0x44 && bytes[15] === 0x52
-  ) {
-    mimeType = "image/png";
-    width = (bytes[16] << 24 | bytes[17] << 16 | bytes[18] << 8 | bytes[19]) >>> 0;
-    height = (bytes[20] << 24 | bytes[21] << 16 | bytes[22] << 8 | bytes[23]) >>> 0;
-  } else if (bytes.length >= 16 && bytes[0] === 0xFF && bytes[1] === 0xD8 && bytes[2] === 0xFF) {
-    // JPEG SOF marker scan
-    mimeType = "image/jpeg";
-    let offset = 2;
-    while (offset + 9 < bytes.length) {
-      if (bytes[offset] !== 0xFF) {
-        offset++;
-        continue;
-      }
-      while (offset < bytes.length && bytes[offset] === 0xFF) offset++;
-      if (offset >= bytes.length) break;
-      const marker = bytes[offset++];
-      if (marker === 0xD8 || marker === 0xD9 || marker === 0x01 || (marker >= 0xD0 && marker <= 0xD7)) {
-        continue;
-      }
-      if (offset + 1 >= bytes.length) break;
-      const segLen = (bytes[offset] << 8) | bytes[offset + 1];
-      if (segLen < 2 || offset + segLen > bytes.length) break;
-      if (
-        (marker >= 0xC0 && marker <= 0xCF) &&
-        marker !== 0xC4 && marker !== 0xC8 && marker !== 0xCC &&
-        segLen >= 7
-      ) {
-        height = (bytes[offset + 3] << 8) | bytes[offset + 4];
-        width = (bytes[offset + 5] << 8) | bytes[offset + 6];
-        break;
-      }
-      offset += segLen;
-    }
-  } else if (
-    bytes.length >= 30 &&
-    bytes[0] === 0x52 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x46 &&
-    bytes[8] === 0x57 && bytes[9] === 0x45 && bytes[10] === 0x42 && bytes[11] === 0x50
-  ) {
-    // WebP RIFF....WEBP
-    mimeType = "image/webp";
-    const chunk = String.fromCharCode(bytes[12], bytes[13], bytes[14], bytes[15]);
-    if (chunk === "VP8X" && bytes.length >= 30) {
-      width = 1 + (bytes[24] | (bytes[25] << 8) | (bytes[26] << 16));
-      height = 1 + (bytes[27] | (bytes[28] << 8) | (bytes[29] << 16));
-    } else if (chunk === "VP8 " && bytes.length >= 30 && bytes[23] === 0x9D && bytes[24] === 0x01 && bytes[25] === 0x2A) {
-      width = (bytes[26] | (bytes[27] << 8)) & 0x3FFF;
-      height = (bytes[28] | (bytes[29] << 8)) & 0x3FFF;
-    } else if (chunk === "VP8L" && bytes.length >= 25 && bytes[20] === 0x2F) {
-      const b0 = bytes[21], b1 = bytes[22], b2 = bytes[23], b3 = bytes[24];
-      width = 1 + (b0 | ((b1 & 0x3F) << 8));
-      height = 1 + (((b1 & 0xC0) >> 6) | (b2 << 2) | ((b3 & 0x0F) << 10));
-    }
-  }
-
-  if (!mimeType) {
-    throw new Error("Unsupported file format. Only valid JPG, JPEG, PNG, or WebP screenshots are accepted.");
-  }
-  if (!Number.isInteger(width) || !Number.isInteger(height) ||
-      width < MIN_SCREENSHOT_DIM || height < MIN_SCREENSHOT_DIM ||
-      width > MAX_SCREENSHOT_DIM || height > MAX_SCREENSHOT_DIM) {
-    throw new Error(`Invalid screenshot dimensions (${width}x${height}). Must be between ${MIN_SCREENSHOT_DIM}x${MIN_SCREENSHOT_DIM} and ${MAX_SCREENSHOT_DIM}x${MAX_SCREENSHOT_DIM} px.`);
-  }
-
-  return { mimeType, byteSize: bytes.length, width, height };
-}
-
-function extractPngTextChunks(bytes) {
-  if (!(bytes instanceof Uint8Array) || bytes.length < 33 ||
-      bytes[0] !== 0x89 || bytes[1] !== 0x50 || bytes[2] !== 0x4E || bytes[3] !== 0x47) {
-    return "";
-  }
-  const dec = new TextDecoder("utf-8", { fatal: false });
-  const parts = [];
-  let offset = 8;
-  while (offset + 12 <= bytes.length) {
-    const len = ((bytes[offset] << 24) | (bytes[offset + 1] << 16) | (bytes[offset + 2] << 8) | bytes[offset + 3]) >>> 0;
-    const type = String.fromCharCode(bytes[offset + 4], bytes[offset + 5], bytes[offset + 6], bytes[offset + 7]);
-    const dataStart = offset + 8;
-    const dataEnd = dataStart + len;
-    if (dataEnd + 4 > bytes.length) break;
-    if (type === "tEXt" || type === "iTXt") {
-      const slice = bytes.subarray(dataStart, dataEnd);
-      parts.push(dec.decode(slice).replace(/\u0000+/g, ": ").trim());
-    }
-    if (type === "IEND") break;
-    offset = dataEnd + 4;
-  }
-  return parts.join("\n").trim();
-}
-
-function parsePaymentTimestampFromStrings(text, explicitDate = "", explicitTime = "", explicitIso = "") {
-  const combined = [explicitIso, explicitDate && explicitTime ? `${explicitDate} ${explicitTime}` : "", explicitDate, text].filter(Boolean).join("\n");
-
-  if (explicitIso) {
-    const ms = Date.parse(explicitIso);
-    if (Number.isFinite(ms)) {
-      return { ms, iso: new Date(ms).toISOString(), dateLabel: explicitDate || new Date(ms).toISOString().slice(0, 10), timeLabel: explicitTime || new Date(ms).toISOString().slice(11, 16) };
-    }
-  }
-
-  // Match ISO datetime in text: 2026-12-17T16:48:00Z or 2026-12-17 16:48:00
-  const isoMatch = combined.match(/\b(20\d{2}-\d{2}-\d{2})[T\s](\d{2}:\d{2}(?::\d{2})?(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?)\b/i);
-  if (isoMatch) {
-    const candidate = isoMatch[0].includes("T") ? isoMatch[0] : `${isoMatch[1]}T${isoMatch[2]}${/(?:Z|[+-]\d)/i.test(isoMatch[2]) ? "" : "Z"}`;
-    const ms = Date.parse(candidate);
-    if (Number.isFinite(ms)) {
-      return { ms, iso: new Date(ms).toISOString(), dateLabel: isoMatch[1], timeLabel: isoMatch[2] };
-    }
-  }
-
-  // Match common Indian UPI formats: "17 Dec 2026, 04:48 PM" or "17 Dec 2026 at 16:48" or "17/12/2026 04:48 PM"
-  const monthMap = { jan: 0, feb: 1, mar: 2, apr: 3, may: 4, jun: 5, jul: 6, aug: 7, sep: 8, oct: 9, nov: 10, dec: 11 };
-  const namedMonth = combined.match(/\b(\d{1,2})\s+(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\s+(20\d{2})(?:[\s,]+at|\s*,|\s+)(\d{1,2}):(\d{2})(?::(\d{2}))?\s*(AM|PM)?\b/i);
-  if (namedMonth) {
-    const day = Number(namedMonth[1]);
-    const month = monthMap[namedMonth[2].slice(0, 3).toLowerCase()];
-    const year = Number(namedMonth[3]);
-    let hour = Number(namedMonth[4]);
-    const min = Number(namedMonth[5]);
-    const sec = Number(namedMonth[6] || 0);
-    const ampm = (namedMonth[7] || "").toUpperCase();
-    if (ampm === "PM" && hour < 12) hour += 12;
-    if (ampm === "AM" && hour === 12) hour = 0;
-    // Interpret naive IST (+05:30) or UTC cleanly when comparing against order window if tz unspecified
-    const utcMs = Date.UTC(year, month, day, hour, min, sec);
-    const istMs = utcMs - 330 * 60000;
-    return {
-      ms: utcMs,
-      altIstMs: istMs,
-      iso: new Date(utcMs).toISOString(),
-      dateLabel: `${day} ${namedMonth[2]} ${year}`,
-      timeLabel: `${String(namedMonth[4]).padStart(2, "0")}:${namedMonth[5]}${ampm ? " " + ampm : ""}`
-    };
-  }
-
-  const slashDate = combined.match(/\b(\d{1,2})[\/\-](\d{1,2})[\/\-](20\d{2})[\s,]+(\d{1,2}):(\d{2})(?::(\d{2}))?\s*(AM|PM)?\b/i);
-  if (slashDate) {
-    const day = Number(slashDate[1]);
-    const month = Number(slashDate[2]) - 1;
-    const year = Number(slashDate[3]);
-    let hour = Number(slashDate[4]);
-    const min = Number(slashDate[5]);
-    const sec = Number(slashDate[6] || 0);
-    const ampm = (slashDate[7] || "").toUpperCase();
-    if (ampm === "PM" && hour < 12) hour += 12;
-    if (ampm === "AM" && hour === 12) hour = 0;
-    const utcMs = Date.UTC(year, month, day, hour, min, sec);
-    const istMs = utcMs - 330 * 60000;
-    return {
-      ms: utcMs,
-      altIstMs: istMs,
-      iso: new Date(utcMs).toISOString(),
-      dateLabel: `${slashDate[1]}/${slashDate[2]}/${slashDate[3]}`,
-      timeLabel: `${String(slashDate[4]).padStart(2, "0")}:${slashDate[5]}${ampm ? " " + ampm : ""}`
-    };
-  }
-
-  return null;
-}
-
-function parseUpiReceiptText(rawText, structured = {}, orderId = "") {
-  const text = String(rawText || "");
-  const lower = text.toLowerCase();
-
-  let status = str(structured.status || "", 40).toUpperCase();
-  if (!status) {
-    if (/\b(failed|declined|rejected|cancelled|canceled|unsuccessful|error|pending|processing|in\s+progress)\b/i.test(text)) {
-      const m = text.match(/\b(failed|declined|rejected|cancelled|canceled|unsuccessful|pending|processing)\b/i);
-      status = (m ? m[1] : "FAILED").toUpperCase();
-    } else if (/\b(payment\s+successful|transaction\s+successful|paid\s+successfully|completed|success|successful|money\s+sent)\b/i.test(text)) {
-      status = "SUCCESS";
-    }
-  } else if (["COMPLETED", "SUCCESSFUL", "PAID"].includes(status)) {
-    status = "SUCCESS";
-  }
-
-  let detectedAmount = structured.amount !== undefined && structured.amount !== null && structured.amount !== ""
-    ? Number(structured.amount)
-    : NaN;
-  const amountCandidates = [];
-  if (Number.isFinite(detectedAmount)) amountCandidates.push(detectedAmount);
-  const amtRegex = /(?:₹|rs\.?|inr|\$|usd|amount\s*[:\-]?\s*(?:₹|rs\.?|inr|\$)?)\s*([0-9][0-9,]*(?:\.[0-9]{1,2})?)/gi;
-  let m;
-  while ((m = amtRegex.exec(text)) !== null) {
-    const val = Number(m[1].replace(/,/g, ""));
-    if (Number.isFinite(val)) amountCandidates.push(val);
-  }
-  if (!Number.isFinite(detectedAmount) && amountCandidates.length > 0) {
-    detectedAmount = amountCandidates[0];
-  }
-
-  const upiMatches = text.match(/[a-zA-Z0-9._-]{2,}@[a-zA-Z0-9.-]{2,}/g) || [];
-  const normalizedUpis = [...new Set(upiMatches.map(u => u.toLowerCase()))];
-  const receiverUpi = str(structured.receiverUpi || "", 120).toLowerCase()
-    || (normalizedUpis.includes(OWNER_UPI_ID.toLowerCase()) ? OWNER_UPI_ID.toLowerCase() : (normalizedUpis[0] || ""));
-
-  let txnRef = str(structured.txnRef || structured.upiTxnRef || structured.utr || "", 80);
-  if (!txnRef) {
-    const utrMatch = text.match(/(?:utr|upi\s*(?:transaction\s*)?(?:ref(?:erence)?|id)|transaction\s*id|txn\s*(?:id|ref)|ref(?:erence)?\s*(?:no|id|#))\s*[:\-]?\s*([A-Za-z0-9]{8,35})/i)
-      || text.match(/\b([T][0-9]{12,28})\b/)
-      || text.match(/\b([0-9]{12})\b/);
-    if (utrMatch && utrMatch[1] && utrMatch[1] !== orderId) {
-      txnRef = utrMatch[1];
-    }
-  }
-
-  const parsedTime = parsePaymentTimestampFromStrings(
-    text,
-    str(structured.paymentDate || "", 60),
-    str(structured.paymentTime || "", 40),
-    str(structured.paymentTimestamp || "", 80)
-  );
-
+async function getSystemSettings(db) {
+  const rows = await db.prepare(
+    "SELECT setting_key, setting_value FROM ul_settings WHERE setting_key IN ('key_price','ai_confidence_threshold','payment_time_tolerance_sec')"
+  ).all();
+  const map = new Map((rows.results || []).map(r => [r.setting_key, r.setting_value]));
   return {
-    status,
-    detectedAmount,
-    amountCandidates,
-    receiverUpi,
-    normalizedUpis,
-    txnRef,
-    parsedTime,
-    rawText: str(text, 4000)
-  };
-}
-
-async function analyzeScreenshotEvidence({ env, order, bytes, imageInfo, clientOcrText }) {
-  let analyzerSource = "NONE";
-  let rawText = "";
-  let structured = {};
-
-  // 1. Optional test/custom analyzer binding
-  if (typeof env?.SCREENSHOT_ANALYZER === "function") {
-    analyzerSource = "CUSTOM_ANALYZER";
-    const res = await env.SCREENSHOT_ANALYZER({ bytes, imageInfo, order });
-    if (typeof res === "string") {
-      rawText = res;
-    } else if (res && typeof res === "object") {
-      rawText = String(res.rawText || res.text || "");
-      structured = res;
-    }
-  } else if (env?.AI && typeof env.AI.run === "function") {
-    // 2. Optional Cloudflare Workers AI vision model (no paid external APIs)
-    try {
-      analyzerSource = "WORKERS_AI";
-      const aiRes = await env.AI.run("@cf/meta/llama-3.2-11b-vision-instruct", {
-        prompt: "Extract exact payment status, amount, receiver UPI ID, UTR/Transaction ID, and payment date/time from this UPI screenshot as JSON: {status, amount, receiverUpi, txnRef, paymentDate, paymentTime, rawText}.",
-        image: [...bytes]
-      });
-      const responseText = String(aiRes?.response || aiRes?.description || "");
-      rawText = responseText;
-      try {
-        const jsonMatch = responseText.match(/\{[\s\S]*\}/);
-        if (jsonMatch) structured = JSON.parse(jsonMatch[0]);
-      } catch {}
-    } catch {
-      analyzerSource = "WORKERS_AI_FALLBACK";
-    }
-  }
-
-  // 3. Optional embedded PNG text chunk fallback (only when explicitly enabled; never trusted by default)
-  if (!rawText && env?.ALLOW_PNG_TEXT_CHUNKS === "true" && imageInfo.mimeType === "image/png") {
-    const chunkText = extractPngTextChunks(bytes);
-    if (chunkText) {
-      analyzerSource = "PNG_TEXT_CHUNK";
-      rawText = chunkText;
-    }
-  }
-
-  // 4. Optional browser OCR text (disabled by default; never trusted unless explicitly enabled)
-  if (!rawText && clientOcrText) {
-    analyzerSource = "CLIENT_OCR";
-    rawText = String(clientOcrText);
-  }
-
-  const parsed = parseUpiReceiptText(rawText, structured, order.id);
-  return { analyzerSource, parsed };
-}
-
-function evaluateVerificationChecks({ order, parsed, nowMs }) {
-  const reasons = [];
-  let hardRejection = false;
-
-  if (!parsed.rawText && !parsed.status && !parsed.txnRef && !Number.isFinite(parsed.detectedAmount)) {
-    return {
-      approved: false,
-      hardRejection: false,
-      resultCode: "PENDING_REVIEW",
-      reasons: ["Automatic reader could not read receipt fields from this screenshot. Order queued for Main Admin manual verification."]
-    };
-  }
-
-  // 1. Payment status must clearly show Success / Completed
-  if (!parsed.status || !["SUCCESS", "SUCCESSFUL", "COMPLETED", "PAID"].includes(parsed.status)) {
-    if (["FAILED", "DECLINED", "REJECTED", "CANCELLED", "CANCELED", "UNSUCCESSFUL"].includes(parsed.status)) {
-      hardRejection = true;
-      reasons.push(`Payment status shows ${parsed.status} instead of Success/Completed.`);
-    } else {
-      reasons.push(`Payment status could not be confirmed as Success/Completed (detected: ${parsed.status || "MISSING"}).`);
-    }
-  }
-
-  // 2. Payment amount must match selected server package price
-  const expectedAmount = Number(order.amount);
-  const exactMatch = parsed.amountCandidates.some(v => Math.abs(v - expectedAmount) <= 0.01);
-  if (!Number.isFinite(parsed.detectedAmount) || !exactMatch) {
-    if (Number.isFinite(parsed.detectedAmount)) hardRejection = true;
-    reasons.push(`Amount mismatch: expected ${order.currency} ${expectedAmount}, detected ${Number.isFinite(parsed.detectedAmount) ? parsed.detectedAmount : "NONE"}.`);
-  }
-
-  // 3. Receiver UPI ID must match 9339310095@ybl
-  const ownerLower = OWNER_UPI_ID.toLowerCase();
-  const hasOwnerUpi = parsed.receiverUpi === ownerLower || parsed.normalizedUpis.includes(ownerLower);
-  const conflictingUpi = parsed.receiverUpi && parsed.receiverUpi !== ownerLower;
-  if (!hasOwnerUpi || conflictingUpi) {
-    if (conflictingUpi) hardRejection = true;
-    reasons.push(`Receiver UPI mismatch: expected ${OWNER_UPI_ID}, detected ${parsed.receiverUpi || "NONE"}.`);
-  }
-
-  // 4. Transaction ID / UTR must be present & non-empty
-  if (!parsed.txnRef || parsed.txnRef.length < 8 || parsed.txnRef === order.id) {
-    reasons.push("Missing or invalid UPI Transaction ID / UTR (must be at least 8 alphanumeric characters).");
-  }
-
-  // 5. Payment date/time must be plausible and within allowed order window (checked against server clock)
-  const createdMs = Date.parse(order.created_at);
-  const expiresMs = Date.parse(order.expires_at || "") || (createdMs + ORDER_WINDOW_MS);
-  if (!parsed.parsedTime) {
-    reasons.push("Missing or unreadable payment date/time on receipt.");
-  } else {
-    const windowMin = createdMs - 120 * 1000;
-    const windowMax = Math.min(expiresMs + 60 * 1000, nowMs + 120 * 1000);
-    const fitsPrimary = parsed.parsedTime.ms >= windowMin && parsed.parsedTime.ms <= windowMax;
-    const fitsIst = Number.isFinite(parsed.parsedTime.altIstMs) &&
-      parsed.parsedTime.altIstMs >= windowMin &&
-      parsed.parsedTime.altIstMs <= windowMax;
-    if (!fitsPrimary && !fitsIst) {
-      hardRejection = true;
-      reasons.push(`Payment timestamp (${parsed.parsedTime.iso}) falls outside this order's permitted 5-minute window.`);
-    }
-  }
-
-  if (reasons.length === 0) {
-    return {
-      approved: true,
-      hardRejection: false,
-      resultCode: "PROVISIONAL_APPROVED",
-      reasons: ["All automated screenshot checks passed (Status, Amount, Payee UPI, Unique UTR, Window). Key issued provisionally pending Main Admin audit."]
-    };
-  }
-
-  return {
-    approved: false,
-    hardRejection,
-    resultCode: hardRejection ? "REJECTED" : "PENDING_REVIEW",
-    reasons
+    key_price: Math.max(0, Number(map.get("key_price") ?? 200)),
+    ai_confidence_threshold: Math.max(40, Math.min(99, Number(map.get("ai_confidence_threshold") ?? DEFAULT_AI_CONFIDENCE_THRESHOLD))),
+    payment_time_tolerance_sec: Math.max(30, Math.min(900, Number(map.get("payment_time_tolerance_sec") ?? DEFAULT_TIME_TOLERANCE_SEC)))
   };
 }
 
@@ -1108,6 +892,89 @@ function recordPurchaseAuditStmt(db, {
     JSON.stringify(details || {}),
     createdAt
   );
+}
+
+function recordAdminActivityStmt(db, {
+  actor = "MAIN",
+  module,
+  action,
+  targetType = "",
+  targetId = "",
+  summary = "",
+  details = {},
+  createdAt = nowISO()
+}) {
+  return db.prepare(`
+    INSERT INTO admin_activity_logs(
+      id, actor, module, action, target_type, target_id, summary, details_json, created_at
+    ) VALUES(?,?,?,?,?,?,?,?,?)
+  `).bind(
+    crypto.randomUUID(),
+    str(actor, 60) || "MAIN",
+    str(module, 60),
+    str(action, 80),
+    str(targetType, 60),
+    str(targetId, 120),
+    str(summary, 400),
+    JSON.stringify(details || {}),
+    createdAt
+  );
+}
+
+function recordPackageHistoryStmt(db, {
+  packageId,
+  packageName,
+  action,
+  actor = "MAIN",
+  price = 0,
+  durationDays = 0,
+  currency = "INR",
+  active = true,
+  details = {},
+  createdAt = nowISO()
+}) {
+  return db.prepare(`
+    INSERT INTO package_history(
+      id, package_id, package_name, action, actor, price, duration_days, currency, active, details_json, created_at
+    ) VALUES(?,?,?,?,?,?,?,?,?,?,?)
+  `).bind(
+    crypto.randomUUID(),
+    packageId,
+    str(packageName, 120),
+    str(action, 40),
+    str(actor, 60),
+    Math.max(0, Number(price || 0)),
+    Math.max(0, Number(durationDays || 0)),
+    normalizeCurrency(currency),
+    active ? 1 : 0,
+    JSON.stringify(details || {}),
+    createdAt
+  );
+}
+
+function formatAppRelease(row) {
+  if (!row) return null;
+  const resolvedSlot = resolveAppSlot(row.app_slot);
+  return {
+    id: row.id,
+    appSlot: resolvedSlot ? resolvedSlot.appSlot : row.app_slot,
+    appName: resolvedSlot ? resolvedSlot.appName : row.app_name,
+    displayName: row.display_name || row.file_name || row.app_name,
+    versionNumber: row.version_number || "",
+    versionCode: Number(row.version_code || 1),
+    releaseNotes: row.release_notes || "",
+    fileName: row.file_name,
+    fileType: row.file_type || "",
+    mimeType: row.mime_type || "application/octet-stream",
+    fileSize: Number(row.file_size || 0),
+    sha256Hash: row.sha256_hash || "",
+    isPublished: Number(row.is_published) === 1,
+    downloadEnabled: Number(row.download_enabled) === 1,
+    uploadedBy: row.uploaded_by || "MAIN",
+    releasedAt: row.released_at || row.created_at || "",
+    createdAt: row.created_at || "",
+    updatedAt: row.updated_at || ""
+  };
 }
 
 async function checkPublicRateLimit(db, req, bucket, maxHits, windowMs = 60_000) {
@@ -1226,10 +1093,12 @@ function formatPaymentOrder(row, includeKey = false) {
   if (!row) return null;
   const nowMs = Date.now();
   const isConfirmedPaid = row.payment_status === "Successful";
-  const isProvisionalApproved = row.verification_result === "PROVISIONAL_APPROVED" || row.payment_status === "Provisional";
-  const keyStatus = row.key_status !== undefined ? computeLiveKeyStatus(row) : (row.generated_key_hash ? (isConfirmedPaid ? "ACTIVE" : "PROVISIONAL") : "NONE");
+  const isAiVerified = row.verification_result === "VERIFIED" || row.verification_result === "PROVISIONAL_APPROVED" || row.payment_status === "Provisional";
+  const keyStatus = row.key_status !== undefined
+    ? computeLiveKeyStatus(row)
+    : (row.generated_key_hash ? (isConfirmedPaid ? "ACTIVE" : "NONE") : "NONE");
   const expiresAt = row.expires_at || (row.created_at ? new Date(Date.parse(row.created_at) + ORDER_WINDOW_MS).toISOString() : "");
-  const isExpired = !isConfirmedPaid && !isProvisionalApproved && !!expiresAt && Date.parse(expiresAt) <= nowMs;
+  const isExpired = !isConfirmedPaid && !isAiVerified && row.payment_status === "Pending" && !!expiresAt && Date.parse(expiresAt) <= nowMs;
   let reasons = [];
   if (row.verification_reasons) {
     try {
@@ -1239,7 +1108,8 @@ function formatPaymentOrder(row, includeKey = false) {
       reasons = [String(row.verification_reasons)];
     }
   }
-  const canExposeKey = includeKey && !!row.generated_key_hint && keyStatus !== "REVOKED" && (isConfirmedPaid || isProvisionalApproved);
+  const canExposeKey = includeKey && !!row.generated_key_hint && keyStatus !== "REVOKED" && (isConfirmedPaid || isAiVerified);
+  const bankVerified = row.verification_mode === "GATEWAY_WEBHOOK" || row.confirmed_by === "MAIN";
   return {
     orderId: row.id,
     requestId: row.request_id,
@@ -1258,6 +1128,9 @@ function formatPaymentOrder(row, includeKey = false) {
     activationStatus: row.activation_status || "Pending",
     verificationResult: row.verification_result || "NONE",
     verificationReasons: reasons,
+    verificationConfidence: Number(row.verification_confidence || 0),
+    manipulationScore: Number(row.manipulation_score || 0),
+    payerInfo: row.payer_info || "",
     clientSignal: row.client_signal || "NONE",
     clientSignalSource: row.client_signal_source || "",
     clientSignalDetail: row.client_signal_detail || "",
@@ -1273,9 +1146,10 @@ function formatPaymentOrder(row, includeKey = false) {
     generatedKeyHint: row.generated_key_hint || "",
     keyStatus,
     activationKey: canExposeKey ? row.generated_key_hint : null,
-    bankVerified: isConfirmedPaid,
-    provisionalApproved: isProvisionalApproved && !isConfirmedPaid && keyStatus !== "REVOKED",
-    adminConfirmed: isConfirmedPaid,
+    bankVerified,
+    provisionalApproved: isAiVerified && !bankVerified && keyStatus !== "REVOKED",
+    adminConfirmed: row.confirmed_by === "MAIN",
+    cancelledAt: row.cancelled_at || "",
     expiresAt,
     expired: isExpired,
     serverNow: new Date(nowMs).toISOString(),
@@ -1495,23 +1369,25 @@ async function adminLogin(req, env) {
   });
 }
 
-async function listKeys(db, ownerId = null) {
+async function listKeys(db, ownerId = null, filters = null) {
   await cleanupExpiredDeviceRegistries(db, nowISO());
 
-  const sql = `SELECT k.key_hint,k.expires_at,k.revoked,k.created_at,k.max_devices,k.owner_id,
-    k.paid_amount,k.duration_minutes,k.duration_days,k.plan_id,k.status,k.activated_at,k.last_reset_at,
+  const sql = `SELECT k.key_hash,k.key_hint,k.expires_at,k.revoked,k.created_at,k.max_devices,k.owner_id,
+    k.paid_amount,k.duration_minutes,k.duration_days,k.plan_id,k.plan_name,k.customer_name,k.order_id,
+    k.status,k.activated_at,k.last_reset_at,
     s.username AS creator_username,
     (SELECT COUNT(*) FROM devices d WHERE d.key_hash=k.key_hash) AS device_count,
+    COALESCE((SELECT GROUP_CONCAT(d.device_id, ', ') FROM devices d WHERE d.key_hash=k.key_hash), '') AS device_ids,
     COALESCE(NULLIF(k.activated_at,''), (SELECT MIN(d.created_at) FROM devices d WHERE d.key_hash=k.key_hash), '') AS first_activated_at
     FROM activation_keys k LEFT JOIN subadmins s ON s.id=k.owner_id
-    ${ownerId ? "WHERE k.owner_id=?" : ""}
-    ORDER BY k.created_at DESC LIMIT 1000`;
+    WHERE COALESCE(k.deleted,0)=0 ${ownerId ? "AND k.owner_id=?" : ""}
+    ORDER BY k.created_at DESC LIMIT 2000`;
 
   const r = ownerId
     ? await db.prepare(sql).bind(ownerId).all()
     : await db.prepare(sql).all();
 
-  return (r.results || []).map(k => ({
+  const mapped = (r.results || []).map(k => ({
     key_hint: k.key_hint,
     expires_at: k.expires_at,
     revoked: k.revoked,
@@ -1520,11 +1396,15 @@ async function listKeys(db, ownerId = null) {
     last_reset_at: k.last_reset_at || "",
     max_devices: k.max_devices,
     device_count: k.device_count,
+    device_ids: k.device_ids || "",
     owner_id: k.owner_id,
     paid_amount: Number(k.paid_amount || 0),
     duration_minutes: Number(k.duration_minutes || 0),
     duration_days: Number(k.duration_days || 0),
     plan_id: k.plan_id || "",
+    plan_name: k.plan_name || k.plan_id || "",
+    customer_name: k.customer_name || "",
+    order_id: k.order_id || "",
     creator_type: k.owner_id === "MAIN" ? "MAIN ADMIN" : "SUBADMIN",
     creator_username: k.creator_username || "",
     status: k.revoked
@@ -1533,13 +1413,32 @@ async function listKeys(db, ownerId = null) {
         ? (k.status === "PROVISIONAL" ? "PROVISIONAL" : "ACTIVE")
         : "EXPIRED"
   }));
+
+  if (!filters) return mapped;
+
+  const qLower = str(filters.q, 120).toLowerCase();
+  const statusFilter = str(filters.fixedStatus || filters.status, 30).toUpperCase();
+  const fromIso = filters.fromDate ? (filters.fromDate.length === 10 ? `${filters.fromDate}T00:00:00.000Z` : filters.fromDate) : "";
+  const toIso = filters.toDate ? (filters.toDate.length === 10 ? `${filters.toDate}T23:59:59.999Z` : filters.toDate) : "";
+
+  const filtered = mapped.filter(k => {
+    if (statusFilter && k.status !== statusFilter) return false;
+    if (fromIso && k.created_at < fromIso) return false;
+    if (toIso && k.created_at > toIso) return false;
+    if (qLower) {
+      const hay = `${k.key_hint} ${k.plan_name} ${k.plan_id} ${k.customer_name} ${k.order_id} ${k.device_ids} ${k.creator_username}`.toLowerCase();
+      if (!hay.includes(qLower)) return false;
+    }
+    return true;
+  });
+  return filtered;
 }
 
 async function setRevoked(db, key, revoked, ownerId = null) {
   const hash = await sha256(key);
   const existing = ownerId
-    ? await db.prepare("SELECT expires_at,purchase_id FROM activation_keys WHERE key_hash=? AND owner_id=?").bind(hash, ownerId).first()
-    : await db.prepare("SELECT expires_at,purchase_id FROM activation_keys WHERE key_hash=?").bind(hash).first();
+    ? await db.prepare("SELECT expires_at,purchase_id FROM activation_keys WHERE key_hash=? AND owner_id=? AND COALESCE(deleted,0)=0").bind(hash, ownerId).first()
+    : await db.prepare("SELECT expires_at,purchase_id FROM activation_keys WHERE key_hash=? AND COALESCE(deleted,0)=0").bind(hash).first();
 
   if (!existing) return false;
 
@@ -1560,8 +1459,8 @@ async function setRevoked(db, key, revoked, ownerId = null) {
       : "EXPIRED";
 
   const sql = ownerId
-    ? "UPDATE activation_keys SET revoked=?,status=? WHERE key_hash=? AND owner_id=?"
-    : "UPDATE activation_keys SET revoked=?,status=? WHERE key_hash=?";
+    ? "UPDATE activation_keys SET revoked=?,status=? WHERE key_hash=? AND owner_id=? AND COALESCE(deleted,0)=0"
+    : "UPDATE activation_keys SET revoked=?,status=? WHERE key_hash=? AND COALESCE(deleted,0)=0";
 
   const update = ownerId
     ? db.prepare(sql).bind(revoked ? 1 : 0, nextStatus, hash, ownerId)
@@ -1996,23 +1895,355 @@ async function adminRoutes(req, env, db, path) {
     });
   }
 
+  if (path === "/api/admin/apps/upload" && method === "POST") {
+    let form;
+    try {
+      form = await req.formData();
+    } catch {
+      return json({ error: "Invalid multipart form data" }, 400);
+    }
+
+    const slotMeta = resolveAppSlot(form.get("appSlot") || form.get("slot"));
+    if (!slotMeta) {
+      return json({ error: "appSlot must be ULTRA_LOADER or VPN_APP" }, 400);
+    }
+
+    const rawDisplay = str(form.get("displayName") || "", 120);
+    const versionNumber = str(form.get("versionNumber") || "", 60);
+    const rawCode = Number.parseInt(String(form.get("versionCode") || "1"), 10);
+    const versionCode = Number.isInteger(rawCode) && rawCode >= 1 ? rawCode : 1;
+    const releaseNotes = str(form.get("releaseNotes") || form.get("description") || "", 4000);
+    const publishNow = String(form.get("publish") ?? "true").toLowerCase() !== "false";
+    const downloadEnabled = String(form.get("downloadEnabled") ?? "true").toLowerCase() !== "false";
+
+    const collected = [];
+    for (const f of form.getAll("files")) {
+      if (f && typeof f.arrayBuffer === "function" && f.name) collected.push(f);
+    }
+    const singleA = form.get("file");
+    const singleB = form.get("apk");
+    if (singleA && typeof singleA.arrayBuffer === "function" && singleA.name && !collected.includes(singleA)) {
+      collected.push(singleA);
+    }
+    if (singleB && typeof singleB.arrayBuffer === "function" && singleB.name && !collected.includes(singleB)) {
+      collected.push(singleB);
+    }
+
+    if (!collected.length) {
+      return json({ error: "Please attach at least one file to upload" }, 400);
+    }
+
+    const createdReleases = [];
+    const batchStmts = [];
+    const now = nowISO();
+
+    for (let idx = 0; idx < collected.length; idx++) {
+      const f = collected[idx];
+      const fileBytes = new Uint8Array(await f.arrayBuffer());
+      let info;
+      try {
+        info = inspectAppUploadFile(fileBytes, f.name, f.type || "");
+      } catch (e) {
+        return json({ error: e.message || `Invalid file: ${f.name}` }, 400);
+      }
+
+      const sha = await sha256Bytes(fileBytes);
+      const releaseId = "REL-" + crypto.randomUUID().replace(/-/g, "").slice(0, 12).toUpperCase();
+      const displayName = collected.length === 1
+        ? (rawDisplay || info.fileName.replace(/\.[^/.]+$/, "") || info.fileName)
+        : (rawDisplay ? `${rawDisplay} - ${info.fileName}` : (info.fileName.replace(/\.[^/.]+$/, "") || info.fileName));
+
+      let chunkIndex = 0;
+      for (let off = 0; off < fileBytes.length; off += APK_CHUNK_BYTES) {
+        const slice = fileBytes.subarray(off, Math.min(fileBytes.length, off + APK_CHUNK_BYTES));
+        batchStmts.push(
+          db.prepare("INSERT INTO app_release_chunks(release_id, chunk_index, chunk_data) VALUES(?,?,?)")
+            .bind(releaseId, chunkIndex++, bytesToBase64(slice))
+        );
+      }
+
+      batchStmts.push(
+        db.prepare(`
+          INSERT INTO app_releases(
+            id, app_slot, app_name, display_name, version_number, version_code, release_notes,
+            file_name, file_type, mime_type, file_size, sha256_hash, storage_mode, storage_key,
+            is_published, download_enabled, uploaded_by, deleted, deleted_at, deleted_by,
+            released_at, created_at, updated_at
+          ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,'D1_CHUNKS','',?,?, 'MAIN', 0, '', '', ?,?,?)
+        `).bind(
+          releaseId,
+          slotMeta.appSlot,
+          slotMeta.appName,
+          str(displayName, 120),
+          versionNumber,
+          versionCode,
+          releaseNotes,
+          info.fileName,
+          info.fileType,
+          info.mimeType,
+          info.fileSize,
+          sha,
+          publishNow ? 1 : 0,
+          downloadEnabled ? 1 : 0,
+          now,
+          now,
+          now
+        ),
+        recordAdminActivityStmt(db, {
+          module: "APPS",
+          action: "UPLOAD_FILE",
+          targetType: slotMeta.appSlot,
+          targetId: releaseId,
+          summary: `Uploaded ${info.fileType} '${displayName}' (${info.fileName}) to ${slotMeta.appName}`,
+          details: { appSlot: slotMeta.appSlot, displayName, fileName: info.fileName, fileSize: info.fileSize, isPublished: publishNow },
+          createdAt: now
+        })
+      );
+
+      createdReleases.push({
+        id: releaseId,
+        appSlot: slotMeta.appSlot,
+        appName: slotMeta.appName,
+        displayName,
+        versionNumber,
+        versionCode,
+        releaseNotes,
+        fileName: info.fileName,
+        fileType: info.fileType,
+        mimeType: info.mimeType,
+        fileSize: info.fileSize,
+        sha256Hash: sha,
+        isPublished: publishNow,
+        downloadEnabled,
+        uploadedBy: "MAIN",
+        releasedAt: now,
+        createdAt: now,
+        updatedAt: now
+      });
+    }
+
+    await db.batch(batchStmts);
+    return json({
+      ok: true,
+      count: createdReleases.length,
+      release: createdReleases[0],
+      releases: createdReleases
+    });
+  }
+
+  if (path === "/api/admin/apps/replace" && method === "POST") {
+    let form;
+    try {
+      form = await req.formData();
+    } catch {
+      return json({ error: "Invalid multipart form data" }, 400);
+    }
+
+    const releaseId = str(form.get("id") || form.get("releaseId"), 80);
+    const file = form.get("file") || form.get("apk");
+    if (!releaseId || !file || typeof file.arrayBuffer !== "function" || !file.name) {
+      return json({ error: "id and replacement file are required" }, 400);
+    }
+
+    const existing = await db.prepare(
+      "SELECT * FROM app_releases WHERE id=? AND COALESCE(deleted,0)=0"
+    ).bind(releaseId).first();
+    if (!existing) {
+      return json({ error: "Application file record not found" }, 404);
+    }
+
+    const fileBytes = new Uint8Array(await file.arrayBuffer());
+    let info;
+    try {
+      info = inspectAppUploadFile(fileBytes, file.name, file.type || "");
+    } catch (e) {
+      return json({ error: e.message || "Invalid replacement file" }, 400);
+    }
+
+    const sha = await sha256Bytes(fileBytes);
+    const now = nowISO();
+    const nextDisplayName = str(form.get("displayName") || "", 120) || existing.display_name || info.fileName;
+    const nextNotes = form.get("releaseNotes") !== null
+      ? str(form.get("releaseNotes"), 4000)
+      : (existing.release_notes || "");
+    const nextVersion = form.get("versionNumber") !== null
+      ? str(form.get("versionNumber"), 60)
+      : (existing.version_number || "");
+
+    const stmts = [
+      db.prepare("DELETE FROM app_release_chunks WHERE release_id=?").bind(releaseId)
+    ];
+    let chunkIndex = 0;
+    for (let off = 0; off < fileBytes.length; off += APK_CHUNK_BYTES) {
+      const slice = fileBytes.subarray(off, Math.min(fileBytes.length, off + APK_CHUNK_BYTES));
+      stmts.push(
+        db.prepare("INSERT INTO app_release_chunks(release_id, chunk_index, chunk_data) VALUES(?,?,?)")
+          .bind(releaseId, chunkIndex++, bytesToBase64(slice))
+      );
+    }
+    stmts.push(
+      db.prepare(`
+        UPDATE app_releases
+        SET display_name=?, version_number=?, release_notes=?, file_name=?, file_type=?,
+            mime_type=?, file_size=?, sha256_hash=?, updated_at=?
+        WHERE id=?
+      `).bind(
+        nextDisplayName,
+        nextVersion,
+        nextNotes,
+        info.fileName,
+        info.fileType,
+        info.mimeType,
+        info.fileSize,
+        sha,
+        now,
+        releaseId
+      ),
+      recordAdminActivityStmt(db, {
+        module: "APPS",
+        action: "REPLACE_FILE",
+        targetType: existing.app_slot,
+        targetId: releaseId,
+        summary: `Replaced file '${nextDisplayName}' (${info.fileName}, ${info.fileSize} bytes) in ${existing.app_name}`,
+        createdAt: now
+      })
+    );
+    await db.batch(stmts);
+    const updated = await db.prepare("SELECT * FROM app_releases WHERE id=?").bind(releaseId).first();
+    return json({ ok: true, release: formatAppRelease(updated) });
+  }
+
   const b = method === "POST" ? await readBody(req) : {};
 
+  if (path === "/api/admin/overview" && method === "GET") {
+    const now = nowISO();
+    await cleanupExpiredDeviceRegistries(db, now);
+    const [custRow, keyRow, payRow, pkgRow, appRow, recentLogs] = await Promise.all([
+      db.prepare(`
+        SELECT COUNT(*) AS n FROM (
+          SELECT DISTINCT device_id FROM payment_orders WHERE COALESCE(deleted,0)=0
+          UNION
+          SELECT DISTINCT device_id FROM devices
+        )
+      `).first(),
+      db.prepare(`
+        SELECT SUM(CASE WHEN revoked=0 AND expires_at>? THEN 1 ELSE 0 END) AS active_keys
+        FROM activation_keys WHERE COALESCE(deleted,0)=0
+      `).bind(now).first(),
+      db.prepare(`
+        SELECT
+          SUM(CASE WHEN payment_status IN ('Pending','Pending Review') THEN 1 ELSE 0 END) AS pending_req,
+          COUNT(*) AS total_tx
+        FROM payment_orders WHERE COALESCE(deleted,0)=0
+      `).first(),
+      db.prepare("SELECT COUNT(*) AS n FROM pricing_plans WHERE COALESCE(deleted,0)=0").first(),
+      db.prepare("SELECT COUNT(*) AS n FROM app_releases WHERE COALESCE(deleted,0)=0 AND is_published=1").first(),
+      db.prepare("SELECT * FROM admin_activity_logs ORDER BY created_at DESC LIMIT 12").all()
+    ]);
+    return json({
+      ok: true,
+      stats: {
+        totalCustomers: Number(custRow?.n || 0),
+        totalActiveKeys: Number(keyRow?.active_keys || 0),
+        pendingPaymentRequests: Number(payRow?.pending_req || 0),
+        totalTransactions: Number(payRow?.total_tx || 0),
+        totalPackages: Number(pkgRow?.n || 0),
+        publishedAppVersions: Number(appRow?.n || 0)
+      },
+      recentActivity: recentLogs.results || []
+    });
+  }
+
   if (path === "/api/admin/keys" && method === "GET") {
-    return json({ keys: await listKeys(db) });
+    const u = new URL(req.url);
+    const filters = {
+      q: str(u.searchParams.get("q"), 120),
+      status: str(u.searchParams.get("status"), 30),
+      fromDate: str(u.searchParams.get("fromDate"), 40),
+      toDate: str(u.searchParams.get("toDate"), 40)
+    };
+    const filtered = await listKeys(db, null, filters);
+    if (u.searchParams.has("page") || u.searchParams.has("pageSize")) {
+      const { page, pageSize } = parsePaging(u, 12, 100);
+      const paged = paginateSlice(filtered, page, pageSize);
+      return json({ keys: paged.rows, pagination: paged.pagination });
+    }
+    return json({ keys: filtered, pagination: paginateMeta(filtered.length, 1, Math.max(1, filtered.length || 12)) });
+  }
+
+  if (path === "/api/admin/keys/detail" && method === "GET") {
+    const keyHint = str(new URL(req.url).searchParams.get("key"), 200);
+    if (!keyHint) return json({ error: "key is required" }, 400);
+    const kh = await sha256(keyHint);
+    const row = await db.prepare("SELECT * FROM activation_keys WHERE key_hash=?").bind(kh).first();
+    if (!row) return json({ error: "Activation key not found" }, 404);
+    const [devs, txs, ord] = await Promise.all([
+      db.prepare("SELECT * FROM devices WHERE key_hash=? ORDER BY last_seen DESC").bind(kh).all(),
+      db.prepare("SELECT * FROM key_transactions WHERE key_hash=? ORDER BY created_at DESC LIMIT 100").bind(kh).all(),
+      db.prepare("SELECT id,payment_status,amount,currency,upi_txn_ref,created_at FROM payment_orders WHERE generated_key_hash=?").bind(kh).first()
+    ]);
+    return json({ ok: true, key: row, devices: devs.results || [], transactions: txs.results || [], paymentOrder: ord || null });
+  }
+
+  if (path === "/api/admin/keys/update" && method === "POST") {
+    const key = str(b.key, 200);
+    if (!key) return json({ error: "key is required" }, 400);
+    const kh = await sha256(key);
+    const existing = await db.prepare("SELECT * FROM activation_keys WHERE key_hash=? AND COALESCE(deleted,0)=0").bind(kh).first();
+    if (!existing) return json({ error: "Activation key not found" }, 404);
+    const maxDevices = b.maxDevices !== undefined ? Number(b.maxDevices) : Number(existing.max_devices || 1);
+    if (!Number.isInteger(maxDevices) || maxDevices < 1 || maxDevices > 99999) {
+      return json({ error: "Device limit must be 1–99999" }, 400);
+    }
+    let nextExpiry = existing.expires_at;
+    if (b.expiresAt) {
+      const ms = Date.parse(b.expiresAt);
+      if (!Number.isFinite(ms)) return json({ error: "Invalid expiresAt timestamp" }, 400);
+      nextExpiry = new Date(ms).toISOString();
+    }
+    const customerName = b.customerName !== undefined ? str(b.customerName, 120) : (existing.customer_name || "");
+    const nextStatus = Number(existing.revoked) === 1
+      ? "REVOKED"
+      : (Date.parse(nextExpiry) > Date.now() ? "ACTIVE" : "EXPIRED");
+    const now = nowISO();
+    await db.batch([
+      db.prepare("UPDATE activation_keys SET max_devices=?, expires_at=?, customer_name=?, status=? WHERE key_hash=?")
+        .bind(maxDevices, nextExpiry, customerName, nextStatus, kh),
+      recordAdminActivityStmt(db, {
+        module: "ACTIVATION",
+        action: "UPDATE_KEY",
+        targetType: "KEY",
+        targetId: existing.key_hint,
+        summary: `Updated key ${existing.key_hint} (maxDevices=${maxDevices})`,
+        createdAt: now
+      })
+    ]);
+    return json({ ok: true, key: existing.key_hint, maxDevices, expiresAt: nextExpiry, customerName, status: nextStatus });
   }
 
   if (path === "/api/admin/devices" && method === "GET") {
     await cleanupExpiredDeviceRegistries(db, nowISO());
+    const u = new URL(req.url);
+    const qLower = str(u.searchParams.get("q"), 120).toLowerCase();
     const r = await db.prepare(`SELECT d.device_id,d.device_name,d.device_model,d.os_version,d.app_version,
       d.created_at,d.last_seen,k.key_hint,k.owner_id,k.expires_at,s.username AS creator_username
       FROM devices d LEFT JOIN activation_keys k ON k.key_hash=d.key_hash
       LEFT JOIN subadmins s ON s.id=k.owner_id
-      ORDER BY d.last_seen DESC LIMIT 1000`).all();
-    return json({ devices: (r.results || []).map(d => ({
+      WHERE COALESCE(k.deleted,0)=0
+      ORDER BY d.last_seen DESC LIMIT 2000`).all();
+    let devices = (r.results || []).map(d => ({
       ...d,
       creator_type: d.owner_id === "MAIN" ? "MAIN ADMIN" : d.owner_id ? "SUBADMIN" : "MASTER KEY"
-    })) });
+    }));
+    if (qLower) {
+      devices = devices.filter(d => `${d.device_id} ${d.device_name} ${d.device_model} ${d.key_hint} ${d.os_version}`.toLowerCase().includes(qLower));
+    }
+    if (u.searchParams.has("page") || u.searchParams.has("pageSize")) {
+      const { page, pageSize } = parsePaging(u, 12, 100);
+      const paged = paginateSlice(devices, page, pageSize);
+      return json({ devices: paged.rows, pagination: paged.pagination });
+    }
+    return json({ devices, pagination: paginateMeta(devices.length, 1, Math.max(1, devices.length || 12)) });
   }
 
   if (path === "/api/admin/keys/generate" && method === "POST") {
@@ -2055,12 +2286,13 @@ async function adminRoutes(req, env, db, path) {
         paidAmount: plan.price
       };
 
+      const customerName = str(b.customerName || "", 120);
       await db.batch([
         db.prepare(`INSERT INTO activation_keys(
           key_hash,key_hint,expires_at,revoked,created_at,max_devices,owner_id,purchase_id,
-          paid_amount,duration_minutes,duration_days,plan_id,status,activated_at,last_reset_at
-        ) VALUES(?,?,?,0,?,?,?,?,?,?,?,?, 'ACTIVE', '', '')`)
-          .bind(hash, key, expiresAt, now, max, "MAIN", requestId, plan.price, plan.durationMinutes, plan.durationDays, plan.planId),
+          paid_amount,duration_minutes,duration_days,plan_id,plan_name,customer_name,status,activated_at,last_reset_at
+        ) VALUES(?,?,?,0,?,?,?,?,?,?,?,?,?,?, 'ACTIVE', '', '')`)
+          .bind(hash, key, expiresAt, now, max, "MAIN", requestId, plan.price, plan.durationMinutes, plan.durationDays, plan.planId, plan.planName, customerName),
 
         db.prepare(`INSERT INTO key_transactions(
           id,request_id,key_hash,key_hint,owner_id,actor_type,actor_id,action_type,
@@ -2097,7 +2329,16 @@ async function adminRoutes(req, env, db, path) {
           UPDATE billing_requests
           SET status='COMPLETED', key_hash=?, response_json=?
           WHERE request_id=?
-        `).bind(hash, JSON.stringify(payload), requestId)
+        `).bind(hash, JSON.stringify(payload), requestId),
+
+        recordAdminActivityStmt(db, {
+          module: "ACTIVATION",
+          action: "GENERATE_KEY",
+          targetType: "KEY",
+          targetId: key,
+          summary: `Generated key ${key} (${plan.planName}${customerName ? ", customer: " + customerName : ""})`,
+          createdAt: now
+        })
       ]);
 
       return json(payload);
@@ -2174,24 +2415,90 @@ async function adminRoutes(req, env, db, path) {
 
   if (path === "/api/admin/keys/delete" && method === "POST") {
     const key = str(b.key, 200);
-
     if (!key) return json({ error: "Key is required" }, 400);
-
     const hash = await sha256(key);
-
     const found = await db.prepare(
-      "SELECT key_hash FROM activation_keys WHERE key_hash=?"
+      "SELECT key_hash, key_hint FROM activation_keys WHERE key_hash=? AND COALESCE(deleted,0)=0"
     ).bind(hash).first();
-
     if (!found) return json({ error: "Activation key not found" }, 404);
 
-    // Preserve key_transactions & wallet_transactions history; remove only active key and device bindings.
+    const now = nowISO();
     await db.batch([
       db.prepare("DELETE FROM devices WHERE key_hash=?").bind(hash),
-      db.prepare("DELETE FROM activation_keys WHERE key_hash=?").bind(hash)
+      db.prepare("UPDATE activation_keys SET deleted=1, deleted_at=?, deleted_by='MAIN', revoked=1, status='REVOKED' WHERE key_hash=?").bind(now, hash),
+      recordAdminActivityStmt(db, {
+        module: "ACTIVATION",
+        action: "SOFT_DELETE_KEY",
+        targetType: "KEY",
+        targetId: found.key_hint,
+        summary: `Soft deleted key ${found.key_hint}`,
+        createdAt: now
+      })
     ]);
+    return json({ ok: true, deleted: true, softDeleted: true, historyPreserved: true });
+  }
 
-    return json({ ok: true, deleted: true, historyPreserved: true });
+  if (path === "/api/admin/key-requests" && method === "GET") {
+    const u = new URL(req.url);
+    const qLower = str(u.searchParams.get("q"), 120).toLowerCase();
+    const statusFilter = str(u.searchParams.get("status"), 30).toUpperCase();
+    const fromIso = str(u.searchParams.get("fromDate"), 40);
+    const toIso = str(u.searchParams.get("toDate"), 40);
+
+    const rows = await db.prepare(`
+      SELECT po.id AS id,
+             CASE WHEN po.customer_ref<>'' THEN po.customer_ref ELSE po.device_id END AS customer_ref,
+             po.device_id,
+             po.package_id AS plan_id,
+             po.package_name_snapshot AS plan_name,
+             po.amount,
+             po.currency,
+             po.payment_status,
+             po.verification_result,
+             po.generated_key_hint AS key_hint,
+             po.created_at,
+             CASE
+               WHEN po.generated_key_hash<>'' AND po.payment_status='Successful' THEN 'APPROVED'
+               WHEN po.payment_status='Cancelled' THEN 'CANCELLED'
+               WHEN po.payment_status IN ('Rejected','Failed','Expired') THEN 'REJECTED'
+               ELSE 'PENDING'
+             END AS req_status
+      FROM payment_orders po
+      WHERE COALESCE(po.deleted,0)=0
+      ORDER BY po.created_at DESC LIMIT 1000
+    `).all();
+
+    let list = (rows.results || []).map(r => ({
+      id: r.id,
+      requesterType: "PUBLIC_BUY",
+      customerRef: r.customer_ref,
+      customer_ref: r.customer_ref,
+      deviceId: r.device_id,
+      device_id: r.device_id,
+      planId: r.plan_id,
+      plan_id: r.plan_id,
+      planName: r.plan_name,
+      plan_name: r.plan_name,
+      amount: Number(r.amount || 0),
+      currency: r.currency || "INR",
+      paymentStatus: r.payment_status,
+      verificationResult: r.verification_result,
+      status: r.req_status,
+      keyHint: r.key_hint || "",
+      key_hint: r.key_hint || "",
+      createdAt: r.created_at,
+      created_at: r.created_at
+    })).filter(r => {
+      if (statusFilter && r.status !== statusFilter) return false;
+      if (fromIso && r.createdAt < (fromIso.length === 10 ? `${fromIso}T00:00:00.000Z` : fromIso)) return false;
+      if (toIso && r.createdAt > (toIso.length === 10 ? `${toIso}T23:59:59.999Z` : toIso)) return false;
+      if (qLower && !`${r.id} ${r.customerRef} ${r.deviceId} ${r.planName} ${r.keyHint}`.toLowerCase().includes(qLower)) return false;
+      return true;
+    });
+
+    const { page, pageSize } = parsePaging(u, 12, 100);
+    const paged = paginateSlice(list, page, pageSize);
+    return json({ ok: true, requests: paged.rows, pagination: paged.pagination });
   }
 
   async function upsertGlobalPackage(b) {
@@ -2222,23 +2529,45 @@ async function adminRoutes(req, env, db, path) {
 
     const now = nowISO();
     const id = rawId || `plan_custom_${resolvedDays}d_${crypto.randomUUID().slice(0, 8)}`;
+    const prev = await db.prepare("SELECT id FROM pricing_plans WHERE id=?").bind(id).first();
 
-    await db.prepare(`
-      INSERT INTO pricing_plans(
-        id,name,duration_days,duration_minutes,price,description,currency,deleted,is_default,active,sort_order,created_at,updated_at
-      ) VALUES(?,?,?,?,?,?,?,0,0,?,?,?,?)
-      ON CONFLICT(id) DO UPDATE SET
-        name=excluded.name,
-        duration_days=excluded.duration_days,
-        duration_minutes=excluded.duration_minutes,
-        price=excluded.price,
-        description=excluded.description,
-        currency=excluded.currency,
-        deleted=0,
-        active=excluded.active,
-        sort_order=excluded.sort_order,
-        updated_at=excluded.updated_at
-    `).bind(id, name, resolvedDays, durationMinutes, price, description, currency, active ? 1 : 0, sortOrder, now, now).run();
+    await db.batch([
+      db.prepare(`
+        INSERT INTO pricing_plans(
+          id,name,duration_days,duration_minutes,price,description,currency,deleted,is_default,active,sort_order,created_at,updated_at
+        ) VALUES(?,?,?,?,?,?,?,0,0,?,?,?,?)
+        ON CONFLICT(id) DO UPDATE SET
+          name=excluded.name,
+          duration_days=excluded.duration_days,
+          duration_minutes=excluded.duration_minutes,
+          price=excluded.price,
+          description=excluded.description,
+          currency=excluded.currency,
+          deleted=0,
+          active=excluded.active,
+          sort_order=excluded.sort_order,
+          updated_at=excluded.updated_at
+      `).bind(id, name, resolvedDays, durationMinutes, price, description, currency, active ? 1 : 0, sortOrder, now, now),
+      recordPackageHistoryStmt(db, {
+        packageId: id,
+        packageName: name,
+        action: prev ? "UPDATED" : "CREATED",
+        price,
+        durationDays: resolvedDays,
+        currency,
+        active,
+        details: { durationMinutes, description },
+        createdAt: now
+      }),
+      recordAdminActivityStmt(db, {
+        module: "PACKAGES",
+        action: prev ? "UPDATE_PACKAGE" : "CREATE_PACKAGE",
+        targetType: "PACKAGE",
+        targetId: id,
+        summary: `${prev ? "Updated" : "Created"} package '${name}' (${currency} ${price}, ${resolvedDays}d)`,
+        createdAt: now
+      })
+    ]);
 
     const versionMeta = await bumpPackagesVersion(db);
     return {
@@ -2292,24 +2621,67 @@ async function adminRoutes(req, env, db, path) {
     if (!id || typeof b.active !== "boolean") {
       return json({ error: "Plan id and active boolean are required" }, 400);
     }
-    const r = await db.prepare(
-      "UPDATE pricing_plans SET active=?, updated_at=? WHERE id=? AND COALESCE(deleted,0)=0"
-    ).bind(b.active ? 1 : 0, nowISO(), id).run();
-    if (!(r.meta?.changes > 0)) return json({ error: "Plan not found" }, 404);
+    const now = nowISO();
+    const pkg = await db.prepare("SELECT * FROM pricing_plans WHERE id=? AND COALESCE(deleted,0)=0").bind(id).first();
+    if (!pkg) return json({ error: "Plan not found" }, 404);
+    await db.batch([
+      db.prepare("UPDATE pricing_plans SET active=?, updated_at=? WHERE id=?").bind(b.active ? 1 : 0, now, id),
+      recordPackageHistoryStmt(db, {
+        packageId: id,
+        packageName: pkg.name,
+        action: b.active ? "ENABLED" : "DISABLED",
+        price: pkg.price,
+        durationDays: pkg.duration_days,
+        currency: pkg.currency,
+        active: b.active,
+        createdAt: now
+      }),
+      recordAdminActivityStmt(db, {
+        module: "PACKAGES",
+        action: b.active ? "ENABLE_PACKAGE" : "DISABLE_PACKAGE",
+        targetType: "PACKAGE",
+        targetId: id,
+        summary: `${b.active ? "Enabled" : "Disabled"} package '${pkg.name}'`,
+        createdAt: now
+      })
+    ]);
     const versionMeta = await bumpPackagesVersion(db);
     return json({ ok: true, id, active: b.active, version: versionMeta.version });
   }
 
   if (path === "/api/admin/packages" && method === "GET") {
+    const u = new URL(req.url);
     const meta = await getPackagesVersionMeta(db);
-    const packages = await listEffectivePlans(db, null, true);
+    let packages = await listEffectivePlans(db, null, true);
+    const qLower = str(u.searchParams.get("q"), 120).toLowerCase();
+    const st = str(u.searchParams.get("status"), 20).toUpperCase();
+    if (st === "ENABLED" || st === "ACTIVE") packages = packages.filter(p => p.active);
+    if (st === "DISABLED") packages = packages.filter(p => !p.active);
+    if (qLower) packages = packages.filter(p => `${p.id} ${p.name} ${p.description} ${p.currency}`.toLowerCase().includes(qLower));
+    if (u.searchParams.has("page") || u.searchParams.has("pageSize")) {
+      const { page, pageSize } = parsePaging(u, 12, 100);
+      const paged = paginateSlice(packages, page, pageSize);
+      return json({ ok: true, version: meta.version, updatedAt: meta.updatedAt, upiId: OWNER_UPI_ID, packages: paged.rows, pagination: paged.pagination });
+    }
     return json({
       ok: true,
       version: meta.version,
       updatedAt: meta.updatedAt,
       upiId: OWNER_UPI_ID,
-      packages
+      packages,
+      pagination: paginateMeta(packages.length, 1, Math.max(1, packages.length || 12))
     });
+  }
+
+  if (path === "/api/admin/packages/history" && method === "GET") {
+    const u = new URL(req.url);
+    const qLower = str(u.searchParams.get("q"), 120).toLowerCase();
+    const rows = await db.prepare("SELECT * FROM package_history ORDER BY created_at DESC LIMIT 1000").all();
+    let history = rows.results || [];
+    if (qLower) history = history.filter(h => `${h.package_id} ${h.package_name} ${h.action}`.toLowerCase().includes(qLower));
+    const { page, pageSize } = parsePaging(u, 12, 100);
+    const paged = paginateSlice(history, page, pageSize);
+    return json({ ok: true, history: paged.rows, pagination: paged.pagination });
   }
 
   if (path === "/api/admin/packages" && method === "POST") {
@@ -2322,10 +2694,30 @@ async function adminRoutes(req, env, db, path) {
     if (!id || typeof b.active !== "boolean") {
       return json({ error: "Package id and active boolean are required" }, 400);
     }
-    const r = await db.prepare(
-      "UPDATE pricing_plans SET active=?, updated_at=? WHERE id=? AND COALESCE(deleted,0)=0"
-    ).bind(b.active ? 1 : 0, nowISO(), id).run();
-    if (!(r.meta?.changes > 0)) return json({ error: "Package not found" }, 404);
+    const now = nowISO();
+    const pkg = await db.prepare("SELECT * FROM pricing_plans WHERE id=? AND COALESCE(deleted,0)=0").bind(id).first();
+    if (!pkg) return json({ error: "Package not found" }, 404);
+    await db.batch([
+      db.prepare("UPDATE pricing_plans SET active=?, updated_at=? WHERE id=?").bind(b.active ? 1 : 0, now, id),
+      recordPackageHistoryStmt(db, {
+        packageId: id,
+        packageName: pkg.name,
+        action: b.active ? "ENABLED" : "DISABLED",
+        price: pkg.price,
+        durationDays: pkg.duration_days,
+        currency: pkg.currency,
+        active: b.active,
+        createdAt: now
+      }),
+      recordAdminActivityStmt(db, {
+        module: "PACKAGES",
+        action: b.active ? "ENABLE_PACKAGE" : "DISABLE_PACKAGE",
+        targetType: "PACKAGE",
+        targetId: id,
+        summary: `${b.active ? "Enabled" : "Disabled"} package '${pkg.name}'`,
+        createdAt: now
+      })
+    ]);
     const versionMeta = await bumpPackagesVersion(db);
     return json({ ok: true, id, active: b.active, version: versionMeta.version });
   }
@@ -2335,37 +2727,40 @@ async function adminRoutes(req, env, db, path) {
     if (!id) return json({ error: "Package id is required" }, 400);
 
     const existing = await db.prepare(
-      "SELECT id FROM pricing_plans WHERE id=? AND COALESCE(deleted,0)=0"
+      "SELECT * FROM pricing_plans WHERE id=? AND COALESCE(deleted,0)=0"
     ).bind(id).first();
     if (!existing) return json({ error: "Package not found" }, 404);
 
-    const orderRef = await db.prepare(
-      "SELECT COUNT(*) AS n FROM payment_orders WHERE package_id=?"
-    ).bind(id).first();
-    const keyRef = await db.prepare(
-      "SELECT COUNT(*) AS n FROM activation_keys WHERE plan_id=?"
-    ).bind(id).first();
-    const hasHistory = Number(orderRef?.n || 0) > 0 || Number(keyRef?.n || 0) > 0;
-
     const now = nowISO();
-    if (hasHistory) {
-      await db.batch([
-        db.prepare("UPDATE pricing_plans SET deleted=1, active=0, updated_at=? WHERE id=?").bind(now, id),
-        db.prepare("DELETE FROM subadmin_pricing_overrides WHERE plan_id=?").bind(id)
-      ]);
-    } else {
-      await db.batch([
-        db.prepare("DELETE FROM subadmin_pricing_overrides WHERE plan_id=?").bind(id),
-        db.prepare("DELETE FROM pricing_plans WHERE id=?").bind(id)
-      ]);
-    }
+    await db.batch([
+      db.prepare("UPDATE pricing_plans SET deleted=1, deleted_at=?, deleted_by='MAIN', active=0, updated_at=? WHERE id=?").bind(now, now, id),
+      db.prepare("DELETE FROM subadmin_pricing_overrides WHERE plan_id=?").bind(id),
+      recordPackageHistoryStmt(db, {
+        packageId: id,
+        packageName: existing.name,
+        action: "SOFT_DELETED",
+        price: existing.price,
+        durationDays: existing.duration_days,
+        currency: existing.currency,
+        active: false,
+        createdAt: now
+      }),
+      recordAdminActivityStmt(db, {
+        module: "PACKAGES",
+        action: "SOFT_DELETE_PACKAGE",
+        targetType: "PACKAGE",
+        targetId: id,
+        summary: `Soft deleted package '${existing.name}'`,
+        createdAt: now
+      })
+    ]);
 
     const versionMeta = await bumpPackagesVersion(db);
     return json({
       ok: true,
       id,
       deleted: true,
-      softDeleted: hasHistory,
+      softDeleted: true,
       version: versionMeta.version
     });
   }
@@ -2374,17 +2769,26 @@ async function adminRoutes(req, env, db, path) {
     await cleanupExpiredDeviceRegistries(db, nowISO());
     const u = new URL(req.url);
     const q = str(u.searchParams.get("q"), 120);
+    const view = str(u.searchParams.get("view"), 30).toLowerCase();
     const packageId = str(u.searchParams.get("packageId"), 80);
     const paymentMethod = str(u.searchParams.get("paymentMethod"), 30).toUpperCase();
-    const paymentStatus = str(u.searchParams.get("paymentStatus"), 30);
+    const paymentStatus = str(u.searchParams.get("paymentStatus") || u.searchParams.get("status"), 30);
     const verificationResult = str(u.searchParams.get("verificationResult"), 40).toUpperCase();
     const keyStatus = str(u.searchParams.get("keyStatus"), 20).toUpperCase();
     const activationStatus = str(u.searchParams.get("activationStatus"), 20);
     const fromDate = str(u.searchParams.get("fromDate"), 40);
     const toDate = str(u.searchParams.get("toDate"), 40);
 
-    const where = [];
+    const where = ["COALESCE(po.deleted,0)=0"];
     const params = [];
+
+    if (view === "requests") {
+      where.push("po.payment_status IN ('Pending','Pending Review','Provisional')");
+    } else if (view === "ai") {
+      where.push("po.screenshot_id<>''");
+    } else if (view === "rejected") {
+      where.push("po.payment_status IN ('Rejected','Failed','Cancelled','Expired')");
+    }
 
     if (q) {
       const like = `%${q}%`;
@@ -2433,39 +2837,55 @@ async function adminRoutes(req, env, db, path) {
              k.expires_at AS key_expires_at
       FROM payment_orders po
       LEFT JOIN activation_keys k ON k.key_hash = po.generated_key_hash
-      ${where.length ? "WHERE " + where.join(" AND ") : ""}
-      ORDER BY po.created_at DESC LIMIT 500
+      WHERE ${where.join(" AND ")}
+      ORDER BY po.created_at DESC LIMIT 2000
     `;
     const rows = params.length
       ? await db.prepare(sql).bind(...params).all()
       : await db.prepare(sql).all();
 
-    const purchases = (rows.results || []).map(r => formatPaymentOrder(r, true));
+    const allPurchases = (rows.results || []).map(r => formatPaymentOrder(r, true));
     const statsRow = await db.prepare(`
       SELECT
         COUNT(*) AS total_orders,
         SUM(CASE WHEN payment_status='Pending' THEN 1 ELSE 0 END) AS pending_orders,
-        SUM(CASE WHEN verification_result='PENDING_REVIEW' OR payment_status='Pending Review' THEN 1 ELSE 0 END) AS pending_review_orders,
-        SUM(CASE WHEN verification_result='PROVISIONAL_APPROVED' OR payment_status='Provisional' THEN 1 ELSE 0 END) AS provisional_orders,
+        SUM(CASE WHEN verification_result IN ('REVIEW REQUIRED','PENDING_REVIEW') OR payment_status='Pending Review' THEN 1 ELSE 0 END) AS pending_review_orders,
+        SUM(CASE WHEN verification_result IN ('VERIFIED','PROVISIONAL_APPROVED') THEN 1 ELSE 0 END) AS provisional_orders,
         SUM(CASE WHEN payment_status='Pending' AND client_signal='DETECTED_SUCCESS' THEN 1 ELSE 0 END) AS pending_detected_signals,
         SUM(CASE WHEN payment_status='Successful' THEN 1 ELSE 0 END) AS successful_orders,
         SUM(CASE WHEN payment_status='Successful' THEN amount ELSE 0 END) AS confirmed_revenue
       FROM payment_orders
+      WHERE COALESCE(deleted,0)=0
     `).first();
+
+    const summary = {
+      totalOrders: Number(statsRow?.total_orders || 0),
+      pendingOrders: Number(statsRow?.pending_orders || 0),
+      pendingReviewOrders: Number(statsRow?.pending_review_orders || 0),
+      provisionalOrders: Number(statsRow?.provisional_orders || 0),
+      pendingDetectedSignals: Number(statsRow?.pending_detected_signals || 0),
+      successfulOrders: Number(statsRow?.successful_orders || 0),
+      confirmedRevenue: Number(statsRow?.confirmed_revenue || 0)
+    };
+
+    if (u.searchParams.has("page") || u.searchParams.has("pageSize")) {
+      const { page, pageSize } = parsePaging(u, 12, 100);
+      const paged = paginateSlice(allPurchases, page, pageSize);
+      return json({
+        ok: true,
+        recipientUpi: OWNER_UPI_ID,
+        purchases: paged.rows,
+        pagination: paged.pagination,
+        summary
+      });
+    }
 
     return json({
       ok: true,
       recipientUpi: OWNER_UPI_ID,
-      purchases,
-      summary: {
-        totalOrders: Number(statsRow?.total_orders || 0),
-        pendingOrders: Number(statsRow?.pending_orders || 0),
-        pendingReviewOrders: Number(statsRow?.pending_review_orders || 0),
-        provisionalOrders: Number(statsRow?.provisional_orders || 0),
-        pendingDetectedSignals: Number(statsRow?.pending_detected_signals || 0),
-        successfulOrders: Number(statsRow?.successful_orders || 0),
-        confirmedRevenue: Number(statsRow?.confirmed_revenue || 0)
-      }
+      purchases: allPurchases,
+      pagination: paginateMeta(allPurchases.length, 1, Math.max(1, allPurchases.length || 12)),
+      summary
     });
   }
 
@@ -2486,7 +2906,7 @@ async function adminRoutes(req, env, db, path) {
     let boundDevices = [];
     if (row.generated_key_hash) {
       keyInfo = await db.prepare(
-        "SELECT key_hint,expires_at,revoked,created_at,max_devices,owner_id,paid_amount,duration_minutes,duration_days,plan_id,status,activated_at FROM activation_keys WHERE key_hash=?"
+        "SELECT key_hint,expires_at,revoked,created_at,max_devices,owner_id,paid_amount,duration_minutes,duration_days,plan_id,plan_name,status,activated_at FROM activation_keys WHERE key_hash=?"
       ).bind(row.generated_key_hash).first();
       const devRows = await db.prepare(
         "SELECT device_id,device_name,device_model,os_version,app_version,created_at,last_seen FROM devices WHERE key_hash=? ORDER BY last_seen DESC"
@@ -2502,9 +2922,13 @@ async function adminRoutes(req, env, db, path) {
       "SELECT * FROM purchase_audit_logs WHERE order_id=? ORDER BY created_at DESC LIMIT 100"
     ).bind(orderId).all();
 
+    let aiAnalysis = null;
+    try { aiAnalysis = JSON.parse(row.ai_analysis_json || "null"); } catch { aiAnalysis = null; }
+
     return json({
       ok: true,
       purchase: formatPaymentOrder(row, true),
+      aiAnalysis,
       keyInfo,
       devices: boundDevices,
       screenshotMeta: screenshotMeta || null,
@@ -2744,8 +3168,8 @@ async function adminRoutes(req, env, db, path) {
     const reason = str(b.reason || b.adminNote || "", 400);
     const upiTxnRef = str(b.upiTxnRef || "", 120);
 
-    if (!orderId || !["APPROVE", "CONFIRM", "REVOKE", "ENABLE", "REJECT"].includes(action)) {
-      return json({ error: "Valid orderId and action (APPROVE, REVOKE, ENABLE, REJECT) required" }, 400);
+    if (!orderId || !["APPROVE", "CONFIRM", "REVOKE", "ENABLE", "REJECT", "CANCEL"].includes(action)) {
+      return json({ error: "Valid orderId and action (APPROVE, REVOKE, ENABLE, REJECT, CANCEL) required" }, 400);
     }
 
     if (action === "APPROVE" || action === "CONFIRM") {
@@ -2755,6 +3179,16 @@ async function adminRoutes(req, env, db, path) {
         adminNote: reason,
         maxDevices: b.maxDevices !== undefined ? Number(b.maxDevices) : 1
       });
+      if (res.status === 200) {
+        await recordAdminActivityStmt(db, {
+          module: "PAYMENTS",
+          action: "APPROVE_PAYMENT",
+          targetType: "ORDER",
+          targetId: orderId,
+          summary: `Approved order ${orderId}`,
+          createdAt: nowISO()
+        }).run().catch(() => {});
+      }
       return json(res.payload, res.status);
     }
 
@@ -2785,6 +3219,14 @@ async function adminRoutes(req, env, db, path) {
           action: "ADMIN_REVOKE_KEY",
           reason: reason || "Main Admin revoked generated key",
           createdAt: now
+        }),
+        recordAdminActivityStmt(db, {
+          module: "PAYMENTS",
+          action: "REVOKE_ORDER_KEY",
+          targetType: "ORDER",
+          targetId: orderId,
+          summary: `Revoked key ${order.generated_key_hint} on order ${orderId}`,
+          createdAt: now
         })
       ]);
       const updated = await db.prepare(`
@@ -2802,7 +3244,7 @@ async function adminRoutes(req, env, db, path) {
       await db.batch([
         db.prepare(`
           UPDATE payment_orders
-          SET verification_result=CASE WHEN payment_status='Successful' THEN 'ADMIN_CONFIRMED' ELSE 'PROVISIONAL_APPROVED' END,
+          SET verification_result=CASE WHEN payment_status='Successful' THEN 'ADMIN_CONFIRMED' ELSE 'VERIFIED' END,
               admin_note=CASE WHEN ?<>'' THEN ? ELSE admin_note END,
               updated_at=?
           WHERE id=?
@@ -2815,6 +3257,14 @@ async function adminRoutes(req, env, db, path) {
           action: "ADMIN_ENABLE_KEY",
           reason: reason || "Main Admin re-enabled key",
           createdAt: now
+        }),
+        recordAdminActivityStmt(db, {
+          module: "PAYMENTS",
+          action: "ENABLE_ORDER_KEY",
+          targetType: "ORDER",
+          targetId: orderId,
+          summary: `Re-enabled key ${order.generated_key_hint} on order ${orderId}`,
+          createdAt: now
         })
       ]);
       const updated = await db.prepare(`
@@ -2824,7 +3274,55 @@ async function adminRoutes(req, env, db, path) {
       return json({ ok: true, purchase: formatPaymentOrder(updated, true) });
     }
 
-    // REJECT: revokes any provisional key if present, blocks devices, marks order Rejected
+    if (action === "CANCEL") {
+      if (order.payment_status === "Successful") {
+        return json({ error: "Settled Successful orders cannot be cancelled; use REVOKE or REJECT." }, 409);
+      }
+      const stmts = [];
+      if (order.generated_key_hash) {
+        stmts.push(
+          db.prepare("UPDATE activation_keys SET revoked=1, status='REVOKED' WHERE key_hash=?").bind(order.generated_key_hash),
+          db.prepare("DELETE FROM devices WHERE key_hash=?").bind(order.generated_key_hash)
+        );
+      }
+      stmts.push(
+        db.prepare(`
+          UPDATE payment_orders
+          SET payment_status='Cancelled',
+              verification_result='CANCELLED',
+              cancelled_at=?,
+              confirmed_by='MAIN',
+              admin_note=CASE WHEN ?<>'' THEN ? ELSE admin_note END,
+              updated_at=?
+          WHERE id=?
+        `).bind(now, reason, reason, now, orderId),
+        recordPurchaseAuditStmt(db, {
+          orderId,
+          keyHash: order.generated_key_hash,
+          keyHint: order.generated_key_hint,
+          actor: "MAIN",
+          action: "ADMIN_CANCEL_ORDER",
+          reason: reason || "Main Admin cancelled order",
+          createdAt: now
+        }),
+        recordAdminActivityStmt(db, {
+          module: "PAYMENTS",
+          action: "CANCEL_ORDER",
+          targetType: "ORDER",
+          targetId: orderId,
+          summary: `Cancelled order ${orderId}`,
+          createdAt: now
+        })
+      );
+      await db.batch(stmts);
+      const updated = await db.prepare(`
+        SELECT po.*, k.status AS key_status, k.revoked AS key_revoked, k.expires_at AS key_expires_at
+        FROM payment_orders po LEFT JOIN activation_keys k ON k.key_hash=po.generated_key_hash WHERE po.id=?
+      `).bind(orderId).first();
+      return json({ ok: true, purchase: formatPaymentOrder(updated, true) });
+    }
+
+    // REJECT: revokes any provisional/verified key if present, blocks devices, marks order Rejected
     const stmts = [];
     if (order.generated_key_hash) {
       stmts.push(
@@ -2849,6 +3347,14 @@ async function adminRoutes(req, env, db, path) {
         actor: "MAIN",
         action: "ADMIN_REJECT_ORDER",
         reason: reason || "Main Admin rejected purchase order",
+        createdAt: now
+      }),
+      recordAdminActivityStmt(db, {
+        module: "PAYMENTS",
+        action: "REJECT_ORDER",
+        targetType: "ORDER",
+        targetId: orderId,
+        summary: `Rejected order ${orderId}`,
         createdAt: now
       })
     );
@@ -3197,6 +3703,9 @@ async function adminRoutes(req, env, db, path) {
     const urlObj = new URL(req.url);
     const ownerId = str(urlObj.searchParams.get("subadminId"), 80);
     const keyHint = str(urlObj.searchParams.get("key"), 200);
+    const qLower = str(urlObj.searchParams.get("q"), 120).toLowerCase();
+    const fromIso = str(urlObj.searchParams.get("fromDate"), 40);
+    const toIso = str(urlObj.searchParams.get("toDate"), 40);
 
     let r;
     if (keyHint) {
@@ -3225,7 +3734,28 @@ async function adminRoutes(req, env, db, path) {
       `).all();
     }
 
-    return json({ transactions: r.results || [] });
+    let transactions = r.results || [];
+    if (fromIso) {
+      const f = fromIso.length === 10 ? `${fromIso}T00:00:00.000Z` : fromIso;
+      transactions = transactions.filter(t => t.created_at >= f);
+    }
+    if (toIso) {
+      const tEnd = toIso.length === 10 ? `${toIso}T23:59:59.999Z` : toIso;
+      transactions = transactions.filter(t => t.created_at <= tEnd);
+    }
+    if (qLower) {
+      transactions = transactions.filter(t =>
+        `${t.action_type} ${t.key_hint} ${t.plan_name} ${t.owner_name} ${t.note}`.toLowerCase().includes(qLower)
+      );
+    }
+
+    if (urlObj.searchParams.has("page") || urlObj.searchParams.has("pageSize")) {
+      const { page, pageSize } = parsePaging(urlObj, 12, 100);
+      const paged = paginateSlice(transactions, page, pageSize);
+      return json({ transactions: paged.rows, pagination: paged.pagination });
+    }
+
+    return json({ transactions, pagination: paginateMeta(transactions.length, 1, Math.max(1, transactions.length || 12)) });
   }
 
   if (path === "/api/admin/settings/key-price" && method === "GET") {
@@ -3390,6 +3920,577 @@ async function adminRoutes(req, env, db, path) {
       fileName,
       updatedAt: t
     });
+  }
+
+  // ==========================================
+  // APPLICATION MANAGEMENT (ULTRA LOADER & VPN APP)
+  // ==========================================
+  if (path === "/api/admin/apps" && method === "GET") {
+    const u = new URL(req.url);
+    const rawSlot = str(u.searchParams.get("slot"), 40);
+    const rawStatus = str(u.searchParams.get("status"), 40).toUpperCase();
+    const publishedOnly = u.searchParams.get("publishedOnly") === "1";
+    const qLower = str(u.searchParams.get("q"), 120).toLowerCase();
+    const fromIso = str(u.searchParams.get("fromDate"), 40);
+    const toIso = str(u.searchParams.get("toDate"), 40);
+
+    const slotObj = resolveAppSlot(rawSlot || (["ULTRA_LOADER", "VPN_APP"].includes(rawStatus) ? rawStatus : ""));
+    const where = ["COALESCE(deleted,0)=0"];
+    const params = [];
+
+    if (slotObj) {
+      where.push("app_slot=?");
+      params.push(slotObj.appSlot);
+    }
+    if (publishedOnly || rawStatus === "PUBLISHED") {
+      where.push("is_published=1");
+    } else if (rawStatus === "UNPUBLISHED") {
+      where.push("is_published=0");
+    }
+
+    const sql = `SELECT * FROM app_releases WHERE ${where.join(" AND ")} ORDER BY created_at DESC LIMIT 2000`;
+    const r = params.length ? await db.prepare(sql).bind(...params).all() : await db.prepare(sql).all();
+    let list = (r.results || []).map(formatAppRelease);
+
+    if (fromIso) {
+      const f = fromIso.length === 10 ? `${fromIso}T00:00:00.000Z` : fromIso;
+      list = list.filter(x => (x.releasedAt || x.createdAt) >= f);
+    }
+    if (toIso) {
+      const tEnd = toIso.length === 10 ? `${toIso}T23:59:59.999Z` : toIso;
+      list = list.filter(x => (x.releasedAt || x.createdAt) <= tEnd);
+    }
+    if (qLower) {
+      list = list.filter(x =>
+        `${x.appName} ${x.displayName} ${x.fileName} ${x.fileType} ${x.versionNumber} ${x.releaseNotes}`.toLowerCase().includes(qLower)
+      );
+    }
+
+    if (u.searchParams.has("page") || u.searchParams.has("pageSize")) {
+      const { page, pageSize } = parsePaging(u, 12, 100);
+      const paged = paginateSlice(list, page, pageSize);
+      return json({ ok: true, releases: paged.rows, pagination: paged.pagination });
+    }
+    return json({ ok: true, releases: list, pagination: paginateMeta(list.length, 1, Math.max(1, list.length || 12)) });
+  }
+
+  if (path === "/api/admin/apps/update" && method === "POST") {
+    const id = str(b.id, 80);
+    if (!id) return json({ error: "id is required" }, 400);
+
+    const existing = await db.prepare(
+      "SELECT * FROM app_releases WHERE id=? AND COALESCE(deleted,0)=0"
+    ).bind(id).first();
+    if (!existing) return json({ error: "Application file not found" }, 404);
+
+    const displayName = str(b.displayName ?? existing.display_name ?? existing.file_name, 120) || existing.file_name;
+    const releaseNotes = str(b.releaseNotes ?? b.description ?? existing.release_notes ?? "", 4000);
+    const versionNumber = str(b.versionNumber ?? existing.version_number ?? "", 60);
+    const now = nowISO();
+
+    await db.batch([
+      db.prepare(`
+        UPDATE app_releases
+        SET display_name=?, release_notes=?, version_number=?, updated_at=?
+        WHERE id=?
+      `).bind(displayName, releaseNotes, versionNumber, now, id),
+      recordAdminActivityStmt(db, {
+        module: "APPS",
+        action: "UPDATE_FILE_META",
+        targetType: existing.app_slot,
+        targetId: id,
+        summary: `Updated metadata for '${displayName}' in ${existing.app_name}`,
+        createdAt: now
+      })
+    ]);
+
+    const updated = await db.prepare("SELECT * FROM app_releases WHERE id=?").bind(id).first();
+    return json({ ok: true, release: formatAppRelease(updated) });
+  }
+
+  if (path === "/api/admin/apps/action" && method === "POST") {
+    const id = str(b.id, 80);
+    const action = str(b.action, 30).toUpperCase();
+    if (!id || !["PUBLISH", "UNPUBLISH", "TOGGLE_DL"].includes(action)) {
+      return json({ error: "Valid id and action (PUBLISH, UNPUBLISH, TOGGLE_DL) required" }, 400);
+    }
+
+    const existing = await db.prepare(
+      "SELECT * FROM app_releases WHERE id=? AND COALESCE(deleted,0)=0"
+    ).bind(id).first();
+    if (!existing) return json({ error: "Application file not found" }, 404);
+
+    const now = nowISO();
+    if (action === "PUBLISH") {
+      await db.batch([
+        db.prepare("UPDATE app_releases SET is_published=1, released_at=?, updated_at=? WHERE id=?").bind(now, now, id),
+        recordAdminActivityStmt(db, {
+          module: "APPS",
+          action: "PUBLISH_FILE",
+          targetType: existing.app_slot,
+          targetId: id,
+          summary: `Published '${existing.display_name || existing.file_name}' in ${existing.app_name}`,
+          createdAt: now
+        })
+      ]);
+    } else if (action === "UNPUBLISH") {
+      await db.batch([
+        db.prepare("UPDATE app_releases SET is_published=0, updated_at=? WHERE id=?").bind(now, id),
+        recordAdminActivityStmt(db, {
+          module: "APPS",
+          action: "UNPUBLISH_FILE",
+          targetType: existing.app_slot,
+          targetId: id,
+          summary: `Unpublished '${existing.display_name || existing.file_name}' in ${existing.app_name}`,
+          createdAt: now
+        })
+      ]);
+    } else {
+      const enabled = b.downloadEnabled === undefined ? !(Number(existing.download_enabled) === 1) : Boolean(b.downloadEnabled);
+      await db.batch([
+        db.prepare("UPDATE app_releases SET download_enabled=?, updated_at=? WHERE id=?").bind(enabled ? 1 : 0, now, id),
+        recordAdminActivityStmt(db, {
+          module: "APPS",
+          action: enabled ? "ENABLE_DOWNLOAD" : "DISABLE_DOWNLOAD",
+          targetType: existing.app_slot,
+          targetId: id,
+          summary: `${enabled ? "Enabled" : "Disabled"} download for '${existing.display_name || existing.file_name}'`,
+          createdAt: now
+        })
+      ]);
+    }
+
+    const updated = await db.prepare("SELECT * FROM app_releases WHERE id=?").bind(id).first();
+    return json({ ok: true, release: formatAppRelease(updated) });
+  }
+
+  // ==========================================
+  // CUSTOMERS, ACTIVITY LOGS, TRASH & SETTINGS
+  // ==========================================
+  if (path === "/api/admin/customers" && method === "GET") {
+    const u = new URL(req.url);
+    const qLower = str(u.searchParams.get("q"), 120).toLowerCase();
+
+    const [ordersRes, devicesRes, keysRes] = await Promise.all([
+      db.prepare(`
+        SELECT device_id, customer_ref, amount, payment_status, created_at, updated_at, generated_key_hash
+        FROM payment_orders WHERE COALESCE(deleted,0)=0
+      `).all(),
+      db.prepare(`
+        SELECT d.device_id, d.device_name, d.last_seen, k.customer_name
+        FROM devices d
+        LEFT JOIN activation_keys k ON k.key_hash = d.key_hash
+        WHERE COALESCE(k.deleted,0)=0
+      `).all(),
+      db.prepare(`
+        SELECT key_hash, customer_name, purchase_id, created_at
+        FROM activation_keys WHERE COALESCE(deleted,0)=0
+      `).all()
+    ]);
+
+    const map = new Map();
+    const ensureCust = (devId, fallbackName = "") => {
+      const k = devId || "UNKNOWN";
+      if (!map.has(k)) {
+        map.set(k, {
+          deviceId: k,
+          customerName: fallbackName || "",
+          orderCount: 0,
+          keyCount: 0,
+          totalSpent: 0,
+          lastSeen: ""
+        });
+      }
+      return map.get(k);
+    };
+
+    for (const o of (ordersRes.results || [])) {
+      const c = ensureCust(o.device_id, o.customer_ref);
+      if (!c.customerName && o.customer_ref) c.customerName = o.customer_ref;
+      c.orderCount++;
+      if (o.generated_key_hash) c.keyCount++;
+      if (o.payment_status === "Successful" || o.payment_status === "Provisional") {
+        c.totalSpent += Number(o.amount || 0);
+      }
+      const ts = o.updated_at || o.created_at || "";
+      if (ts > c.lastSeen) c.lastSeen = ts;
+    }
+
+    for (const d of (devicesRes.results || [])) {
+      const c = ensureCust(d.device_id, d.customer_name || d.device_name);
+      if (!c.customerName && (d.customer_name || d.device_name)) {
+        c.customerName = d.customer_name || d.device_name;
+      }
+      if ((d.last_seen || "") > c.lastSeen) c.lastSeen = d.last_seen;
+    }
+
+    for (const k of (keysRes.results || [])) {
+      if (k.customer_name && !k.purchase_id) {
+        const c = ensureCust(`DIRECT:${k.customer_name}`, k.customer_name);
+        c.keyCount++;
+        if ((k.created_at || "") > c.lastSeen) c.lastSeen = k.created_at;
+      }
+    }
+
+    let customers = [...map.values()].sort((a, b) => (b.lastSeen || "").localeCompare(a.lastSeen || ""));
+    if (qLower) {
+      customers = customers.filter(c => `${c.customerName} ${c.deviceId}`.toLowerCase().includes(qLower));
+    }
+
+    const { page, pageSize } = parsePaging(u, 12, 100);
+    const paged = paginateSlice(customers, page, pageSize);
+    return json({ ok: true, customers: paged.rows, pagination: paged.pagination });
+  }
+
+  if (path === "/api/admin/activity-logs" && method === "GET") {
+    const u = new URL(req.url);
+    const qLower = str(u.searchParams.get("q"), 120).toLowerCase();
+    const fromIso = str(u.searchParams.get("fromDate"), 40);
+    const toIso = str(u.searchParams.get("toDate"), 40);
+
+    const r = await db.prepare(
+      "SELECT * FROM admin_activity_logs ORDER BY created_at DESC LIMIT 1000"
+    ).all();
+
+    let logs = r.results || [];
+    if (fromIso) {
+      const f = fromIso.length === 10 ? `${fromIso}T00:00:00.000Z` : fromIso;
+      logs = logs.filter(l => l.created_at >= f);
+    }
+    if (toIso) {
+      const tEnd = toIso.length === 10 ? `${toIso}T23:59:59.999Z` : toIso;
+      logs = logs.filter(l => l.created_at <= tEnd);
+    }
+    if (qLower) {
+      logs = logs.filter(l => `${l.module} ${l.action} ${l.actor} ${l.summary} ${l.target_id}`.toLowerCase().includes(qLower));
+    }
+
+    const { page, pageSize } = parsePaging(u, 12, 100);
+    const paged = paginateSlice(logs, page, pageSize);
+    return json({ ok: true, logs: paged.rows, pagination: paged.pagination });
+  }
+
+  if (path === "/api/admin/deleted-records" && method === "GET") {
+    const u = new URL(req.url);
+    const typeFilter = str(u.searchParams.get("status"), 30).toUpperCase();
+    const qLower = str(u.searchParams.get("q"), 120).toLowerCase();
+    const fromIso = str(u.searchParams.get("fromDate"), 40);
+    const toIso = str(u.searchParams.get("toDate"), 40);
+
+    const [delKeys, delOrders, delPlans, delApps, delReqs] = await Promise.all([
+      db.prepare("SELECT key_hash, key_hint, plan_name, customer_name, deleted_at FROM activation_keys WHERE COALESCE(deleted,0)=1").all(),
+      db.prepare("SELECT id, package_name_snapshot, amount, currency, payment_status, device_id, deleted_at FROM payment_orders WHERE COALESCE(deleted,0)=1").all(),
+      db.prepare("SELECT id, name, duration_days, price, currency, deleted_at FROM pricing_plans WHERE COALESCE(deleted,0)=1").all(),
+      db.prepare("SELECT id, app_name, display_name, file_name, file_size, deleted_at FROM app_releases WHERE COALESCE(deleted,0)=1").all(),
+      db.prepare("SELECT id, plan_name, customer_ref, device_id, deleted_at FROM activation_key_requests WHERE COALESCE(deleted,0)=1").all()
+    ]);
+
+    let records = [
+      ...(delKeys.results || []).map(x => ({
+        entityType: "KEYS",
+        id: x.key_hint,
+        label: x.key_hint,
+        detail: `${x.plan_name || "Key"}${x.customer_name ? " (" + x.customer_name + ")" : ""}`,
+        deletedAt: x.deleted_at || ""
+      })),
+      ...(delOrders.results || []).map(x => ({
+        entityType: "PAYMENTS",
+        id: x.id,
+        label: x.id,
+        detail: `${x.package_name_snapshot} • ${x.currency} ${x.amount} • ${x.payment_status} (${x.device_id})`,
+        deletedAt: x.deleted_at || ""
+      })),
+      ...(delPlans.results || []).map(x => ({
+        entityType: "PACKAGES",
+        id: x.id,
+        label: x.name,
+        detail: `${x.duration_days}d • ${x.currency} ${x.price}`,
+        deletedAt: x.deleted_at || ""
+      })),
+      ...(delApps.results || []).map(x => ({
+        entityType: "APPS",
+        id: x.id,
+        label: x.display_name || x.file_name,
+        detail: `${x.app_name} • ${x.file_name} (${x.file_size} bytes)`,
+        deletedAt: x.deleted_at || ""
+      })),
+      ...(delReqs.results || []).map(x => ({
+        entityType: "KEY_REQUESTS",
+        id: x.id,
+        label: x.id,
+        detail: `${x.plan_name} (${x.customer_ref || x.device_id})`,
+        deletedAt: x.deleted_at || ""
+      }))
+    ].sort((a, b) => (b.deletedAt || "").localeCompare(a.deletedAt || ""));
+
+    if (typeFilter) {
+      records = records.filter(r => r.entityType === typeFilter);
+    }
+    if (fromIso) {
+      const f = fromIso.length === 10 ? `${fromIso}T00:00:00.000Z` : fromIso;
+      records = records.filter(r => r.deletedAt >= f);
+    }
+    if (toIso) {
+      const tEnd = toIso.length === 10 ? `${toIso}T23:59:59.999Z` : toIso;
+      records = records.filter(r => r.deletedAt <= tEnd);
+    }
+    if (qLower) {
+      records = records.filter(r => `${r.entityType} ${r.id} ${r.label} ${r.detail}`.toLowerCase().includes(qLower));
+    }
+
+    const { page, pageSize } = parsePaging(u, 12, 100);
+    const paged = paginateSlice(records, page, pageSize);
+    return json({ ok: true, records: paged.rows, pagination: paged.pagination });
+  }
+
+  if (path === "/api/admin/settings/system" && method === "GET") {
+    return json({ ok: true, settings: await getSystemSettings(db) });
+  }
+
+  if (path === "/api/admin/settings/system" && method === "POST") {
+    const conf = Number(b.aiConfidenceThreshold ?? b.ai_confidence_threshold);
+    const tol = Number(b.paymentTimeToleranceSec ?? b.payment_time_tolerance_sec);
+    const kp = Number(b.keyPrice ?? b.key_price);
+
+    if (!Number.isFinite(conf) || conf < 40 || conf > 99) {
+      return json({ error: "AI confidence threshold must be between 40 and 99" }, 400);
+    }
+    if (!Number.isFinite(tol) || tol < 30 || tol > 900) {
+      return json({ error: "Payment time tolerance must be between 30 and 900 seconds" }, 400);
+    }
+    if (!Number.isFinite(kp) || kp < 0 || kp > 10000000) {
+      return json({ error: "Key price must be 0–10000000" }, 400);
+    }
+
+    const now = nowISO();
+    await db.batch([
+      db.prepare("INSERT INTO ul_settings(setting_key,setting_value) VALUES('ai_confidence_threshold',?) ON CONFLICT(setting_key) DO UPDATE SET setting_value=excluded.setting_value").bind(String(Math.round(conf))),
+      db.prepare("INSERT INTO ul_settings(setting_key,setting_value) VALUES('payment_time_tolerance_sec',?) ON CONFLICT(setting_key) DO UPDATE SET setting_value=excluded.setting_value").bind(String(Math.round(tol))),
+      db.prepare("INSERT INTO ul_settings(setting_key,setting_value) VALUES('key_price',?) ON CONFLICT(setting_key) DO UPDATE SET setting_value=excluded.setting_value").bind(String(Math.round(kp))),
+      recordAdminActivityStmt(db, {
+        module: "SYSTEM",
+        action: "UPDATE_SETTINGS",
+        targetType: "SETTINGS",
+        targetId: "system",
+        summary: `Updated system settings (AI confidence ${Math.round(conf)}%, tolerance ${Math.round(tol)}s, price ${Math.round(kp)})`,
+        createdAt: now
+      })
+    ]);
+
+    return json({ ok: true, settings: await getSystemSettings(db) });
+  }
+
+  if (path === "/api/admin/bulk" && method === "POST") {
+    const entityType = str(b.entityType, 30).toUpperCase();
+    const action = str(b.action, 30).toUpperCase();
+    const ids = Array.isArray(b.ids) ? [...new Set(b.ids.map(x => str(x, 200)).filter(Boolean))] : [];
+    const reason = str(b.reason || "", 300);
+
+    if (!["KEYS", "KEY_REQUESTS", "PACKAGES", "PAYMENTS", "APPS"].includes(entityType)) {
+      return json({ error: "Invalid entityType" }, 400);
+    }
+    if (!["APPROVE", "REJECT", "CANCEL", "DELETE", "RESTORE", "PERMANENT_DELETE"].includes(action)) {
+      return json({ error: "Invalid bulk action" }, 400);
+    }
+    if (!ids.length || ids.length > 200) {
+      return json({ error: "Provide 1 to 200 record IDs" }, 400);
+    }
+
+    const now = nowISO();
+    let affected = 0;
+
+    if (entityType === "PAYMENTS" || entityType === "KEY_REQUESTS") {
+      if (action === "APPROVE") {
+        for (const id of ids) {
+          const res = await executeAdminConfirmOrder({ orderId: id, upiTxnRef: "", adminNote: reason });
+          if (res.statusCode === 200) affected++;
+        }
+      } else if (action === "REJECT") {
+        for (const id of ids) {
+          const ord = await db.prepare("SELECT * FROM payment_orders WHERE id=?").bind(id).first();
+          if (!ord || ord.payment_status === "Successful") continue;
+          const stmts = [
+            db.prepare("UPDATE payment_orders SET payment_status='Rejected', verification_result='ADMIN_REJECTED', admin_note=?, updated_at=? WHERE id=?")
+              .bind(reason || "Bulk rejected by Main Admin", now, id),
+            recordPurchaseAuditStmt(db, {
+              orderId: id,
+              keyHash: ord.generated_key_hash || "",
+              keyHint: ord.generated_key_hint || "",
+              actor: "MAIN",
+              action: "ADMIN_BULK_REJECT",
+              reason: reason || "Bulk rejected by Main Admin",
+              createdAt: now
+            })
+          ];
+          if (ord.generated_key_hash) {
+            stmts.push(
+              db.prepare("UPDATE activation_keys SET revoked=1, status='REVOKED' WHERE key_hash=?").bind(ord.generated_key_hash),
+              db.prepare("DELETE FROM devices WHERE key_hash=?").bind(ord.generated_key_hash)
+            );
+          }
+          await db.batch(stmts);
+          affected++;
+        }
+      } else if (action === "CANCEL") {
+        for (const id of ids) {
+          const ord = await db.prepare("SELECT * FROM payment_orders WHERE id=?").bind(id).first();
+          if (!ord) continue;
+          if (ord.payment_status === "Successful") {
+            return json({ error: `Cannot cancel settled Successful order ${id}` }, 409);
+          }
+          const stmts = [
+            db.prepare("UPDATE payment_orders SET payment_status='Cancelled', cancelled_at=?, admin_note=?, updated_at=? WHERE id=?")
+              .bind(now, reason || "Cancelled by Main Admin", now, id),
+            recordPurchaseAuditStmt(db, {
+              orderId: id,
+              keyHash: ord.generated_key_hash || "",
+              keyHint: ord.generated_key_hint || "",
+              actor: "MAIN",
+              action: "ADMIN_BULK_CANCEL",
+              reason: reason || "Cancelled by Main Admin",
+              createdAt: now
+            })
+          ];
+          if (ord.generated_key_hash) {
+            stmts.push(
+              db.prepare("UPDATE activation_keys SET revoked=1, status='REVOKED' WHERE key_hash=?").bind(ord.generated_key_hash),
+              db.prepare("DELETE FROM devices WHERE key_hash=?").bind(ord.generated_key_hash)
+            );
+          }
+          await db.batch(stmts);
+          affected++;
+        }
+      } else if (action === "DELETE") {
+        for (const id of ids) {
+          const res = await db.prepare(
+            "UPDATE payment_orders SET deleted=1, deleted_at=?, deleted_by='MAIN', updated_at=? WHERE id=? AND COALESCE(deleted,0)=0"
+          ).bind(now, now, id).run();
+          if (Number(res.meta?.changes || 0) > 0) affected++;
+        }
+      } else if (action === "RESTORE") {
+        for (const id of ids) {
+          const res = await db.prepare(
+            "UPDATE payment_orders SET deleted=0, deleted_at='', deleted_by='', updated_at=? WHERE id=? AND COALESCE(deleted,0)=1"
+          ).bind(now, id).run();
+          if (Number(res.meta?.changes || 0) > 0) affected++;
+        }
+      } else if (action === "PERMANENT_DELETE") {
+        for (const id of ids) {
+          const ord = await db.prepare("SELECT id, payment_status FROM payment_orders WHERE id=?").bind(id).first();
+          if (!ord) continue;
+          if (ord.payment_status === "Successful") {
+            return json({
+              error: `Permanent deletion blocked for financial retention: order ${id} is settled as Successful.`
+            }, 409);
+          }
+        }
+        for (const id of ids) {
+          const res = await db.batch([
+            db.prepare("DELETE FROM payment_screenshots WHERE order_id=?").bind(id),
+            db.prepare("DELETE FROM purchase_audit_logs WHERE order_id=?").bind(id),
+            db.prepare("DELETE FROM payment_orders WHERE id=?").bind(id)
+          ]);
+          if (Number(res[2]?.meta?.changes || 0) > 0) affected++;
+        }
+      }
+    } else if (entityType === "KEYS") {
+      for (const rawKey of ids) {
+        const hash = await sha256(rawKey);
+        if (action === "DELETE") {
+          const res = await db.batch([
+            db.prepare("DELETE FROM devices WHERE key_hash=?").bind(hash),
+            db.prepare("UPDATE activation_keys SET deleted=1, deleted_at=?, deleted_by='MAIN', revoked=1, status='REVOKED' WHERE key_hash=? AND COALESCE(deleted,0)=0")
+              .bind(now, hash)
+          ]);
+          if (Number(res[1]?.meta?.changes || 0) > 0) affected++;
+        } else if (action === "RESTORE") {
+          const res = await db.prepare(
+            "UPDATE activation_keys SET deleted=0, deleted_at='', deleted_by='' WHERE key_hash=? AND COALESCE(deleted,0)=1"
+          ).bind(hash).run();
+          if (Number(res.meta?.changes || 0) > 0) affected++;
+        } else if (action === "PERMANENT_DELETE") {
+          const res = await db.batch([
+            db.prepare("DELETE FROM devices WHERE key_hash=?").bind(hash),
+            db.prepare("DELETE FROM activation_keys WHERE key_hash=?").bind(hash)
+          ]);
+          if (Number(res[1]?.meta?.changes || 0) > 0) affected++;
+        } else if (action === "REJECT") {
+          if (await setRevoked(db, rawKey, true)) affected++;
+        }
+      }
+    } else if (entityType === "PACKAGES") {
+      if (action === "PERMANENT_DELETE") {
+        for (const id of ids) {
+          const used = await db.prepare(
+            "SELECT COUNT(*) AS n FROM payment_orders WHERE package_id=? AND COALESCE(deleted,0)=0"
+          ).bind(id).first();
+          if (Number(used?.n || 0) > 0) {
+            return json({ error: `Cannot permanently delete package ${id}: active payment orders reference it.` }, 409);
+          }
+        }
+        for (const id of ids) {
+          const res = await db.batch([
+            db.prepare("DELETE FROM subadmin_pricing_overrides WHERE plan_id=?").bind(id),
+            db.prepare("DELETE FROM pricing_plans WHERE id=?").bind(id)
+          ]);
+          if (Number(res[1]?.meta?.changes || 0) > 0) affected++;
+        }
+      } else if (action === "DELETE") {
+        for (const id of ids) {
+          const res = await db.batch([
+            db.prepare("UPDATE pricing_plans SET deleted=1, deleted_at=?, deleted_by='MAIN', active=0, updated_at=? WHERE id=? AND COALESCE(deleted,0)=0")
+              .bind(now, now, id),
+            db.prepare("DELETE FROM subadmin_pricing_overrides WHERE plan_id=?").bind(id)
+          ]);
+          if (Number(res[0]?.meta?.changes || 0) > 0) affected++;
+        }
+      } else if (action === "RESTORE") {
+        for (const id of ids) {
+          const res = await db.prepare(
+            "UPDATE pricing_plans SET deleted=0, deleted_at='', deleted_by='', updated_at=? WHERE id=? AND COALESCE(deleted,0)=1"
+          ).bind(now, id).run();
+          if (Number(res.meta?.changes || 0) > 0) affected++;
+        }
+      }
+      if (affected > 0) await bumpPackagesVersion(db);
+    } else if (entityType === "APPS") {
+      for (const id of ids) {
+        if (action === "DELETE") {
+          const res = await db.prepare(
+            "UPDATE app_releases SET deleted=1, deleted_at=?, deleted_by='MAIN', is_published=0, updated_at=? WHERE id=? AND COALESCE(deleted,0)=0"
+          ).bind(now, now, id).run();
+          if (Number(res.meta?.changes || 0) > 0) affected++;
+        } else if (action === "RESTORE") {
+          const res = await db.prepare(
+            "UPDATE app_releases SET deleted=0, deleted_at='', deleted_by='', updated_at=? WHERE id=? AND COALESCE(deleted,0)=1"
+          ).bind(now, id).run();
+          if (Number(res.meta?.changes || 0) > 0) affected++;
+        } else if (action === "PERMANENT_DELETE") {
+          const res = await db.batch([
+            db.prepare("DELETE FROM app_release_chunks WHERE release_id=?").bind(id),
+            db.prepare("DELETE FROM app_releases WHERE id=?").bind(id)
+          ]);
+          if (Number(res[1]?.meta?.changes || 0) > 0) affected++;
+        }
+      }
+    }
+
+    await db.prepare(`
+      INSERT INTO admin_activity_logs(id, actor, module, action, target_type, target_id, summary, details_json, created_at)
+      VALUES(?,?,?,?,?,?,?,?,?)
+    `).bind(
+      crypto.randomUUID(),
+      "MAIN",
+      entityType,
+      `BULK_${action}`,
+      entityType,
+      ids.slice(0, 5).join(","),
+      `Bulk ${action} on ${affected} ${entityType} record(s)`,
+      JSON.stringify({ ids, reason, affected }),
+      now
+    ).run();
+
+    return json({ ok: true, entityType, action, affected, message: `${action} completed on ${affected} record(s)` });
   }
 
   return json({ error: "Not found" }, 404);
@@ -3751,1852 +4852,24 @@ async function subRoutes(req, env, db, path) {
     const hash = await sha256(str(b.key, 200));
 
     const found = await db.prepare(
-      "SELECT key_hash FROM activation_keys WHERE key_hash=? AND owner_id=?"
+      "SELECT key_hash FROM activation_keys WHERE key_hash=? AND owner_id=? AND COALESCE(deleted,0)=0"
     ).bind(hash, s.subadminId).first();
 
     if (!found) return json({ error: "Your key was not found" }, 404);
 
+    const now = nowISO();
     await db.batch([
       db.prepare("DELETE FROM devices WHERE key_hash=?").bind(hash),
       db.prepare(
-        "DELETE FROM activation_keys WHERE key_hash=? AND owner_id=?"
-      ).bind(hash, s.subadminId)
+        "UPDATE activation_keys SET deleted=1, deleted_at=?, deleted_by=?, revoked=1, status='REVOKED' WHERE key_hash=? AND owner_id=?"
+      ).bind(now, s.account.username || s.subadminId, hash, s.subadminId)
     ]);
 
-    return json({ ok: true, deleted: true, historyPreserved: true });
+    return json({ ok: true, deleted: true, softDeleted: true, historyPreserved: true });
   }
 
   return json({ error: "Not found" }, 404);
 }
-
-const ADMIN_PAGE = `<!doctype html>
-<html lang="en">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<title>ULTRA LOADER</title>
-<style>
-*{box-sizing:border-box}
-body{margin:0;background:#080e19;color:#edf4ff;font:15px Arial}
-main{max-width:1080px;margin:20px auto;padding:14px}
-h1{color:#58d9ff}
-.panel{background:#121e31;border:1px solid #293d5b;border-radius:14px;padding:16px;margin:14px 0}
-input,select,textarea{width:100%;padding:11px;margin:6px 0;background:#081321;color:white;border:1px solid #405574;border-radius:8px}
-input[type=checkbox]{width:auto}
-label{display:block;margin-top:9px;color:#bcd0e8}
-button{padding:9px 13px;margin:4px 4px 4px 0;background:#0788b5;color:white;border:0;border-radius:7px;font-weight:bold;cursor:pointer}
-.danger{background:#bd3548}
-.secondary{background:#30415b}
-.green{background:#16885d}
-.warn{background:#b86b11}
-.hidden{display:none}
-.item{padding:12px;margin:9px 0;background:#0b1728;border:1px solid #30415b;border-radius:9px;overflow-wrap:anywhere}
-.muted{color:#a9bad0}
-.msg{white-space:pre-wrap;color:#58d9ff}
-.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:10px}
-.row-inline{display:grid;grid-template-columns:1.2fr 0.8fr 0.8fr auto auto;gap:8px;align-items:center}
-.pkg-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:10px;margin:10px 0}
-.pkg-card{background:#0b1728;border:2px solid #2b4263;border-radius:10px;padding:12px;cursor:pointer;transition:border-color .15s}
-.pkg-card.selected{border-color:#21d49a;background:#0d2334}
-.method-row{display:flex;flex-wrap:wrap;gap:8px;margin:10px 0}
-.method-btn{background:#192b45;border:1px solid #355075;color:#e7f2ff;padding:9px 14px;border-radius:8px;cursor:pointer}
-.method-btn.selected{background:#0b5d85;border-color:#58d9ff;color:#ffffff}
-.qr-box{background:#ffffff;color:#080e19;padding:14px;border-radius:12px;display:inline-block;text-align:center;margin:10px 0}
-.key-box{background:#092622;border:2px solid #21d49a;border-radius:10px;padding:14px;margin:12px 0}
-.badge{display:inline-block;padding:2px 8px;border-radius:6px;font-size:12px;font-weight:bold;background:#1f3350;color:#bce3ff}
-.badge-warn{background:#4d340d;color:#ffd073}
-.badge-ok{background:#104736;color:#62f3bd}
-.badge-err{background:#4f1822;color:#ff9aa9}
-.shot-preview{max-width:100%;max-height:440px;border-radius:8px;border:1px solid #355075;background:#060c16}
-@media(max-width:720px){.row-inline{grid-template-columns:1fr}}
-</style>
-</head>
-<body>
-<main>
-<h1>ULTRA LOADER</h1>
-<p>Online License, Dynamic Pricing &amp; Update Control Center</p>
-
-<section id="login" class="panel">
-<h2>Admin Login</h2>
-<input id="apass" type="password" placeholder="Admin password">
-<button id="adminLoginBtn" type="button" onclick="adminLogin()">Sign in</button>
-<p id="loginmsg" class="msg"></p>
-<hr>
-<h3>Subadmin Login</h3>
-<input id="suser" placeholder="Username">
-<input id="spass" type="password" placeholder="Password">
-<button onclick="subLogin()">Subadmin Sign in</button>
-<hr>
-<h3>Buy Activation Key</h3>
-<p class="muted">Purchase an activation key directly with UPI or QR payment and screenshot verification. No login required.</p>
-<button id="openPublicBuyBtn" type="button" class="green" onclick="openPublicBuy()">BUY ACTIVATION KEY</button>
-</section>
-
-<section id="publicBuy" class="hidden">
-<div class="panel">
-<div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
-<div>
-<h2 style="margin:0">ULTRA LOADER &mdash; Buy Activation Key</h2>
-<p class="muted" style="margin:4px 0 0">Pay directly via UPI to <b>9339310095@ybl</b> or scan QR from another phone.</p>
-</div>
-<button type="button" class="secondary" onclick="closePublicBuy()">Back to Login</button>
-</div>
-
-<hr>
-<div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
-<h3 style="margin:0">1. Select Package</h3>
-<button type="button" class="secondary" onclick="loadPublicPackages()">Refresh Live Packages</button>
-</div>
-<div id="pubPkgList" class="pkg-grid">Loading live packages...</div>
-
-<label>Customer / Device Reference (Optional)</label>
-<input id="pubCustomerRef" maxlength="120" placeholder="Optional name, Telegram handle, or device note">
-
-<h3>2. Choose Payment Method</h3>
-<div class="method-row" id="pubMethodList">
-<button type="button" class="method-btn selected" data-method="PHONEPE" onclick="selectPubMethod('PHONEPE',this)">PhonePe</button>
-<button type="button" class="method-btn" data-method="GPAY" onclick="selectPubMethod('GPAY',this)">Google Pay</button>
-<button type="button" class="method-btn" data-method="PAYTM" onclick="selectPubMethod('PAYTM',this)">Paytm</button>
-<button type="button" class="method-btn" data-method="BHIM" onclick="selectPubMethod('BHIM',this)">BHIM UPI</button>
-<button type="button" class="method-btn" data-method="UPI_OTHER" onclick="selectPubMethod('UPI_OTHER',this)">Other UPI Apps</button>
-<button type="button" class="method-btn" data-method="QR_OTHER_PHONE" onclick="selectPubMethod('QR_OTHER_PHONE',this)">PAY USING ANOTHER PHONE</button>
-</div>
-
-<button id="pubCreateOrderBtn" type="button" class="green" onclick="createPublicOrder()">Create Order &amp; Proceed to Pay</button>
-<button id="pubQrToggleBtn" type="button" class="secondary" onclick="toggleAnotherPhoneQr()">PAY USING ANOTHER PHONE (Show QR)</button>
-<p id="pubOrderMsg" class="msg"></p>
-</div>
-
-<div id="pubOrderBox" class="panel hidden">
-<div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
-<h3 style="margin:0">3. Complete Payment &amp; Upload Screenshot</h3>
-<span id="pubCountdown" class="badge badge-warn">Expires in 05:00</span>
-</div>
-<div id="pubOrderSummary" class="item"></div>
-
-<div id="pubPayActions" style="margin:10px 0">
-<a id="pubUpiLaunchLink" href="#" style="display:inline-block;padding:10px 15px;background:#16885d;color:#fff;text-decoration:none;border-radius:8px;font-weight:bold;margin-right:8px">Open Selected UPI App</a>
-<button type="button" class="secondary" onclick="toggleAnotherPhoneQr(true)">PAY USING ANOTHER PHONE (Show QR Code)</button>
-</div>
-
-<div id="pubQrBox" class="hidden">
-<div class="qr-box">
-<div id="pubQrSvg"></div>
-<div style="font-size:12px;margin-top:6px;font-weight:bold">Scan with PhonePe / GPay / Paytm / BHIM</div>
-<div id="pubQrCaption" style="font-size:11px;color:#30415b"></div>
-</div>
-</div>
-
-<div id="pubUploadArea" class="item">
-<h4 style="margin:0 0 6px">UPLOAD PAYMENT SCREENSHOT</h4>
-<p class="muted" style="margin:0 0 8px">Upload your UPI payment success screenshot (JPG, JPEG, PNG, or WebP only). Complete upload before the 5-minute timer expires.</p>
-<input id="pubShotFile" type="file" accept=".jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp">
-<button id="pubUploadBtn" type="button" onclick="uploadPublicScreenshot()">UPLOAD PAYMENT SCREENSHOT</button>
-</div>
-
-<div id="pubResultBox" class="hidden"></div>
-<button type="button" class="secondary" onclick="startNewPublicOrder()">Start New Order</button>
-</div>
-</section>
-
-<section id="admin" class="hidden">
-<div class="panel">
-<h2>Activation Key Management</h2>
-<div class="grid">
-<div>
-<label>Validity Mode</label>
-<select id="mode" onchange="toggleMode('')">
-<option value="plan">Dynamic Plan</option>
-<option value="duration">Custom Duration</option>
-<option value="expiry">Exact expiry</option>
-</select>
-<select id="planSelect"></select>
-<div id="customDurBox" class="hidden">
-<input id="days" type="number" min="0" value="30" placeholder="Days">
-<input id="hours" type="number" min="0" max="23" value="0" placeholder="Hours">
-<input id="minutes" type="number" min="0" max="59" value="0" placeholder="Minutes">
-</div>
-<input id="expiry" class="hidden" type="datetime-local">
-</div>
-<div>
-<label>Device Limit (1–99999)</label>
-<input id="limit" type="number" min="1" max="99999" value="1">
-<label>Custom Key Suffix (optional; UL- is added automatically)</label>
-<input id="customSuffix" maxlength="80" placeholder="e.g. PREMIUM2026">
-<button onclick="makeAdminKey()">Generate Key</button>
-<pre id="newkey"></pre>
-<p id="keymsg" class="msg"></p>
-</div>
-</div>
-<button class="secondary" onclick="loadKeys()">Refresh Keys</button>
-<div id="keys"></div>
-</div>
-
-<div class="panel">
-<h2>Connected Device Information</h2>
-<p class="muted">Multiple keys supported per device. Expired keys have only their own binding automatically removed without affecting other active keys on the same device.</p>
-<button class="secondary" onclick="loadDevices()">Refresh Devices</button>
-<div id="devices">Loading...</div>
-</div>
-
-<div class="panel">
-<h2>Subadmin Management</h2>
-<div class="grid">
-<input id="newuser" placeholder="New username">
-<input id="newpass" type="password" placeholder="Password (8+ chars)">
-</div>
-<button onclick="createSub()">Create Subadmin</button>
-<p id="submsg" class="msg"></p>
-<div id="subs"></div>
-</div>
-
-<div class="panel">
-<h2>Package &amp; Price Management Dashboard</h2>
-<p class="muted">Create, edit, enable/disable, or remove customer &amp; reseller packages. Customer UPI App (<span id="pkgUpiBadge">9339310095@ybl</span>) syncs live via Package Version <b>v<span id="pkgVersionBadge">1</span></b>.</p>
-<h3>Active &amp; Disabled Packages</h3>
-<div id="planList">Loading packages...</div>
-
-<h3>Create New Package</h3>
-<div class="grid">
-<input id="newPlanName" placeholder="Package Name (e.g. 60 Days VIP)">
-<input id="newPlanDays" type="number" min="1" placeholder="Duration (Days)">
-<input id="newPlanPrice" type="number" min="0" placeholder="Price">
-<select id="newPlanCurrency">
-<option value="INR">INR (₹)</option>
-<option value="USD">USD ($)</option>
-</select>
-<input id="newPlanDesc" placeholder="Description (optional)">
-</div>
-<button class="green" onclick="addCustomPlan()">Create Package</button>
-
-<h3>Subadmin Custom Pricing Rates</h3>
-<div class="grid">
-<select id="rateSubadmin"></select>
-<select id="ratePlan"></select>
-<input id="ratePrice" type="number" min="0" placeholder="Custom Price">
-</div>
-<label><input id="rateActive" type="checkbox" checked> Plan Enabled for Selected Subadmin</label>
-<button onclick="saveSubadminRate()">Save Subadmin Rate</button>
-<div id="subRatesList"></div>
-<p id="pricemsg" class="msg"></p>
-
-<hr>
-<h3>Key Pricing &amp; Wallet Ledger History</h3>
-<button class="secondary" onclick="loadTransactions()">Wallet Transactions</button>
-<button class="secondary" onclick="loadKeyTransactions()">Key Purchase &amp; Upgrade History</button>
-<div id="tx"></div>
-</div>
-
-<div class="panel">
-<h2>PUBLIC PURCHASES / PAYMENT REVIEW</h2>
-<p class="muted">Main Admin Only. Customer UPI Payee: <b>9339310095@ybl</b>. Orders approved automatically via screenshot checks issue <b>PROVISIONAL</b> keys (not bank verified) until confirmed or revoked here.</p>
-<div id="purchaseSummary" class="msg">Loading purchase stats...</div>
-<div class="grid">
-<input id="pSearch" placeholder="Search Order ID, UTR/Txn ID, Key, Device, Package...">
-<select id="pPackageFilter">
-<option value="">All Packages</option>
-</select>
-<select id="pMethodFilter">
-<option value="">All Payment Methods</option>
-<option value="PHONEPE">PhonePe</option>
-<option value="GPAY">Google Pay</option>
-<option value="PAYTM">Paytm</option>
-<option value="BHIM">BHIM UPI</option>
-<option value="UPI_OTHER">Other UPI</option>
-<option value="QR_OTHER_PHONE">QR (Another Phone)</option>
-</select>
-<select id="pStatusFilter">
-<option value="">All Payment Statuses</option>
-<option value="Pending">Pending</option>
-<option value="Provisional">Provisional</option>
-<option value="Pending Review">Pending Review</option>
-<option value="Successful">Successful (Confirmed)</option>
-<option value="Rejected">Rejected</option>
-<option value="Cancelled">Cancelled</option>
-<option value="Failed">Failed</option>
-<option value="Expired">Expired</option>
-</select>
-<select id="pKeyStatusFilter">
-<option value="">All Key Statuses</option>
-<option value="PROVISIONAL">PROVISIONAL</option>
-<option value="ACTIVE">ACTIVE</option>
-<option value="REVOKED">REVOKED</option>
-<option value="EXPIRED">EXPIRED</option>
-<option value="NONE">No Key Issued</option>
-</select>
-<select id="pActFilter">
-<option value="">All Activation Statuses</option>
-<option value="Pending">Key Pending Activation</option>
-<option value="Activated">Key Activated</option>
-</select>
-<input id="pFromDate" type="date" title="From date">
-<input id="pToDate" type="date" title="To date">
-</div>
-<button onclick="loadPurchases()">Apply Filters &amp; Refresh Orders</button>
-<button class="secondary" onclick="resetPurchaseFilters()">Clear Filters</button>
-<p id="purchasemsg" class="msg"></p>
-<div id="adminShotModal" class="item hidden"></div>
-<div id="adminDetailModal" class="item hidden"></div>
-<div id="purchaseList">Loading customer orders...</div>
-</div>
-
-<div class="panel">
-<h2>App Update Management</h2>
-<input id="vc" type="number" placeholder="Version Code">
-<input id="vn" placeholder="Version Name">
-<input id="url" placeholder="GitHub Release APK URL">
-<textarea id="umsg" placeholder="Update message"></textarea>
-<label><input id="force" type="checkbox"> Force Update</label>
-<button onclick="saveUpdate()">Save Update</button>
-<p id="upmsg" class="msg"></p>
-</div>
-
-<div class="panel">
-<h2>Flash Pop-up Management</h2>
-<label><input id="flashActive" type="checkbox"> Enable Flash Pop-up</label>
-<input id="flashTitle" placeholder="Flash Pop-up Title">
-<textarea id="flashMessage" placeholder="Flash Pop-up Message"></textarea>
-<label>Optional File Upload (VPN Update APK or ZIP &rarr; GitHub Releases)</label>
-<input id="flashFileInput" type="file" accept=".apk,.zip">
-<button class="secondary" type="button" onclick="uploadFlashFile()">Upload APK/ZIP to GitHub Releases</button>
-<input id="flashFileUrl" placeholder="Optional GitHub Releases APK/ZIP URL (leave blank for no download)">
-<input id="flashFileName" placeholder="Optional File Name (auto-filled)">
-<button type="button" onclick="saveFlash()">Save Flash Pop-up</button>
-<button class="danger" type="button" onclick="clearFlashFile()">Remove File</button>
-<p id="flashmsg" class="msg"></p>
-</div>
-
-<button class="secondary" onclick="logout()">Logout</button>
-</section>
-
-<section id="subdash" class="hidden">
-<div class="panel">
-<h2>Subadmin Dashboard</h2>
-<p id="wallet" class="msg"></p>
-<div id="subPlansBanner" class="muted"></div>
-<button class="secondary" onclick="loadSubKeys()">Refresh My Keys</button>
-<div id="subkeys"></div>
-</div>
-
-<div class="panel">
-<h3>Generate New Activation Key</h3>
-<label>Validity Mode</label>
-<select id="smode" onchange="toggleMode('s')">
-<option value="plan">Select Plan</option>
-<option value="duration">Custom Duration</option>
-<option value="expiry">Exact expiry</option>
-</select>
-<select id="splanSelect"></select>
-<div id="scustomDurBox" class="hidden">
-<input id="sdays" type="number" min="0" value="30" placeholder="Days">
-<input id="shours" type="number" min="0" max="23" value="0" placeholder="Hours">
-<input id="sminutes" type="number" min="0" max="59" value="0" placeholder="Minutes">
-</div>
-<input id="sexpiry" class="hidden" type="datetime-local">
-<label>Custom Key Suffix (optional; UL- is added automatically)</label>
-<input id="scustomSuffix" maxlength="80" placeholder="e.g. PREMIUM2026">
-<button onclick="makeSubKey()">Purchase &amp; Generate Key</button>
-<pre id="snewkey"></pre>
-<p id="smsg" class="msg"></p>
-</div>
-
-<div class="panel">
-<h3>My Financial &amp; Key Transactions</h3>
-<button class="secondary" onclick="loadMyTx()">Wallet History</button>
-<button class="secondary" onclick="loadMyKeyTx()">Key Purchase / Upgrade History</button>
-<div id="mytx"></div>
-</div>
-
-<button class="secondary" onclick="logout()">Logout</button>
-</section>
-</main>
-
-<script>
-let token=sessionStorage.getItem("ul_token")||"";
-let role=sessionStorage.getItem("ul_role")||"";
-let cachedPlans=[];
-let cachedSubs=[];
-
-const $=id=>document.getElementById(id);
-
-const esc=s=>String(s??"").replace(/[&<>"']/g,c=>({
-  "&":"&amp;",
-  "<":"&lt;",
-  ">":"&gt;",
-  '"':"&quot;",
-  "'":"&#39;"
-}[c]));
-
-async function request(path,method="GET",body){
-  const r=await fetch("/api"+path,{
-    method,
-    headers:{
-      "Content-Type":"application/json",
-      "Authorization":"Bearer "+token
-    },
-    body:body?JSON.stringify(body):undefined
-  });
-
-  let d;
-  try{ d=await r.json(); }catch{ throw Error("Invalid server response"); }
-  if(!r.ok){
-    throw Error(d.detail ? d.error + ": " + d.detail : (d.error || "Request failed"));
-  }
-  return d;
-}
-
-function show(){
-  $("login").classList.add("hidden");
-  $("publicBuy")?.classList.add("hidden");
-  $(role==="admin"?"admin":"subdash").classList.remove("hidden");
-}
-
-function toggleMode(prefix){
-  const m=$(prefix+"mode").value;
-  $(prefix+"planSelect").classList.toggle("hidden", m!=="plan");
-  $(prefix+"customDurBox").classList.toggle("hidden", m!=="duration");
-  $(prefix+"expiry").classList.toggle("hidden", m!=="expiry");
-}
-
-async function adminLogin(){
-  const button = $("adminLoginBtn");
-  const message = $("loginmsg");
-  const password = $("apass").value;
-
-  if(!password.trim()){
-    message.textContent = "Enter admin password";
-    $("apass").focus();
-    return;
-  }
-
-  if(button) button.disabled = true;
-  message.textContent = "Signing in...";
-
-  try{
-    const r = await fetch("/api/admin/login",{
-      method:"POST",
-      headers:{ "Content-Type":"application/json" },
-      body:JSON.stringify({password})
-    });
-    const raw = await r.text();
-    let d;
-    try{ d = JSON.parse(raw); }catch{ throw Error("Server returned an invalid response (HTTP " + r.status + ")"); }
-    if(!r.ok || d.ok !== true || !d.token){
-      throw Error(d.error || d.detail || ("Login failed (HTTP " + r.status + ")"));
-    }
-    saveSession(d.token,"admin");
-    await start();
-    message.textContent = "";
-  }catch(e){
-    message.textContent = e?.message || "Admin login failed";
-  }finally{
-    if(button) button.disabled = false;
-  }
-}
-
-async function subLogin(){
-  const username = $("suser").value.trim();
-  const password = $("spass").value;
-  const button = document.querySelector('button[onclick="subLogin()"]');
-  if(!username){ alert("Enter subadmin username"); $("suser").focus(); return; }
-  if(!password){ alert("Enter subadmin password"); $("spass").focus(); return; }
-  if(button) button.disabled = true;
-  try{
-    const d = await request("/subadmin/login","POST",{ username, password });
-    if(!d.ok || !d.token) throw Error(d.error || "Subadmin login failed");
-    saveSession(d.token,"subadmin");
-    await start();
-  }catch(e){
-    alert(e.message || "Subadmin login failed");
-  }finally{
-    if(button) button.disabled = false;
-  }
-}
-
-function saveSession(t,r){
-  token=t; role=r;
-  sessionStorage.setItem("ul_token",t);
-  sessionStorage.setItem("ul_role",r);
-}
-
-async function start(){
-  show();
-  if(role==="admin"){
-    await Promise.all([
-      loadPricing(),
-      loadPurchases(),
-      loadKeys(),
-      loadDevices(),
-      loadSubs(),
-      loadUpdate(),
-      loadFlash()
-    ]);
-  }else{
-    await Promise.all([
-      loadWallet(),
-      loadSubKeys(),
-      loadMyTx()
-    ]);
-  }
-}
-
-function logout(){
-  sessionStorage.clear();
-  location.reload();
-}
-
-function validity(prefix){
-  const m=$(prefix+"mode").value;
-  if(m==="plan"){
-    const planId=$(prefix+"planSelect").value;
-    if(!planId) throw Error("Select a pricing plan");
-    return {planId};
-  }
-  if(m==="expiry"){
-    let x=new Date($(prefix+"expiry").value);
-    if(!$(prefix+"expiry").value||x<=new Date()) throw Error("Choose future expiry");
-    return {expiresAt:x.toISOString()};
-  }
-  let d=Number($(prefix+"days").value);
-  let h=Number($(prefix+"hours").value);
-  let min=Number($(prefix+"minutes").value);
-  let n=d*1440+h*60+min;
-  if(!Number.isSafeInteger(n)||n<1||n>3650*1440) throw Error("Validity must be 1 minute–3650 days");
-  return {durationMinutes:n};
-}
-
-async function copyKey(key){
-  try{
-    await navigator.clipboard.writeText(String(key));
-    alert("Key copied");
-  }catch(e){
-    const area=document.createElement("textarea");
-    area.value=String(key);
-    document.body.appendChild(area);
-    area.select();
-    const ok=document.execCommand("copy");
-    area.remove();
-    alert(ok?"Key copied":"Copy failed; please copy manually");
-  }
-}
-
-async function upgradeOrResetKey(key, action, isSubadmin=false){
-  const activePlans=(cachedPlans||[]).filter(p=>p.active);
-  const hint=activePlans.map(p=>p.durationDays+"d ($"+p.price+")").join(", ");
-  const raw=prompt((action==="UPGRADE"?"Upgrade Duration":"Paid Reset")+" — enter days (Plans: "+hint+")","30");
-  if(raw===null) return;
-  const days=Number(raw);
-  if(!Number.isSafeInteger(days)||days<1||days>3650){
-    alert("Enter a whole number from 1 to 3650 days");
-    return;
-  }
-  const matchedPlan=activePlans.find(p=>p.durationDays===days);
-  const durationMinutes=days*1440;
-  if(isSubadmin){
-    try{
-      const q=await request("/subadmin/pricing/preview?key="+encodeURIComponent(key)+"&action="+action+(matchedPlan?"&planId="+encodeURIComponent(matchedPlan.id):"&durationMinutes="+durationMinutes));
-      if(!q.sufficientBalance){
-        alert("Insufficient balance! Required diff: $"+q.additionalCharge+" (New plan $"+q.planPrice+" - Previously paid $"+q.previouslyPaid+"). Available: $"+q.availableBalance);
-        return;
-      }
-      if(!confirm((action==="UPGRADE"?"Upgrade key":"Reset key")+" to "+q.planName+"?\\nPreviously paid: $"+q.previouslyPaid+"\\nNew plan price: $"+q.planPrice+"\\nAdditional charge: $"+q.additionalCharge+"\\nBalance after: $"+(q.availableBalance-q.additionalCharge))) return;
-    }catch(e){
-      alert(e.message);
-      return;
-    }
-  }else{
-    if(!confirm((action==="UPGRADE"?"Upgrade this key to ":"Reset this key (clears device bindings) to ")+days+" days?")) return;
-  }
-
-  try{
-    const route=(isSubadmin?"/subadmin":"/admin")+(action==="UPGRADE"?"/keys/upgrade":"/keys/reset");
-    const body={key, requestId:crypto.randomUUID()};
-    if(matchedPlan) body.planId=matchedPlan.id; else body.durationMinutes=durationMinutes;
-    const res=await request(route,"POST",body);
-    alert((action==="UPGRADE"?"Key upgraded":"Key reset")+"! Charged: $"+res.charged+" | New Expiry: "+res.expiresAt);
-    if(isSubadmin){
-      await Promise.all([loadWallet(), loadSubKeys(), loadMyKeyTx()]);
-    }else{
-      await loadKeys();
-    }
-  }catch(e){
-    alert(e.message);
-  }
-}
-
-async function makeAdminKey(){
-  try{
-    const d=await request(
-      "/admin/keys/generate",
-      "POST",
-      {...validity(""),maxDevices:Number($("limit").value),customSuffix:$("customSuffix").value.trim(),requestId:crypto.randomUUID()}
-    );
-    $("newkey").textContent=d.key+"\\nExpires: "+d.expiresAt+"\\nPlan: "+d.planName+" ($"+d.planPrice+")";
-    $("keymsg").textContent="Created";
-    await loadKeys();
-  }catch(e){
-    $("keymsg").textContent=e.message;
-  }
-}
-
-async function loadKeys(){
-  try{
-    const d=await request("/admin/keys");
-    $("keys").innerHTML=d.keys.map(k=>\`
-      <div class="item">
-        <b>\${esc(k.key_hint)}</b><br>
-        Status: <b>\${esc(k.status)}</b> | Devices: \${k.device_count}/\${k.max_devices} | Paid: <b>$\${k.paid_amount||0}</b> (\${k.duration_days||0}d)<br>
-        Created by: <b>\${esc(k.creator_type)}\${k.creator_username ? " — "+esc(k.creator_username)+" (ID: "+esc(k.owner_id)+")" : k.owner_id === "MAIN" ? "" : " — ID: "+esc(k.owner_id)}</b><br>
-        Activated: \${esc(k.activated_at||"Not yet")} | Expiry: \${esc(k.expires_at)}<br>
-        <button class="secondary" onclick="copyKey('\${esc(k.key_hint)}')">COPY KEY</button>
-        <button onclick="upgradeOrResetKey('\${esc(k.key_hint)}','UPGRADE',false)">UPGRADE KEY</button>
-        <button class="warn" onclick="upgradeOrResetKey('\${esc(k.key_hint)}','RESET',false)">RESET KEY</button>
-        <button class="danger" onclick="keyStatus('\${esc(k.key_hint)}',true)">Disable</button>
-        <button class="green" onclick="keyStatus('\${esc(k.key_hint)}',false)">Enable</button>
-        <button class="danger" onclick="deleteKey('\${esc(k.key_hint)}')">Permanently Delete</button>
-      </div>
-    \`).join("")||"No keys";
-  }catch(e){
-    $("keymsg").textContent=e.message;
-  }
-}
-
-async function loadDevices(){
-  const target=$("devices");
-  if(!target) return;
-  try{
-    const d=await request("/admin/devices");
-    target.innerHTML=(d.devices||[]).map(x=>\`
-      <div class="item">
-        <b>Device ID:</b> \${esc(x.device_id)}<br>
-        <b>Device:</b> \${esc(x.device_name||"Not supplied")} \${esc(x.device_model||"")}<br>
-        <b>OS / App:</b> \${esc(x.os_version||"Not supplied")} / \${esc(x.app_version||"Not supplied")}<br>
-        <b>Activation Key:</b> \${esc(x.key_hint||"Unknown / Master key")}<br>
-        <b>Created by:</b> \${esc(x.creator_type)}\${x.creator_username ? " — "+esc(x.creator_username)+" (ID: "+esc(x.owner_id)+")" : x.owner_id && x.owner_id!=="MAIN" ? " — ID: "+esc(x.owner_id) : ""}<br>
-        <b>First connected:</b> \${esc(x.created_at||"")} | <b>Last seen:</b> \${esc(x.last_seen||"")}
-      </div>\`).join("")||"No connected devices yet";
-  }catch(e){target.textContent=e.message||"Could not load devices";}
-}
-
-async function keyStatus(key,revoked){
-  try{ await request("/admin/keys/status","POST",{key,revoked}); await loadKeys(); }catch(e){ alert(e.message); }
-}
-
-async function deleteKey(key){
-  if(!confirm("Permanently delete this key and its linked device records? Financial history is preserved."))return;
-  try{ await request("/admin/keys/delete","POST",{key}); await loadKeys(); }catch(e){ alert(e.message); }
-}
-
-async function createSub(){
-  try{
-    await request("/admin/subadmins","POST",{ username:$("newuser").value, password:$("newpass").value });
-    $("submsg").textContent="Subadmin created";
-    $("newpass").value="";
-    await loadSubs();
-  }catch(e){
-    $("submsg").textContent=e.message;
-  }
-}
-
-async function loadSubs(){
-  try{
-    const d=await request("/admin/subadmins");
-    cachedSubs=d.subadmins||[];
-    const rateSub=$("rateSubadmin");
-    if(rateSub){
-      rateSub.innerHTML=cachedSubs.map(s=>\`<option value="\${esc(s.id)}">\${esc(s.username)} ($\${s.balance})</option>\`).join("")||"<option value=''>No subadmins</option>";
-    }
-    $("subs").innerHTML=cachedSubs.map(s=>\`
-      <div class="item">
-        <b>\${esc(s.username)}</b> | Balance $\${s.balance} | Keys \${s.total_keys} | \${s.active?"Active":"Disabled"}<br>
-        <button onclick="walletOp('\${s.id}','add')">Add balance</button>
-        <button onclick="walletOp('\${s.id}','deduct')">Deduct</button>
-        <button onclick="walletOp('\${s.id}','reset')">Reset balance</button>
-        <button onclick="resetPass('\${s.id}')">Reset password</button>
-        <button onclick="subStatus('\${s.id}',\${!s.active})">\${s.active?"Disable":"Enable"}</button>
-        <button class="danger" onclick="deleteSub('\${s.id}')">Permanently Delete</button>
-        <button class="secondary" onclick="subTx('\${s.id}')">Wallet Tx</button>
-      </div>
-    \`).join("")||"No subadmins";
-  }catch(e){
-    $("submsg").textContent=e.message;
-  }
-}
-
-async function walletOp(id,type){
-  let amount=type==="reset"?1:Number(prompt("Amount in USD"));
-  if(!Number.isInteger(amount)||amount<1)return;
-  let note=prompt("Note (optional)")||"";
-  try{
-    await request("/admin/subadmins/balance","POST",{ subadminId:id, type, amount, note, requestId:crypto.randomUUID() });
-    await loadSubs();
-  }catch(e){ alert(e.message); }
-}
-
-async function resetPass(id){
-  let p=prompt("New password (at least 8 characters)");
-  if(!p)return;
-  try{ await request("/admin/subadmins/password","POST",{ subadminId:id, password:p }); alert("Password reset"); }catch(e){ alert(e.message); }
-}
-
-async function subStatus(id,active){
-  try{ await request("/admin/subadmins/status","POST",{ subadminId:id, active }); await loadSubs(); }catch(e){ alert(e.message); }
-}
-
-async function deleteSub(id){
-  if(!confirm("Delete this Subadmin? Their keys will be revoked; financial and key history retained."))return;
-  try{ await request("/admin/subadmins/delete","POST",{subadminId:id}); await loadSubs(); }catch(e){ alert(e.message); }
-}
-
-function fmtCurr(curr){
-  return curr==="USD" ? "$" : "₹";
-}
-
-async function loadPricing(){
-  try{
-    const d=await request("/admin/pricing");
-    cachedPlans=d.plans||[];
-    if($("pkgVersionBadge")) $("pkgVersionBadge").textContent=String(d.version||1);
-    const opts=cachedPlans.filter(p=>p.active).map(p=>\`<option value="\${esc(p.id)}">\${esc(p.name)} — \${fmtCurr(p.currency)}\${p.price}</option>\`).join("");
-    if($("planSelect")) $("planSelect").innerHTML=opts||"<option value=''>No active plans</option>";
-    if($("ratePlan")) $("ratePlan").innerHTML=cachedPlans.map(p=>\`<option value="\${esc(p.id)}">\${esc(p.name)} (\${fmtCurr(p.currency)}\${p.price})</option>\`).join("");
-
-    if($("pPackageFilter")){
-      const curPkgFilter=$("pPackageFilter").value;
-      $("pPackageFilter").innerHTML="<option value=''>All Packages</option>"+cachedPlans.map(p=>\`<option value="\${esc(p.id)}">\${esc(p.name)}</option>\`).join("");
-      $("pPackageFilter").value=curPkgFilter;
-    }
-
-    $("planList").innerHTML=cachedPlans.map(p=>\`
-      <div class="item">
-        <div class="grid">
-          <input id="pname_\${esc(p.id)}" value="\${esc(p.name)}" placeholder="Package Name">
-          <input id="pdays_\${esc(p.id)}" type="number" min="1" value="\${p.durationDays}" placeholder="Days">
-          <input id="pprice_\${esc(p.id)}" type="number" min="0" value="\${p.price}" placeholder="Price">
-          <select id="pcurr_\${esc(p.id)}">
-            <option value="INR"\${(p.currency||"INR")==="INR"?" selected":""}>INR (₹)</option>
-            <option value="USD"\${p.currency==="USD"?" selected":""}>USD ($)</option>
-          </select>
-        </div>
-        <input id="pdesc_\${esc(p.id)}" value="\${esc(p.description||"")}" placeholder="Description (optional)">
-        <button onclick="savePlanRow('\${esc(p.id)}')">Save</button>
-        <button class="\${p.active?"danger":"green"}" onclick="togglePlanStatus('\${esc(p.id)}',\${!p.active})">\${p.active?"Disable":"Enable"}</button>
-        <button class="danger" onclick="deletePackage('\${esc(p.id)}')">Delete</button>
-      </div>
-    \`).join("")||"No packages";
-
-    const rates=d.subadminRates||[];
-    $("subRatesList").innerHTML=rates.map(r=>\`
-      <div class="item">
-        Subadmin: <b>\${esc(r.subadmin_username||r.subadmin_id)}</b> |
-        Plan: <b>\${esc(r.plan_name||r.plan_id)}</b> |
-        Custom Price: <b>$\${r.price}</b> |
-        Status: \${r.active?"Enabled":"Disabled"}
-        <button class="danger" onclick="removeSubadminRate('\${esc(r.subadmin_id)}','\${esc(r.plan_id)}')">Reset to Global</button>
-      </div>
-    \`).join("")||"<p class='muted'>No Subadmin custom overrides set (all Subadmins use global plan prices).</p>";
-  }catch(e){
-    $("pricemsg").textContent=e.message;
-  }
-}
-
-async function savePlanRow(id){
-  try{
-    const name=$("pname_"+id).value.trim();
-    const durationDays=Number($("pdays_"+id).value);
-    const price=Number($("pprice_"+id).value);
-    const currency=$("pcurr_"+id)?$("pcurr_"+id).value:"INR";
-    const description=$("pdesc_"+id)?$("pdesc_"+id).value.trim():"";
-    const existing=cachedPlans.find(p=>p.id===id);
-    const res=await request("/admin/packages","POST",{
-      id, name, durationDays, price, currency, description, active: existing ? existing.active : true
-    });
-    $("pricemsg").textContent="Saved package: "+name+" ("+fmtCurr(currency)+price+") • Package Version v"+(res.version||"");
-    await loadPricing();
-  }catch(e){
-    $("pricemsg").textContent=e.message;
-  }
-}
-
-async function togglePlanStatus(id, active){
-  try{
-    const res=await request("/admin/packages/status","POST",{ id, active });
-    $("pricemsg").textContent="Package "+(active?"enabled":"disabled")+" • Package Version v"+(res.version||"");
-    await loadPricing();
-  }catch(e){
-    $("pricemsg").textContent=e.message;
-  }
-}
-
-async function deletePackage(id){
-  if(!confirm("Delete this package? Past orders and generated keys remain untouched.")) return;
-  try{
-    const res=await request("/admin/packages/delete","POST",{ id });
-    $("pricemsg").textContent=(res.softDeleted?"Archived historical package":"Deleted package")+" • Package Version v"+(res.version||"");
-    await loadPricing();
-  }catch(e){
-    $("pricemsg").textContent=e.message;
-  }
-}
-
-async function addCustomPlan(){
-  try{
-    const name=$("newPlanName").value.trim();
-    const durationDays=Number($("newPlanDays").value);
-    const price=Number($("newPlanPrice").value);
-    const currency=$("newPlanCurrency")?$("newPlanCurrency").value:"INR";
-    const description=$("newPlanDesc")?$("newPlanDesc").value.trim():"";
-    const res=await request("/admin/packages","POST",{ name, durationDays, price, currency, description, active:true });
-    $("newPlanName").value=""; $("newPlanDays").value=""; $("newPlanPrice").value="";
-    if($("newPlanDesc")) $("newPlanDesc").value="";
-    $("pricemsg").textContent="Package created: "+name+" • Package Version v"+(res.version||"");
-    await loadPricing();
-  }catch(e){
-    $("pricemsg").textContent=e.message;
-  }
-}
-
-function keyStatusBadge(ks){
-  if(ks==="ACTIVE") return "<span class='badge badge-ok'>ACTIVE</span>";
-  if(ks==="PROVISIONAL") return "<span class='badge badge-warn'>PROVISIONAL</span>";
-  if(ks==="REVOKED"||ks==="EXPIRED") return "<span class='badge badge-err'>"+esc(ks)+"</span>";
-  return "<span class='badge'>"+esc(ks||"NONE")+"</span>";
-}
-
-async function loadPurchases(){
-  const target=$("purchaseList");
-  if(!target) return;
-  try{
-    const params=new URLSearchParams();
-    const q=$("pSearch")?.value.trim(); if(q) params.set("q",q);
-    const pkg=$("pPackageFilter")?.value; if(pkg) params.set("packageId",pkg);
-    const pm=$("pMethodFilter")?.value; if(pm) params.set("paymentMethod",pm);
-    const ps=$("pStatusFilter")?.value; if(ps) params.set("paymentStatus",ps);
-    const ks=$("pKeyStatusFilter")?.value; if(ks) params.set("keyStatus",ks);
-    const as=$("pActFilter")?.value; if(as) params.set("activationStatus",as);
-    const fd=$("pFromDate")?.value; if(fd) params.set("fromDate",fd);
-    const td=$("pToDate")?.value; if(td) params.set("toDate",td);
-    const d=await request("/admin/purchases"+(params.toString()?"?"+params.toString():""));
-    const s=d.summary||{};
-    if($("purchaseSummary")){
-      $("purchaseSummary").textContent="Total Orders: "+(s.totalOrders||0)+" | Pending: "+(s.pendingOrders||0)+" | Pending Review: "+(s.pendingReviewOrders||0)+" | Provisional: "+(s.provisionalOrders||0)+" | Confirmed Paid: "+(s.successfulOrders||0)+" | Confirmed Revenue: "+s.confirmedRevenue;
-    }
-    target.innerHTML=(d.purchases||[]).map(p=>{
-      const vrLabel=p.verificationResult==="PROVISIONAL_APPROVED"
-        ? "<span class='badge badge-warn'>PROVISIONAL_APPROVED (Screenshot Check Passed — Not Bank Verified)</span>"
-        : p.verificationResult==="ADMIN_CONFIRMED"
-          ? "<span class='badge badge-ok'>ADMIN_CONFIRMED</span>"
-          : p.verificationResult==="REVOKED"||p.verificationResult==="REJECTED"||p.verificationResult==="EXPIRED"
-            ? "<span class='badge badge-err'>"+esc(p.verificationResult)+"</span>"
-            : "<span class='badge'>"+esc(p.verificationResult||"NONE")+"</span>";
-      const reasonsHtml=(p.verificationReasons&&p.verificationReasons.length)
-        ? "<div class='muted'>Check Result: "+esc(p.verificationReasons.join(" | "))+"</div>"
-        : "";
-      return \`
-      <div class="item">
-        <b>Order ID: \${esc(p.orderId)}</b> | Package: <b>\${esc(p.packageName)}</b> (\${p.durationDays}d) | Amount: <b>\${fmtCurr(p.currency)}\${p.amount} \${esc(p.currency)}</b><br>
-        Customer/Device Ref: <b>\${esc(p.customerRef||"-")}</b> (Device: \${esc(p.deviceId)})<br>
-        Method: <b>\${esc(p.paymentMethod)}</b> | Receiver UPI: <b>\${esc(p.recipientUpi)}</b> | Txn ID / UTR: <b>\${esc(p.upiTxnRef||"-")}</b><br>
-        Payment Date/Time: <b>\${esc((p.paymentDate||p.paymentTime)?((p.paymentDate+" "+p.paymentTime).trim()):"-")}</b> | Payment Status: <b>\${esc(p.paymentStatus)}</b> | Activation: <b>\${esc(p.activationStatus)}</b><br>
-        Auto Verification: \${vrLabel} | Key Status: \${keyStatusBadge(p.keyStatus)}<br>
-        \${reasonsHtml}
-        \${p.generatedKeyHint?"Key Generated: <b>"+esc(p.generatedKeyHint)+"</b><br>":""}
-        Created: \${esc(p.createdAt)}\${p.screenshotUploadedAt?" | Screenshot Uploaded: "+esc(p.screenshotUploadedAt):""}\${p.paidAt?" | Paid: "+esc(p.paidAt):""}\${p.activatedAt?" | Activated: "+esc(p.activatedAt):""}<br>
-        \${p.adminNote?"<span class='muted'>Admin Note: "+esc(p.adminNote)+"</span><br>":""}
-        \${p.hasScreenshot ? \`<button onclick="viewPurchaseScreenshot('\${esc(p.orderId)}')">View Screenshot</button>\` : ""}
-        \${p.generatedKeyHint ? \`<button class="secondary" onclick="copyKey('\${esc(p.generatedKeyHint)}')">Copy Key</button>\` : ""}
-        \${(!p.generatedKeyHint || p.keyStatus==="PROVISIONAL") ? \`<button class="green" onclick="adminPurchaseDecision('\${esc(p.orderId)}','APPROVE')">\${p.keyStatus==="PROVISIONAL"?"Confirm &amp; Promote ACTIVE":"Confirm Payment &amp; Issue Key"}</button>\` : ""}
-        \${(p.generatedKeyHint && p.keyStatus!=="REVOKED") ? \`<button class="danger" onclick="adminPurchaseDecision('\${esc(p.orderId)}','REVOKE')">Disable / Revoke Key</button>\` : ""}
-        \${(p.generatedKeyHint && p.keyStatus==="REVOKED") ? \`<button class="green" onclick="adminPurchaseDecision('\${esc(p.orderId)}','ENABLE')">Enable Key</button>\` : ""}
-        \${(p.paymentStatus!=="Successful" && p.paymentStatus!=="Rejected") ? \`<button class="warn" onclick="adminPurchaseDecision('\${esc(p.orderId)}','REJECT')">Reject Order</button>\` : ""}
-        <button class="secondary" onclick="viewPurchaseDetail('\${esc(p.orderId)}')">History &amp; Details</button>
-      </div>\`;
-    }).join("")||"No purchase orders match the selected filters.";
-  }catch(e){
-    target.textContent=e.message||"Could not load purchases";
-  }
-}
-
-function resetPurchaseFilters(){
-  if($("pSearch")) $("pSearch").value="";
-  if($("pPackageFilter")) $("pPackageFilter").value="";
-  if($("pMethodFilter")) $("pMethodFilter").value="";
-  if($("pStatusFilter")) $("pStatusFilter").value="";
-  if($("pKeyStatusFilter")) $("pKeyStatusFilter").value="";
-  if($("pActFilter")) $("pActFilter").value="";
-  if($("pFromDate")) $("pFromDate").value="";
-  if($("pToDate")) $("pToDate").value="";
-  loadPurchases();
-}
-
-async function adminPurchaseDecision(orderId, action){
-  let upiTxnRef="";
-  if(action==="APPROVE"){
-    upiTxnRef=prompt("Enter or verify UPI Transaction Ref / UTR (leave blank to keep existing):")||"";
-  }
-  const label=action==="REVOKE"?"Revoke/Disable key":action==="REJECT"?"Reject order":action==="ENABLE"?"Re-enable key":"Confirm payment";
-  const reason=prompt(label+" reason / admin note (saved to audit trail):")||"";
-  try{
-    const res=await request("/admin/purchases/decision","POST",{ orderId, action, reason:reason.trim(), upiTxnRef:upiTxnRef.trim() });
-    $("purchasemsg").textContent="Action "+action+" saved for Order "+orderId+(res.key?" (Key: "+res.key+")":"");
-    await Promise.all([loadPurchases(), loadKeys()]);
-  }catch(e){
-    alert(e.message);
-  }
-}
-
-async function viewPurchaseScreenshot(orderId){
-  const box=$("adminShotModal");
-  if(!box) return;
-  box.classList.remove("hidden");
-  box.innerHTML="Loading private screenshot securely...";
-  try{
-    const d=await request("/admin/purchases/screenshot?orderId="+encodeURIComponent(orderId)+"&format=json");
-    const s=d.screenshot;
-    box.innerHTML=\`
-      <div style="display:flex;justify-content:space-between;align-items:center">
-        <b>Screenshot Preview — Order \${esc(s.orderId)}</b>
-        <button class="secondary" onclick="\$('adminShotModal').classList.add('hidden')">Close Preview</button>
-      </div>
-      <p class="muted">MIME: \${esc(s.mimeType)} | Size: \${Math.round((s.byteSize||0)/1024)} KB | Dimensions: \${s.width}x\${s.height} | Uploaded: \${esc(s.uploadedAt)}<br>SHA-256: \${esc(s.sha256Hash)}</p>
-      <img class="shot-preview" src="\${esc(s.dataUrl)}" alt="Payment Screenshot">
-      \${s.ocrText ? \`<pre class="msg" style="max-height:180px;overflow:auto">\${esc(s.ocrText)}</pre>\` : ""}
-    \`;
-  }catch(e){
-    box.innerHTML="<span class='msg'>"+esc(e.message)+"</span> <button class='secondary' onclick=\\"\$('adminShotModal').classList.add('hidden')\\">Close</button>";
-  }
-}
-
-async function viewPurchaseDetail(orderId){
-  const box=$("adminDetailModal");
-  try{
-    const d=await request("/admin/purchases/detail?orderId="+encodeURIComponent(orderId));
-    const p=d.purchase;
-    const k=d.keyInfo;
-    const logs=(d.auditLogs||[]).map(a=>\`<div style="border-top:1px solid #293d5b;padding:4px 0">[\${esc(a.created_at)}] <b>\${esc(a.actor)}</b> &rarr; <b>\${esc(a.action)}</b>\${a.reason?" — "+esc(a.reason):""}</div>\`).join("")||"<div class='muted'>No audit entries</div>";
-    if(box){
-      box.classList.remove("hidden");
-      box.innerHTML=\`
-        <div style="display:flex;justify-content:space-between;align-items:center">
-          <b>Full Order &amp; Audit History — \${esc(p.orderId)}</b>
-          <button class="secondary" onclick="\$('adminDetailModal').classList.add('hidden')">Close Details</button>
-        </div>
-        <p>Package: <b>\${esc(p.packageName)}</b> (\${p.durationDays}d, \${fmtCurr(p.currency)}\${p.amount}) | Payee: \${esc(p.recipientUpi)}<br>
-        Customer/Device Ref: \${esc(p.customerRef||"-")} | Device ID: \${esc(p.deviceId)}<br>
-        Payment Status: <b>\${esc(p.paymentStatus)}</b> | Verification: <b>\${esc(p.verificationResult)}</b> | UTR: <b>\${esc(p.upiTxnRef||"-")}</b><br>
-        Key: <b>\${esc(p.generatedKeyHint||"None")}</b> | Key Status: <b>\${esc(p.keyStatus)}</b>\${k?" | Expires: "+esc(k.expires_at):""} | Bound Devices: \${(d.devices||[]).length}</p>
-        <b>Audit Trail:</b>
-        \${logs}
-      \`;
-    }
-  }catch(e){
-    alert(e.message);
-  }
-}
-
-async function saveSubadminRate(){
-  try{
-    await request("/admin/pricing/subadmin","POST",{
-      subadminId:$("rateSubadmin").value,
-      planId:$("ratePlan").value,
-      price:Number($("ratePrice").value),
-      active:$("rateActive").checked
-    });
-    $("pricemsg").textContent="Subadmin custom rate saved";
-    await loadPricing();
-  }catch(e){
-    $("pricemsg").textContent=e.message;
-  }
-}
-
-async function removeSubadminRate(subadminId, planId){
-  try{
-    await request("/admin/pricing/subadmin","POST",{ subadminId, planId, remove:true });
-    $("pricemsg").textContent="Subadmin rate reset to global plan price";
-    await loadPricing();
-  }catch(e){
-    $("pricemsg").textContent=e.message;
-  }
-}
-
-async function loadTransactions(){
-  try{
-    const d=await request("/admin/wallet/transactions");
-    $("tx").innerHTML=d.transactions.map(t=>\`
-      <div class="item">
-        <b>\${esc(t.username||t.subadmin_id)}</b> | \${esc(t.type)} | $\${t.amount} |
-        Bal: $\${t.balance_before||0} &rarr; $\${t.balance_after||0} | \${esc(t.created_at)}<br>
-        \${t.key_hint?"Key: "+esc(t.key_hint)+" | ":""}\${esc(t.note)}
-      </div>
-    \`).join("")||"No transactions";
-  }catch(e){ $("tx").textContent=e.message; }
-}
-
-async function loadKeyTransactions(){
-  try{
-    const d=await request("/admin/key-transactions");
-    $("tx").innerHTML=d.transactions.map(t=>\`
-      <div class="item">
-        <b>\${esc(t.action_type)}</b> | Key: <b>\${esc(t.key_hint)}</b> | Owner: \${esc(t.owner_name||t.owner_id)}<br>
-        Plan: \${esc(t.plan_name)} ($\${t.plan_price}) | Prev Paid: $\${t.previous_paid_amount} | <b>Charged: $\${t.charged_amount}</b> | Total Paid: $\${t.new_total_paid}<br>
-        Expiry: \${esc(t.previous_expires_at||"-")} &rarr; \${esc(t.new_expires_at)} | \${esc(t.created_at)}<br>
-        \${esc(t.note)}
-      </div>
-    \`).join("")||"No key transactions";
-  }catch(e){ $("tx").textContent=e.message; }
-}
-
-async function subTx(id){
-  try{
-    const d=await request("/admin/wallet/transactions?subadminId="+encodeURIComponent(id));
-    $("tx").innerHTML=d.transactions.map(t=>\`
-      <div class="item">
-        \${esc(t.type)} | $\${t.amount} | Bal: $\${t.balance_before||0} &rarr; $\${t.balance_after||0} | \${esc(t.created_at)}<br>
-        \${t.key_hint?"Key: "+esc(t.key_hint)+" | ":""}\${esc(t.note)}
-      </div>
-    \`).join("")||"No transactions";
-  }catch(e){ alert(e.message); }
-}
-
-async function saveUpdate(){
-  try{
-    await request("/admin/update","POST",{
-      versionCode:Number($("vc").value),
-      versionName:$("vn").value,
-      downloadUrl:$("url").value,
-      message:$("umsg").value,
-      forceUpdate:$("force").checked
-    });
-    $("upmsg").textContent="Update settings saved";
-  }catch(e){ $("upmsg").textContent=e.message; }
-}
-
-async function loadUpdate(){
-  try{
-    const d=await request("/admin/update");
-    $("vc").value=d.versionCode; $("vn").value=d.versionName;
-    $("url").value=d.downloadUrl; $("umsg").value=d.message;
-    $("force").checked=d.forceUpdate;
-  }catch(e){ $("upmsg").textContent=e.message; }
-}
-
-async function loadFlash(){
-  try{
-    const d=await request("/admin/flash");
-    $("flashActive").checked=!!d.active; $("flashTitle").value=d.title||"";
-    $("flashMessage").value=d.message||""; $("flashFileUrl").value=d.fileUrl||"";
-    $("flashFileName").value=d.fileName||"";
-  }catch(e){ $("flashmsg").textContent=e.message; }
-}
-
-async function saveFlash(){
-  try{
-    const d=await request("/admin/flash","POST",{
-      active:$("flashActive").checked, title:$("flashTitle").value,
-      message:$("flashMessage").value, fileUrl:$("flashFileUrl").value,
-      fileName:$("flashFileName").value
-    });
-    $("flashFileUrl").value=d.fileUrl||""; $("flashFileName").value=d.fileName||"";
-    $("flashmsg").textContent=d.active ? (d.fileUrl ? "Flash Pop-up enabled with file download" : "Flash Pop-up enabled (message only)") : "Flash Pop-up saved (disabled)";
-  }catch(e){ $("flashmsg").textContent=e.message; }
-}
-
-function clearFlashFile(){
-  $("flashFileInput").value=""; $("flashFileUrl").value=""; $("flashFileName").value="";
-  $("flashmsg").textContent="File cleared. Click Save Flash Pop-up to apply.";
-}
-
-async function uploadFlashFile(){
-  const input=$("flashFileInput");
-  const file=input?.files?.[0];
-  if(!file){ $("flashmsg").textContent="Please select an .apk or .zip file first"; return; }
-  $("flashmsg").textContent="Uploading to GitHub Releases...";
-  try{
-    const form=new FormData(); form.append("file",file);
-    const r=await fetch("/api/admin/flash/upload",{ method:"POST", headers:{ "Authorization":"Bearer "+token }, body:form });
-    const d=await r.json();
-    if(!r.ok) throw Error(d.detail ? d.error+": "+d.detail : (d.error || "Upload failed"));
-    $("flashFileUrl").value=d.fileUrl||""; $("flashFileName").value=d.fileName||"";
-    $("flashmsg").textContent="Uploaded to GitHub Releases. Click Save Flash Pop-up to publish.";
-  }catch(e){ $("flashmsg").textContent=e.message; }
-}
-
-async function loadWallet(){
-  const d = await request("/subadmin/me");
-  cachedPlans = d.plans || [];
-  $("wallet").textContent = "User: " + d.username + " | Available Balance: $" + d.balance;
-  $("subPlansBanner").textContent = "Server Pricing: " + (cachedPlans.map(p=>p.name+" $"+p.price).join(" • ") || "None");
-  if($("splanSelect")){
-    $("splanSelect").innerHTML = cachedPlans.map(p=>\`<option value="\${esc(p.id)}">\${esc(p.name)} — $\${p.price}</option>\`).join("") || "<option value=''>No plans</option>";
-  }
-}
-
-async function loadSubKeys(){
-  try{
-    const d=await request("/subadmin/keys");
-    $("subkeys").innerHTML=d.keys.map(k=>\`
-      <div class="item">
-        <b>\${esc(k.key_hint)}</b><br>
-        Status: <b>\${esc(k.status)}</b> | Devices: \${k.device_count}/\${k.max_devices} | Paid: <b>$\${k.paid_amount||0}</b> (\${k.duration_days||0}d)<br>
-        Activated: \${esc(k.activated_at||"Not yet")} | Expiry: \${esc(k.expires_at)}<br>
-        <button class="secondary" onclick="copyKey('\${esc(k.key_hint)}')">COPY KEY</button>
-        <button onclick="upgradeOrResetKey('\${esc(k.key_hint)}','UPGRADE',true)">UPGRADE PLAN</button>
-        <button class="warn" onclick="upgradeOrResetKey('\${esc(k.key_hint)}','RESET',true)">PAID RESET</button>
-        <button onclick="subKeyStatus('\${esc(k.key_hint)}',true)">Disable</button>
-        <button onclick="subKeyStatus('\${esc(k.key_hint)}',false)">Enable</button>
-        <button class="danger" onclick="subDeleteKey('\${esc(k.key_hint)}')">Delete</button>
-      </div>
-    \`).join("")||"No keys";
-  }catch(e){ $("smsg").textContent=e.message; }
-}
-
-async function makeSubKey(){
-  try{
-    const reqId=crypto.randomUUID();
-    const d=await request(
-      "/subadmin/keys/generate",
-      "POST",
-      {...validity("s"),requestId:reqId,customSuffix:$("scustomSuffix").value.trim()}
-    );
-    $("snewkey").textContent=d.key+"\\nPlan: "+d.planName+"\\nExpires: "+d.expiresAt+"\\nCharged: $"+d.charged+"\\nBalance Left: $"+d.balanceAfter;
-    $("smsg").textContent="Key created";
-    await Promise.all([loadWallet(), loadSubKeys(), loadMyTx()]);
-  }catch(e){ $("smsg").textContent=e.message; }
-}
-
-async function subKeyStatus(key,revoked){
-  try{ await request("/subadmin/keys/status","POST",{key,revoked}); await loadSubKeys(); }catch(e){ alert(e.message); }
-}
-
-async function subDeleteKey(key){
-  if(!confirm("Delete this key and its device records? Financial history is preserved."))return;
-  try{ await request("/subadmin/keys/delete","POST",{key}); await loadSubKeys(); }catch(e){ alert(e.message); }
-}
-
-async function loadMyTx(){
-  try{
-    const d=await request("/subadmin/wallet/transactions");
-    $("mytx").innerHTML=d.transactions.map(t=>\`
-      <div class="item">
-        <b>\${esc(t.type)}</b> | $\${t.amount} | Bal: $\${t.balance_before||0} &rarr; $\${t.balance_after||0} | \${esc(t.created_at)}<br>
-        \${t.key_hint?"Key: "+esc(t.key_hint)+" | ":""}\${esc(t.note)}
-      </div>
-    \`).join("")||"No transactions";
-  }catch(e){ $("mytx").textContent=e.message; }
-}
-
-async function loadMyKeyTx(){
-  try{
-    const d=await request("/subadmin/key-transactions");
-    $("mytx").innerHTML=d.transactions.map(t=>\`
-      <div class="item">
-        <b>\${esc(t.action_type)}</b> | Key: <b>\${esc(t.key_hint)}</b><br>
-        Plan: \${esc(t.plan_name)} ($\${t.plan_price}) | Prev Paid: $\${t.previous_paid_amount} | <b>Charged: $\${t.charged_amount}</b> | Total Paid: $\${t.new_total_paid}<br>
-        \${esc(t.created_at)} — \${esc(t.note)}
-      </div>
-    \`).join("")||"No key transactions";
-  }catch(e){ $("mytx").textContent=e.message; }
-}
-
-// ==========================================
-// PUBLIC BUY ACTIVATION KEY + QR + SCREENSHOT
-// ==========================================
-let pubPackages = [];
-let pubSelectedPkgId = "";
-let pubSelectedMethod = "PHONEPE";
-let pubCurrentOrder = null;
-let pubCountdownTimer = null;
-let pubPollTimer = null;
-let pubClockOffsetMs = 0;
-
-function getPubDeviceId(){
-  let id = "";
-  try{ id = localStorage.getItem("ul_pub_device_id") || ""; }catch{}
-  if(!id){
-    const raw = (window.crypto && crypto.randomUUID)
-      ? crypto.randomUUID().replace(/-/g,"").slice(0,16).toUpperCase()
-      : Math.random().toString(36).slice(2,18).toUpperCase();
-    id = "WEB-" + raw;
-    try{ localStorage.setItem("ul_pub_device_id", id); }catch{}
-  }
-  return id;
-}
-
-function stopPubTimers(){
-  if(pubCountdownTimer){ clearInterval(pubCountdownTimer); pubCountdownTimer = null; }
-  if(pubPollTimer){ clearInterval(pubPollTimer); pubPollTimer = null; }
-}
-
-function openPublicBuy(){
-  $("login").classList.add("hidden");
-  $("publicBuy").classList.remove("hidden");
-  loadPublicPackages();
-}
-
-function closePublicBuy(){
-  stopPubTimers();
-  $("publicBuy").classList.add("hidden");
-  $("login").classList.remove("hidden");
-}
-
-function pubMethodLabel(code){
-  const map = {
-    PHONEPE: "PhonePe",
-    GPAY: "Google Pay",
-    PAYTM: "Paytm",
-    BHIM: "BHIM UPI",
-    UPI_OTHER: "Other UPI App",
-    QR_OTHER_PHONE: "UPI App"
-  };
-  return map[code] || "UPI App";
-}
-
-function renderPubPackages(){
-  const list = $("pubPkgList");
-  if(!list) return;
-  if(!pubPackages.length){
-    list.innerHTML = "<div class='muted'>No active packages available right now.</div>";
-    return;
-  }
-  if(!pubSelectedPkgId || !pubPackages.some(function(p){ return p.id === pubSelectedPkgId; })){
-    pubSelectedPkgId = pubPackages[0].id;
-  }
-  list.innerHTML = pubPackages.map(function(p){
-    const sel = p.id === pubSelectedPkgId ? " selected" : "";
-    return "<div class='pkg-card" + sel + "' data-pkg='" + esc(p.id) + "' onclick=\\"selectPubPackage('" + esc(p.id) + "')\\">"
-      + "<div style='font-size:17px;font-weight:bold;color:#58d9ff'>" + esc(p.name) + "</div>"
-      + "<div style='font-size:20px;font-weight:bold;margin:6px 0;color:#62f3bd'>" + fmtCurr(p.currency) + esc(p.price) + " <span style='font-size:12px;color:#a9bad0'>" + esc(p.currency || "INR") + "</span></div>"
-      + "<div class='muted'>Validity: <b>" + esc(p.durationDays) + " Day(s)</b></div>"
-      + (p.description ? "<div class='muted' style='margin-top:4px;font-size:13px'>" + esc(p.description) + "</div>" : "")
-      + "</div>";
-  }).join("");
-}
-
-function selectPubPackage(id){
-  pubSelectedPkgId = id;
-  renderPubPackages();
-}
-
-async function loadPublicPackages(){
-  const list = $("pubPkgList");
-  const msg = $("pubOrderMsg");
-  if(list) list.innerHTML = "Loading live packages...";
-  try{
-    const r = await fetch("/api/packages", { cache: "no-store" });
-    const d = await r.json();
-    if(!r.ok || !d.ok) throw Error(d.error || "Could not load packages");
-    pubPackages = (d.packages || []).filter(function(p){ return p.active !== false; });
-    renderPubPackages();
-  }catch(e){
-    if(list) list.innerHTML = "<div class='msg'>" + esc(e.message || "Failed to load packages") + "</div>";
-    if(msg) msg.textContent = e.message || "";
-  }
-}
-
-function selectPubMethod(method, btn){
-  pubSelectedMethod = method;
-  const buttons = document.querySelectorAll("#pubMethodList .method-btn");
-  buttons.forEach(function(b){
-    b.classList.toggle("selected", b === btn || b.getAttribute("data-method") === method);
-  });
-  if(pubCurrentOrder && method === "QR_OTHER_PHONE"){
-    toggleAnotherPhoneQr(true);
-  }
-}
-
-async function createPublicOrder(){
-  const msg = $("pubOrderMsg");
-  const btn = $("pubCreateOrderBtn");
-  if(!pubSelectedPkgId){
-    if(msg) msg.textContent = "Please select a package first.";
-    return;
-  }
-  if(btn) btn.disabled = true;
-  if(msg) msg.textContent = "Creating 5-minute payment order...";
-  stopPubTimers();
-  try{
-    const r = await fetch("/api/payments/create", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        packageId: pubSelectedPkgId,
-        deviceId: getPubDeviceId(),
-        customerRef: ($("pubCustomerRef")?.value || "").trim(),
-        paymentMethod: pubSelectedMethod,
-        requestId: (window.crypto && crypto.randomUUID) ? crypto.randomUUID() : ("req-" + Date.now() + "-" + Math.random())
-      })
-    });
-    const d = await r.json();
-    if(!r.ok || !d.ok) throw Error(d.error || "Order creation failed");
-
-    pubCurrentOrder = d;
-    pubClockOffsetMs = Date.parse(d.createdAt) ? (Date.parse(d.createdAt) - Date.now()) : 0;
-    if(msg) msg.textContent = "";
-
-    $("pubOrderBox").classList.remove("hidden");
-    $("pubResultBox").classList.add("hidden");
-    $("pubResultBox").innerHTML = "";
-    $("pubUploadArea").classList.remove("hidden");
-    if($("pubShotFile")) $("pubShotFile").value = "";
-    if($("pubUploadBtn")) $("pubUploadBtn").disabled = false;
-
-    $("pubOrderSummary").innerHTML = ""
-      + "<b>Order ID:</b> " + esc(d.orderId) + " | <b>Method:</b> " + esc(pubMethodLabel(d.paymentMethod)) + "<br>"
-      + "<b>Package:</b> " + esc(d.packageName) + " (" + esc(d.durationDays) + "d) | <b>Amount:</b> " + fmtCurr(d.currency) + esc(d.amount) + " " + esc(d.currency) + "<br>"
-      + "<b>Receiver UPI ID:</b> <b>" + esc(d.recipientUpi) + "</b>"
-      + (d.customerRef ? "<br><b>Reference:</b> " + esc(d.customerRef) : "");
-
-    const upiLink = $("pubUpiLaunchLink");
-    if(upiLink){
-      upiLink.href = d.upiUri || "#";
-      upiLink.textContent = "Open " + pubMethodLabel(d.paymentMethod) + " (" + fmtCurr(d.currency) + d.amount + ")";
-    }
-
-    const qrTarget = $("pubQrSvg");
-    if(qrTarget){
-      qrTarget.innerHTML = renderUpiQrSvg(d.qrPayload || d.upiUri || "");
-    }
-    if($("pubQrCaption")){
-      $("pubQrCaption").textContent = d.recipientUpi + " • " + fmtCurr(d.currency) + d.amount + " • Order " + d.orderId;
-    }
-    $("pubQrBox").classList.toggle("hidden", pubSelectedMethod !== "QR_OTHER_PHONE");
-
-    startPubCountdown(d.expiresAt);
-  }catch(e){
-    if(msg) msg.textContent = e.message || "Could not create order";
-  }finally{
-    if(btn) btn.disabled = false;
-  }
-}
-
-function toggleAnotherPhoneQr(forceShow){
-  if(!pubCurrentOrder){
-    const qrBtn = document.querySelector('#pubMethodList .method-btn[data-method="QR_OTHER_PHONE"]');
-    selectPubMethod("QR_OTHER_PHONE", qrBtn);
-    createPublicOrder();
-    return;
-  }
-  const box = $("pubQrBox");
-  if(!box) return;
-  if(forceShow === true){
-    box.classList.remove("hidden");
-  }else{
-    box.classList.toggle("hidden");
-  }
-  if(!box.classList.contains("hidden") && $("pubQrSvg") && !$("pubQrSvg").innerHTML){
-    $("pubQrSvg").innerHTML = renderUpiQrSvg(pubCurrentOrder.qrPayload || pubCurrentOrder.upiUri || "");
-  }
-}
-
-function startPubCountdown(expiresAtIso){
-  if(pubCountdownTimer){ clearInterval(pubCountdownTimer); pubCountdownTimer = null; }
-  const badge = $("pubCountdown");
-  if(!badge) return;
-  const endMs = Date.parse(expiresAtIso || "");
-  if(!Number.isFinite(endMs)){
-    badge.className = "badge badge-warn";
-    badge.textContent = "Expires in 05:00";
-    return;
-  }
-  function tick(){
-    const leftMs = Math.max(0, endMs - (Date.now() + pubClockOffsetMs));
-    const secTotal = Math.ceil(leftMs / 1000);
-    const mm = String(Math.floor(secTotal / 60)).padStart(2, "0");
-    const ss = String(secTotal % 60).padStart(2, "0");
-    if(pubCurrentOrder && pubCurrentOrder.activationKey){
-      badge.className = "badge badge-ok";
-      badge.textContent = pubCurrentOrder.paymentStatus === "Successful" ? "Confirmed" : "Provisional Key Issued";
-      clearInterval(pubCountdownTimer);
-      pubCountdownTimer = null;
-      return;
-    }
-    if(leftMs <= 0){
-      badge.className = "badge badge-err";
-      badge.textContent = "Expired (00:00)";
-      if($("pubUploadBtn")) $("pubUploadBtn").disabled = true;
-      clearInterval(pubCountdownTimer);
-      pubCountdownTimer = null;
-      return;
-    }
-    badge.className = "badge badge-warn";
-    badge.textContent = "Expires in " + mm + ":" + ss;
-  }
-  tick();
-  pubCountdownTimer = setInterval(tick, 1000);
-}
-
-async function prepareScreenshotFile(file){
-  const name = String(file.name || "").toLowerCase();
-  const type = String(file.type || "").toLowerCase();
-  const validExt = /\.(jpe?g|png|webp)$/.test(name);
-  const validMime = type === "image/jpeg" || type === "image/png" || type === "image/webp" || type === "";
-  if(!validExt && type && !validMime){
-    throw Error("Only JPG, JPEG, PNG, or WebP screenshot images are accepted.");
-  }
-  if(file.size <= 700 * 1024){
-    return file;
-  }
-  const imgUrl = URL.createObjectURL(file);
-  try{
-    const img = await new Promise(function(resolve, reject){
-      const el = new Image();
-      el.onload = function(){ resolve(el); };
-      el.onerror = function(){ reject(Error("Could not decode selected screenshot image.")); };
-      el.src = imgUrl;
-    });
-    const maxSide = 1600;
-    const scale = Math.min(1, maxSide / Math.max(img.width || 1, img.height || 1));
-    const w = Math.max(150, Math.round((img.width || 800) * scale));
-    const h = Math.max(150, Math.round((img.height || 800) * scale));
-    const canvas = document.createElement("canvas");
-    canvas.width = w;
-    canvas.height = h;
-    const ctx = canvas.getContext("2d");
-    ctx.drawImage(img, 0, 0, w, h);
-    let blob = await new Promise(function(res){ canvas.toBlob(res, "image/jpeg", 0.84); });
-    if(blob && blob.size > 720 * 1024){
-      blob = await new Promise(function(res){ canvas.toBlob(res, "image/jpeg", 0.68); });
-    }
-    if(!blob || blob.size > 750 * 1024){
-      throw Error("Compressed image still exceeds 750 KB limit. Please crop the screenshot.");
-    }
-    return new File([blob], "payment_screenshot.jpg", { type: "image/jpeg" });
-  }finally{
-    URL.revokeObjectURL(imgUrl);
-  }
-}
-
-async function uploadPublicScreenshot(){
-  if(!pubCurrentOrder || !pubCurrentOrder.orderId){
-    alert("Create an order first.");
-    return;
-  }
-  const input = $("pubShotFile");
-  const file = input && input.files && input.files[0];
-  if(!file){
-    alert("Please choose a payment screenshot file (JPG, JPEG, PNG, or WebP).");
-    return;
-  }
-  const btn = $("pubUploadBtn");
-  const resultBox = $("pubResultBox");
-  if(btn) btn.disabled = true;
-  resultBox.classList.remove("hidden");
-  resultBox.innerHTML = "<div class='item'>Validating screenshot and running payment checks...</div>";
-
-  try{
-    const prepared = await prepareScreenshotFile(file);
-    const form = new FormData();
-    form.append("orderId", pubCurrentOrder.orderId);
-    form.append("deviceId", getPubDeviceId());
-    form.append("screenshot", prepared, prepared.name || "screenshot.jpg");
-
-    const r = await fetch("/api/payments/upload", { method: "POST", body: form });
-    const d = await r.json();
-    if(d && d.orderId){
-      pubCurrentOrder = Object.assign({}, pubCurrentOrder, d);
-    }
-    renderPublicOrderResult(d, r.ok);
-    if(d && (d.paymentStatus === "Pending Review" || d.paymentStatus === "Provisional")){
-      startPubStatusPoll();
-    }
-  }catch(e){
-    resultBox.innerHTML = "<div class='item'><span class='badge badge-err'>UPLOAD ERROR</span><p class='msg'>" + esc(e.message || "Upload failed") + "</p></div>";
-    if(btn) btn.disabled = false;
-  }
-}
-
-function startPubStatusPoll(){
-  if(pubPollTimer){ clearInterval(pubPollTimer); pubPollTimer = null; }
-  pubPollTimer = setInterval(refreshPublicOrderStatus, 6000);
-}
-
-async function refreshPublicOrderStatus(){
-  if(!pubCurrentOrder || !pubCurrentOrder.orderId) return;
-  try{
-    const r = await fetch("/api/payments/status?orderId=" + encodeURIComponent(pubCurrentOrder.orderId) + "&deviceId=" + encodeURIComponent(getPubDeviceId()), { cache: "no-store" });
-    const d = await r.json();
-    if(!r.ok || !d.ok) return;
-    pubCurrentOrder = Object.assign({}, pubCurrentOrder, d);
-    if(d.activationKey || d.paymentStatus !== "Pending"){
-      renderPublicOrderResult(d, true);
-    }
-    if(d.paymentStatus === "Successful" || d.paymentStatus === "Rejected" || d.paymentStatus === "Expired" || d.keyStatus === "REVOKED"){
-      clearInterval(pubPollTimer);
-      pubPollTimer = null;
-    }
-  }catch{}
-}
-
-function renderPublicOrderResult(d, isOk){
-  const box = $("pubResultBox");
-  const uploadArea = $("pubUploadArea");
-  const badge = $("pubCountdown");
-  if(!box) return;
-  box.classList.remove("hidden");
-
-  if(d && d.activationKey){
-    if(uploadArea) uploadArea.classList.add("hidden");
-    if(badge){
-      badge.className = "badge badge-ok";
-      badge.textContent = d.paymentStatus === "Successful" ? "Confirmed" : "Provisional Key Issued";
-    }
-    const statusNote = d.bankVerified
-      ? "Confirmed by Main Admin. Key Status: ACTIVE."
-      : "Provisional Key issued via automated screenshot verification (Not Bank Verified). Main Admin may confirm or revoke upon settlement check.";
-    const reasons = (d.verificationReasons || []).length
-      ? "<div class='muted' style='margin-top:6px'>" + esc(d.verificationReasons.join(" | ")) + "</div>"
-      : "";
-    const kEsc = esc(d.activationKey);
-    box.innerHTML = ""
-      + "<div class='key-box'>"
-      + "<div style='font-size:16px;font-weight:bold;color:#62f3bd;margin-bottom:6px'>" + esc(d.copyInstruction || "Please First Copy Your Key") + "</div>"
-      + "<div style='font-family:monospace;font-size:20px;font-weight:bold;background:#07151a;padding:10px 12px;border-radius:8px;border:1px solid #21d49a;margin:8px 0;word-break:break-all'>" + kEsc + "</div>"
-      + "<button type='button' class='green' onclick=\\"copyKey('" + kEsc + "')\\">Copy Key</button>"
-      + "<div style='margin-top:8px'><b>Key Status:</b> " + keyStatusBadge(d.keyStatus || "PROVISIONAL") + " | <b>Package:</b> " + esc(d.packageName) + " (" + esc(d.durationDays) + "d)</div>"
-      + "<div class='muted' style='margin-top:6px'>" + esc(statusNote) + "</div>"
-      + reasons
-      + "</div>";
-    return;
-  }
-
-  const vr = (d && d.verificationResult) || (isOk ? "PENDING" : "REJECTED");
-  const ps = (d && d.paymentStatus) || "Rejected";
-  const badgeCls = ps === "Pending Review" ? "badge-warn" : "badge-err";
-  const reasons = (d && d.verificationReasons && d.verificationReasons.length)
-    ? d.verificationReasons
-    : [(d && d.error) || "Payment verification did not pass."];
-  box.innerHTML = ""
-    + "<div class='item'>"
-    + "<div><span class='badge " + badgeCls + "'>" + esc(ps) + " (" + esc(vr) + ")</span></div>"
-    + "<p class='msg' style='margin:8px 0'>" + esc(reasons.join("\\n")) + "</p>"
-    + "<div class='muted'>No activation key was generated.</div>"
-    + (ps === "Pending Review"
-        ? "<div style='margin-top:8px'><button type='button' class='secondary' onclick='refreshPublicOrderStatus()'>Refresh Status</button></div>"
-        : "")
-    + "</div>";
-}
-
-function startNewPublicOrder(){
-  stopPubTimers();
-  pubCurrentOrder = null;
-  $("pubOrderBox").classList.add("hidden");
-  $("pubResultBox").classList.add("hidden");
-  $("pubResultBox").innerHTML = "";
-  $("pubUploadArea").classList.remove("hidden");
-  if($("pubShotFile")) $("pubShotFile").value = "";
-  if($("pubUploadBtn")) $("pubUploadBtn").disabled = false;
-  if($("pubOrderMsg")) $("pubOrderMsg").textContent = "";
-}
-
-// ==========================================
-// PURE-JS QR CODE SVG ENCODER (Byte Mode, ECC L, V1-V11)
-// ==========================================
-const QR_GF_EXP = new Uint8Array(512);
-const QR_GF_LOG = new Uint8Array(256);
-(function(){
-  let x = 1;
-  for(let i = 0; i < 255; i++){
-    QR_GF_EXP[i] = x;
-    QR_GF_LOG[x] = i;
-    x <<= 1;
-    if(x & 256) x ^= 0x11d;
-  }
-  for(let i = 255; i < 512; i++) QR_GF_EXP[i] = QR_GF_EXP[i - 255];
-})();
-
-function qrGfMul(a, b){
-  if(a === 0 || b === 0) return 0;
-  return QR_GF_EXP[QR_GF_LOG[a] + QR_GF_LOG[b]];
-}
-
-function qrRsGenPoly(ecLen){
-  let p = [1];
-  for(let i = 0; i < ecLen; i++){
-    const next = new Array(p.length + 1).fill(0);
-    const root = QR_GF_EXP[i];
-    for(let j = 0; j < p.length; j++){
-      next[j] ^= p[j];
-      next[j + 1] ^= qrGfMul(p[j], root);
-    }
-    p = next;
-  }
-  return p;
-}
-
-function qrRsEncode(data, ecLen){
-  const gen = qrRsGenPoly(ecLen);
-  const res = new Uint8Array(data.length + ecLen);
-  res.set(data);
-  for(let i = 0; i < data.length; i++){
-    const coef = res[i];
-    if(coef !== 0){
-      for(let j = 0; j < gen.length; j++){
-        res[i + j] ^= qrGfMul(gen[j], coef);
-      }
-    }
-  }
-  return res.slice(data.length);
-}
-
-// [ver, totalDataCW, ecPerBlock, g1Blocks, g1Data, g2Blocks, g2Data, alignCenters]
-const QR_SPEC_L = [
-  null,
-  [1, 19, 7, 1, 19, 0, 0, []],
-  [2, 34, 10, 1, 34, 0, 0, [6,18]],
-  [3, 55, 15, 1, 55, 0, 0, [6,22]],
-  [4, 80, 20, 1, 80, 0, 0, [6,26]],
-  [5, 108, 26, 1, 108, 0, 0, [6,30]],
-  [6, 136, 18, 2, 68, 0, 0, [6,34]],
-  [7, 156, 20, 2, 78, 0, 0, [6,22,38]],
-  [8, 194, 24, 2, 97, 0, 0, [6,24,42]],
-  [9, 232, 30, 2, 116, 0, 0, [6,26,46]],
-  [10, 274, 18, 2, 68, 2, 69, [6,28,50]],
-  [11, 324, 20, 4, 81, 0, 0, [6,30,54]]
-];
-
-function encodeQrCodeMatrix(text){
-  const bytes = new TextEncoder().encode(String(text || ""));
-  let spec = null;
-  for(let v = 1; v < QR_SPEC_L.length; v++){
-    const s = QR_SPEC_L[v];
-    const headerBits = 4 + (v >= 10 ? 16 : 8);
-    if(headerBits + bytes.length * 8 <= s[1] * 8){
-      spec = s;
-      break;
-    }
-  }
-  if(!spec) spec = QR_SPEC_L[11];
-
-  const ver = spec[0];
-  const totalData = spec[1];
-  const ecPerBlock = spec[2];
-  const bits = [];
-  function pushBits(val, len){
-    for(let i = len - 1; i >= 0; i--) bits.push((val >> i) & 1);
-  }
-  pushBits(4, 4); // Byte mode
-  pushBits(Math.min(bytes.length, totalData - 3), ver >= 10 ? 16 : 8);
-  const maxBytes = Math.min(bytes.length, totalData - (ver >= 10 ? 3 : 2));
-  for(let i = 0; i < maxBytes; i++) pushBits(bytes[i], 8);
-  for(let i = 0; i < 4 && bits.length < totalData * 8; i++) bits.push(0);
-  while(bits.length % 8 !== 0) bits.push(0);
-  const dataCW = [];
-  for(let i = 0; i < bits.length; i += 8){
-    let b = 0;
-    for(let j = 0; j < 8; j++) b = (b << 1) | bits[i + j];
-    dataCW.push(b);
-  }
-  let padIdx = 0;
-  while(dataCW.length < totalData){
-    dataCW.push((padIdx++ % 2 === 0) ? 0xec : 0x11);
-  }
-
-  // Split blocks & interleave
-  const blocks = [];
-  const ecBlocks = [];
-  let offset = 0;
-  for(let i = 0; i < spec[3]; i++){
-    const blk = Uint8Array.from(dataCW.slice(offset, offset + spec[4]));
-    offset += spec[4];
-    blocks.push(blk);
-    ecBlocks.push(qrRsEncode(blk, ecPerBlock));
-  }
-  for(let i = 0; i < spec[5]; i++){
-    const blk = Uint8Array.from(dataCW.slice(offset, offset + spec[6]));
-    offset += spec[6];
-    blocks.push(blk);
-    ecBlocks.push(qrRsEncode(blk, ecPerBlock));
-  }
-
-  const finalCW = [];
-  const maxDataLen = Math.max(spec[4], spec[6] || 0);
-  for(let i = 0; i < maxDataLen; i++){
-    for(let b = 0; b < blocks.length; b++){
-      if(i < blocks[b].length) finalCW.push(blocks[b][i]);
-    }
-  }
-  for(let i = 0; i < ecPerBlock; i++){
-    for(let b = 0; b < ecBlocks.length; b++){
-      finalCW.push(ecBlocks[b][i]);
-    }
-  }
-
-  const size = ver * 4 + 17;
-  const grid = Array.from({ length: size }, function(){ return new Int8Array(size); });
-  const isFn = Array.from({ length: size }, function(){ return new Uint8Array(size); });
-
-  function setFn(r, c, val){
-    if(r >= 0 && r < size && c >= 0 && c < size){
-      grid[r][c] = val ? 1 : 0;
-      isFn[r][c] = 1;
-    }
-  }
-
-  function drawFinder(r0, c0){
-    for(let dr = -1; dr <= 7; dr++){
-      for(let dc = -1; dc <= 7; dc++){
-        const r = r0 + dr, c = c0 + dc;
-        if(r < 0 || r >= size || c < 0 || c >= size) continue;
-        const on = (dr >= 0 && dr <= 6 && dc >= 0 && dc <= 6) &&
-          (dr === 0 || dr === 6 || dc === 0 || dc === 6 || (dr >= 2 && dr <= 4 && dc >= 2 && dc <= 4));
-        setFn(r, c, on);
-      }
-    }
-  }
-
-  drawFinder(0, 0);
-  drawFinder(0, size - 7);
-  drawFinder(size - 7, 0);
-
-  // Timing patterns
-  for(let i = 8; i < size - 8; i++){
-    if(!isFn[6][i]) setFn(6, i, i % 2 === 0);
-    if(!isFn[i][6]) setFn(i, 6, i % 2 === 0);
-  }
-
-  // Alignment patterns
-  const align = spec[7];
-  for(let i = 0; i < align.length; i++){
-    for(let j = 0; j < align.length; j++){
-      const cr = align[i], cc = align[j];
-      if(isFn[cr][cc]) continue;
-      for(let dr = -2; dr <= 2; dr++){
-        for(let dc = -2; dc <= 2; dc++){
-          setFn(cr + dr, cc + dc, Math.max(Math.abs(dr), Math.abs(dc)) !== 1);
-        }
-      }
-    }
-  }
-
-  // Reserve format info + dark module
-  for(let i = 0; i < 9; i++){
-    if(i !== 6){
-      if(!isFn[8][i]) setFn(8, i, 0);
-      if(!isFn[i][8]) setFn(i, 8, 0);
-    }
-  }
-  for(let i = 0; i < 8; i++){
-    setFn(8, size - 1 - i, 0);
-    if(i < 7) setFn(size - 1 - i, 8, 0);
-  }
-  setFn(size - 8, 8, 1);
-
-  // Version info (ver >= 7)
-  if(ver >= 7){
-    let vrem = ver;
-    for(let i = 0; i < 12; i++) vrem = (vrem << 1) ^ (((vrem >> 11) & 1) * 0x1f25);
-    const vbits = (ver << 12) | vrem;
-    for(let i = 0; i < 18; i++){
-      const bit = (vbits >> i) & 1;
-      const r = Math.floor(i / 3), c = size - 11 + (i % 3);
-      setFn(r, c, bit);
-      setFn(c, r, bit);
-    }
-  }
-
-  // Place codewords zig-zag
-  const streamBits = [];
-  for(let i = 0; i < finalCW.length; i++){
-    for(let b = 7; b >= 0; b--) streamBits.push((finalCW[i] >> b) & 1);
-  }
-  let bitIdx = 0;
-  let dirUp = true;
-  for(let col = size - 1; col > 0; col -= 2){
-    if(col === 6) col--;
-    for(let i = 0; i < size; i++){
-      const r = dirUp ? (size - 1 - i) : i;
-      for(let c = col; c >= col - 1; c--){
-        if(!isFn[r][c]){
-          grid[r][c] = bitIdx < streamBits.length ? streamBits[bitIdx++] : 0;
-        }
-      }
-    }
-    dirUp = !dirUp;
-  }
-
-  // Evaluate 8 masks (ECC Level L = 01)
-  let bestMask = 0;
-  let bestPenalty = Infinity;
-  let bestGrid = grid;
-
-  for(let m = 0; m < 8; m++){
-    const cand = grid.map(function(row, r){
-      const nr = Int8Array.from(row);
-      for(let c = 0; c < size; c++){
-        if(isFn[r][c]) continue;
-        let inv = false;
-        if(m === 0) inv = (r + c) % 2 === 0;
-        else if(m === 1) inv = r % 2 === 0;
-        else if(m === 2) inv = c % 3 === 0;
-        else if(m === 3) inv = (r + c) % 3 === 0;
-        else if(m === 4) inv = (Math.floor(r / 2) + Math.floor(c / 3)) % 2 === 0;
-        else if(m === 5) inv = ((r * c) % 2 + (r * c) % 3) === 0;
-        else if(m === 6) inv = (((r * c) % 2 + (r * c) % 3) % 2) === 0;
-        else inv = (((r + c) % 2 + (r * c) % 3) % 2) === 0;
-        if(inv) nr[c] ^= 1;
-      }
-      return nr;
-    });
-
-    // Write format info for ECC L (01) + mask m
-    const fmtData = (1 << 3) | m;
-    let frem = fmtData << 10;
-    for(let i = 14; i >= 10; i--){
-      if((frem >> i) & 1) frem ^= (0x537 << (i - 10));
-    }
-    const fmt = ((fmtData << 10) | frem) ^ 0x5412;
-    for(let i = 0; i <= 5; i++){ cand[8][i] = (fmt >> i) & 1; cand[size - 1 - i][8] = (fmt >> i) & 1; }
-    cand[8][7] = (fmt >> 6) & 1; cand[size - 7][8] = (fmt >> 6) & 1;
-    cand[8][8] = (fmt >> 7) & 1; cand[8][size - 8] = (fmt >> 7) & 1;
-    cand[7][8] = (fmt >> 8) & 1; cand[8][size - 7] = (fmt >> 8) & 1;
-    for(let i = 9; i < 15; i++){ cand[14 - i][8] = (fmt >> i) & 1; cand[8][size - 15 + i] = (fmt >> i) & 1; }
-
-    let pen = 0;
-    let dark = 0;
-    for(let r = 0; r < size; r++){
-      let runH = 1, runV = 1;
-      for(let c = 0; c < size; c++){
-        if(cand[r][c]) dark++;
-        if(c > 0){
-          if(cand[r][c] === cand[r][c - 1]){ runH++; } else { if(runH >= 5) pen += runH - 2; runH = 1; }
-          if(cand[c][r] === cand[c - 1][r]){ runV++; } else { if(runV >= 5) pen += runV - 2; runV = 1; }
-        }
-        if(r < size - 1 && c < size - 1){
-          const v = cand[r][c];
-          if(v === cand[r + 1][c] && v === cand[r][c + 1] && v === cand[r + 1][c + 1]) pen += 3;
-        }
-      }
-      if(runH >= 5) pen += runH - 2;
-      if(runV >= 5) pen += runV - 2;
-    }
-    pen += Math.floor(Math.abs(dark * 100 / (size * size) - 50) / 5) * 10;
-    if(pen < bestPenalty){ bestPenalty = pen; bestGrid = cand; }
-  }
-  return bestGrid;
-}
-
-function renderUpiQrSvg(text){
-  const mat = encodeQrCodeMatrix(text);
-  const n = mat.length;
-  const q = 3;
-  const dim = n + q * 2;
-  let path = "";
-  for(let r = 0; r < n; r++){
-    for(let c = 0; c < n; c++){
-      if(mat[r][c]) path += "M" + (c + q) + "," + (r + q) + "h1v1h-1z";
-    }
-  }
-  return "<svg xmlns='http://www.w3.org/2000/svg' width='220' height='220' viewBox='0 0 " + dim + " " + dim + "' shape-rendering='crispEdges'><rect width='100%' height='100%' fill='#ffffff'/><path d='" + path + "' fill='#000000'/></svg>";
-}
-
-if(token&&role){
-  start().catch(e=>{ alert(e.message); logout(); });
-}else if(location.hash==="#buy"||new URLSearchParams(location.search).get("buy")==="1"){
-  openPublicBuy();
-}
-</script>
-</body>
-</html>`;
 
 export default {
   async scheduled(controller, env, ctx) {
@@ -5726,6 +4999,131 @@ export default {
           200,
           { "Cache-Control": "no-store, no-cache, must-revalidate" }
         );
+      }
+
+      if (path === "/api/keys/status" && request.method === "GET") {
+        const key = str(url.searchParams.get("key"), 300);
+        if (!key) {
+          return json({ ok: false, error: "Activation key is required" }, 400);
+        }
+        if (env.MASTER_KEY && key === env.MASTER_KEY) {
+          return json({
+            ok: true,
+            keyHint: key,
+            status: "ACTIVE",
+            planName: "MASTER",
+            durationDays: 0,
+            expiresAt: "NEVER",
+            activatedAt: ""
+          });
+        }
+        const hash = await sha256(key);
+        const k = await db.prepare(`
+          SELECT key_hint, expires_at, revoked, status, plan_name, duration_days, activated_at
+          FROM activation_keys
+          WHERE key_hash=? AND COALESCE(deleted,0)=0
+        `).bind(hash).first();
+        if (!k) {
+          return json({ ok: false, status: "INVALID", error: "Activation key not found" }, 404);
+        }
+        const liveStatus = Number(k.revoked) === 1
+          ? "REVOKED"
+          : Date.parse(k.expires_at) <= Date.now()
+            ? "EXPIRED"
+            : (k.status === "PROVISIONAL" ? "PROVISIONAL" : "ACTIVE");
+        return json({
+          ok: true,
+          keyHint: k.key_hint,
+          status: liveStatus,
+          planName: k.plan_name || "",
+          durationDays: Number(k.duration_days || 0),
+          expiresAt: k.expires_at,
+          activatedAt: k.activated_at || ""
+        }, 200, { "Cache-Control": "no-store" });
+      }
+
+      if (path === "/api/apps" && request.method === "GET") {
+        const r = await db.prepare(`
+          SELECT * FROM app_releases
+          WHERE COALESCE(deleted,0)=0 AND is_published=1 AND download_enabled=1
+          ORDER BY created_at DESC LIMIT 500
+        `).all();
+        const items = (r.results || []).map(formatAppRelease);
+        const apps = {
+          ULTRA_LOADER: items.filter(x => x.appSlot === "ULTRA_LOADER"),
+          VPN_APP: items.filter(x => x.appSlot === "VPN_APP")
+        };
+        return json(
+          { ok: true, apps, items },
+          200,
+          { "Cache-Control": "no-store, no-cache, must-revalidate" }
+        );
+      }
+
+      if (path === "/api/apps/download" && request.method === "GET") {
+        const releaseId = str(url.searchParams.get("releaseId"), 80);
+        const rawSlot = str(url.searchParams.get("slot"), 40);
+        const inline = url.searchParams.get("inline") === "1";
+
+        const hAuth = request.headers.get("Authorization") || "";
+        const bearerTok = hAuth.replace(/^Bearer\s+/i, "").trim();
+        const queryTok = str(url.searchParams.get("token"), 1000);
+        const tokPayload = (bearerTok || queryTok) ? await verifyToken(bearerTok || queryTok, env.SESSION_SECRET) : null;
+        const isAdminReq = tokPayload?.role === "admin";
+
+        let rec = null;
+        if (releaseId) {
+          rec = await db.prepare(
+            "SELECT * FROM app_releases WHERE id=? AND COALESCE(deleted,0)=0"
+          ).bind(releaseId).first();
+        } else if (rawSlot) {
+          const slotObj = resolveAppSlot(rawSlot);
+          if (!slotObj) return json({ error: "Invalid app slot" }, 400);
+          rec = await db.prepare(`
+            SELECT * FROM app_releases
+            WHERE app_slot=? AND COALESCE(deleted,0)=0 ${isAdminReq ? "" : "AND is_published=1 AND download_enabled=1"}
+            ORDER BY released_at DESC, created_at DESC LIMIT 1
+          `).bind(slotObj.appSlot).first();
+        } else {
+          return json({ error: "releaseId or slot is required" }, 400);
+        }
+
+        if (!rec) {
+          return json({ error: "Requested file was not found" }, 404);
+        }
+        if (!isAdminReq && (Number(rec.is_published) !== 1 || Number(rec.download_enabled) !== 1)) {
+          return json({ error: "File is not published or download is disabled" }, 403);
+        }
+
+        const chunkRows = await db.prepare(
+          "SELECT chunk_data FROM app_release_chunks WHERE release_id=? ORDER BY chunk_index ASC"
+        ).bind(rec.id).all();
+        const parts = [];
+        let totalLen = 0;
+        for (const ch of (chunkRows.results || [])) {
+          const bPart = base64ToBytes(ch.chunk_data);
+          parts.push(bPart);
+          totalLen += bPart.length;
+        }
+        const out = new Uint8Array(totalLen);
+        let offset = 0;
+        for (const p of parts) {
+          out.set(p, offset);
+          offset += p.length;
+        }
+
+        const safeFileName = String(rec.file_name || "download.bin").replace(/[^A-Za-z0-9._-]/g, "_");
+        return new Response(out, {
+          status: 200,
+          headers: {
+            ...CORS,
+            "Content-Type": rec.mime_type || "application/octet-stream",
+            "Content-Length": String(out.length),
+            "Content-Disposition": `${inline ? "inline" : "attachment"}; filename="${safeFileName}"`,
+            "X-Content-Type-Options": "nosniff",
+            "Cache-Control": "no-store"
+          }
+        });
       }
 
       if (path === "/api/payments/create" && request.method === "POST") {
@@ -5930,7 +5328,7 @@ export default {
           SELECT po.*, k.status AS key_status, k.revoked AS key_revoked, k.expires_at AS key_expires_at
           FROM payment_orders po
           LEFT JOIN activation_keys k ON k.key_hash = po.generated_key_hash
-          WHERE po.id=? AND po.device_id=?
+          WHERE po.id=? AND po.device_id=? AND COALESCE(po.deleted,0)=0
         `).bind(orderId, deviceId).first();
         if (!order) {
           return json({ error: "Order not found" }, 404);
@@ -5943,7 +5341,9 @@ export default {
             idempotentReplay: true,
             alreadyProcessed: true,
             ...formatPaymentOrder(order, true),
-            copyInstruction: "Please First Copy Your Key"
+            verificationBanner: "PAYMENT SCREENSHOT VERIFIED",
+            copyInstruction: "COPY KEY",
+            bankVerified: order.confirmed_by === "MAIN"
           });
         }
 
@@ -5954,7 +5354,7 @@ export default {
           }, 409);
         }
 
-        // Strictly enforce server-side 5-minute window
+        // Strictly enforce server-side payment window
         const nowMs = Date.now();
         const now = new Date(nowMs).toISOString();
         const expiresMs = Date.parse(order.expires_at || "") || (Date.parse(order.created_at) + ORDER_WINDOW_MS);
@@ -5967,19 +5367,19 @@ export default {
                   verification_reasons=?,
                   updated_at=?
               WHERE id=? AND generated_key_hash=''
-            `).bind(JSON.stringify(["5-minute order payment window expired."]), now, orderId),
+            `).bind(JSON.stringify(["Order payment window expired."]), now, orderId),
             recordPurchaseAuditStmt(db, {
               orderId,
               actor: "PUBLIC",
               action: "ORDER_EXPIRED_UPLOAD_REJECTED",
-              reason: "Attempted screenshot upload after 5-minute window expired",
+              reason: "Attempted screenshot upload after order payment window expired",
               createdAt: now
             })
           ]);
           const expiredRow = await db.prepare("SELECT * FROM payment_orders WHERE id=?").bind(orderId).first();
           return json({
             ok: false,
-            error: "This order's 5-minute payment window has expired. Please start a new order.",
+            error: "This order's payment window has expired. Please start a new order.",
             ...formatPaymentOrder(expiredRow, false)
           }, 410);
         }
@@ -6024,7 +5424,8 @@ export default {
           }, 409);
         }
 
-        const { analyzerSource, parsed } = await analyzeScreenshotEvidence({
+        const sysCfg = await getSystemSettings(db);
+        const { analyzerSource, parsed, forensics } = await analyzeScreenshotEvidence({
           env,
           order,
           bytes: imageBytes,
@@ -6048,7 +5449,7 @@ export default {
                 ) VALUES(?,?,?,?,?,?,?,?,?,?,?)
               `).bind(
                 shotId, orderId, imageInfo.mimeType, imageInfo.byteSize, imageInfo.width, imageInfo.height,
-                fileSha256, imageB64, parsed.rawText, JSON.stringify({ analyzerSource, parsed }), now
+                fileSha256, imageB64, parsed.rawText, JSON.stringify({ analyzerSource, parsed, forensics }), now
               ),
               db.prepare(`
                 UPDATE payment_orders
@@ -6078,7 +5479,14 @@ export default {
           }
         }
 
-        const evalRes = evaluateVerificationChecks({ order, parsed, nowMs });
+        const evalRes = evaluateVerificationChecks({
+          order,
+          parsed,
+          forensics,
+          nowMs,
+          confidenceThreshold: sysCfg.ai_confidence_threshold,
+          pastToleranceSec: sysCfg.payment_time_tolerance_sec
+        });
         const shotId = "SHOT-" + crypto.randomUUID().replace(/-/g, "").slice(0, 12).toUpperCase();
         const imageB64 = bytesToBase64(imageBytes);
         const extractedSummary = {
@@ -6086,8 +5494,13 @@ export default {
           status: parsed.status,
           detectedAmount: parsed.detectedAmount,
           receiverUpi: parsed.receiverUpi,
+          payerInfo: parsed.payerInfo,
           txnRef: parsed.txnRef,
-          parsedTime: parsed.parsedTime
+          parsedTime: parsed.parsedTime,
+          forensics,
+          timestampComparison: evalRes.timestampComparison,
+          verificationConfidence: evalRes.verificationConfidence,
+          manipulationScore: evalRes.manipulationScore
         };
 
         if (!evalRes.approved) {
@@ -6104,9 +5517,13 @@ export default {
             db.prepare(`
               UPDATE payment_orders
               SET payment_status=?,
-                  verification_mode='SCREENSHOT_AUTO_CHECK',
+                  verification_mode='AI_SCREENSHOT_CHECK',
                   verification_result=?,
                   verification_reasons=?,
+                  verification_confidence=?,
+                  manipulation_score=?,
+                  ai_analysis_json=?,
+                  payer_info=?,
                   upi_txn_ref=CASE WHEN ?<>'' THEN ? ELSE upi_txn_ref END,
                   payment_date=?,
                   payment_time=?,
@@ -6119,6 +5536,10 @@ export default {
               nextPayStatus,
               evalRes.resultCode,
               JSON.stringify(evalRes.reasons),
+              evalRes.verificationConfidence,
+              evalRes.manipulationScore,
+              JSON.stringify(evalRes.aiAnalysis || extractedSummary),
+              parsed.payerInfo || "",
               parsed.txnRef || "", parsed.txnRef || "",
               parsed.parsedTime?.dateLabel || "",
               parsed.parsedTime?.timeLabel || "",
@@ -6146,13 +5567,13 @@ export default {
           }, 422);
         }
 
-        // All automated screenshot verification checks passed -> issue strictly 1 PROVISIONAL key atomically
+        // AI screenshot verification passed -> issue strictly 1 ACTIVE key atomically
         const key = makeKey();
         const keyHash = await sha256(key);
         const durationMinutes = Math.max(1, Number(order.duration_minutes_snapshot || 1440));
         const durationDays = Math.max(1, Number(order.duration_days_snapshot || 1));
         const keyExpiresAt = new Date(nowMs + durationMinutes * 60000).toISOString();
-        const txRequestId = `order_provisional_${orderId}`;
+        const txRequestId = `order_ai_verified_${orderId}`;
 
         const batchResults = await db.batch([
           db.prepare(`
@@ -6166,9 +5587,13 @@ export default {
           db.prepare(`
             UPDATE payment_orders
             SET payment_status='Provisional',
-                verification_mode='SCREENSHOT_PROVISIONAL',
-                verification_result='PROVISIONAL_APPROVED',
+                verification_mode='AI_SCREENSHOT_AUTO',
+                verification_result='VERIFIED',
                 verification_reasons=?,
+                verification_confidence=?,
+                manipulation_score=?,
+                ai_analysis_json=?,
+                payer_info=?,
                 upi_txn_ref=?,
                 payment_date=?,
                 payment_time=?,
@@ -6183,6 +5608,10 @@ export default {
             WHERE id=? AND generated_key_hash='' AND screenshot_id=''
           `).bind(
             JSON.stringify(evalRes.reasons),
+            evalRes.verificationConfidence,
+            evalRes.manipulationScore,
+            JSON.stringify(evalRes.aiAnalysis || extractedSummary),
+            parsed.payerInfo || "",
             parsed.txnRef,
             parsed.parsedTime?.dateLabel || now.slice(0, 10),
             parsed.parsedTime?.timeLabel || now.slice(11, 16),
@@ -6199,13 +5628,14 @@ export default {
           db.prepare(`
             INSERT INTO activation_keys(
               key_hash,key_hint,expires_at,revoked,created_at,max_devices,owner_id,purchase_id,
-              paid_amount,duration_minutes,duration_days,plan_id,status,activated_at,last_reset_at
+              paid_amount,duration_minutes,duration_days,plan_id,plan_name,customer_name,order_id,status,activated_at,last_reset_at
             )
-            SELECT ?,?,?,0,?,1,'MAIN',?,?,?,?,?,'PROVISIONAL','',''
+            SELECT ?,?,?,0,?,1,'MAIN',?,?,?,?,?,?,?,?,'ACTIVE','',''
             WHERE changes()>0
           `).bind(
             keyHash, key, keyExpiresAt, now,
-            orderId, Number(order.amount || 0), durationMinutes, durationDays, order.package_id
+            orderId, Number(order.amount || 0), durationMinutes, durationDays,
+            order.package_id, order.package_name_snapshot || "", order.customer_ref || "", orderId
           ),
           db.prepare(`
             INSERT INTO key_transactions(
@@ -6223,8 +5653,8 @@ export default {
             key,
             "MAIN",
             "SYSTEM",
-            "SCREENSHOT_VERIFIER",
-            "CUSTOMER_PROVISIONAL_PURCHASE",
+            "AI_SCREENSHOT_VERIFIER",
+            "CUSTOMER_AI_SCREENSHOT_PURCHASE",
             order.package_id,
             order.package_name_snapshot,
             0,
@@ -6237,7 +5667,7 @@ export default {
             keyExpiresAt,
             0,
             0,
-            `Provisional Public UPI Purchase (${order.payment_method}, Order ${orderId}, UTR: ${parsed.txnRef})`,
+            `AI-Verified UPI Purchase (${order.payment_method}, Order ${orderId}, UTR: ${parsed.txnRef})`,
             now
           ),
           recordPurchaseAuditStmt(db, {
@@ -6245,9 +5675,17 @@ export default {
             keyHash,
             keyHint: key,
             actor: "SYSTEM",
-            action: "SCREENSHOT_PROVISIONAL_APPROVED",
+            action: "AI_SCREENSHOT_VERIFIED",
             reason: evalRes.reasons[0],
             details: extractedSummary,
+            createdAt: now
+          }),
+          recordAdminActivityStmt(db, {
+            module: "PAYMENTS",
+            action: "AI_SCREENSHOT_VERIFIED",
+            targetType: "ORDER",
+            targetId: orderId,
+            summary: `AI verified screenshot for order ${orderId} (${evalRes.verificationConfidence}% confidence), generated ACTIVE key ${key}`,
             createdAt: now
           })
         ]);
@@ -6262,7 +5700,9 @@ export default {
             ok: true,
             idempotentReplay: true,
             ...formatPaymentOrder(latest, true),
-            copyInstruction: "Please First Copy Your Key"
+            verificationBanner: "PAYMENT SCREENSHOT VERIFIED",
+            copyInstruction: "COPY KEY",
+            bankVerified: latest?.confirmed_by === "MAIN"
           });
         }
 
@@ -6274,7 +5714,9 @@ export default {
         return json({
           ok: true,
           ...formatPaymentOrder(updatedOk, true),
-          copyInstruction: "Please First Copy Your Key"
+          verificationBanner: "PAYMENT SCREENSHOT VERIFIED",
+          copyInstruction: "COPY KEY",
+          bankVerified: false
         });
       }
 
@@ -6440,7 +5882,7 @@ export default {
 
         if (!master) {
           const k = await db.prepare(
-            "SELECT expires_at,revoked,max_devices,duration_days,duration_minutes,paid_amount,activated_at,status FROM activation_keys WHERE key_hash=?"
+            "SELECT expires_at,revoked,max_devices,duration_days,duration_minutes,paid_amount,activated_at,status FROM activation_keys WHERE key_hash=? AND COALESCE(deleted,0)=0"
           ).bind(hash).first();
 
           if (!k) {
