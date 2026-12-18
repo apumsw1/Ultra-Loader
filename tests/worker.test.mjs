@@ -1847,3 +1847,91 @@ test("25. Activation Key Enable, Disable, and Reset / Edit Validity preserve key
   assert.ok(html.includes("Custom Expiry Date"));
   assert.ok(html.includes("Save Validity Changes"));
 });
+
+test("26. Centered Main Admin Dashboard UI, Direct Menu Cards, Back to Dashboard, & Subadmin Password Reset", async () => {
+  const sqlite = new DatabaseSync(":memory:");
+  const env = makeEnv(sqlite);
+  const adminToken = (await api(env, "/api/admin/login", {
+    method: "POST",
+    body: { password: env.ADMIN_PASSWORD }
+  })).data.token;
+
+  // 1. HTML serves centered horizontal dashboard menu cards without hidden collapsible 3.x sidebars
+  const htmlRes = await worker.fetch(new Request("https://worker.test/"), env);
+  assert.equal(htmlRes.status, 200);
+  const html = await htmlRes.text();
+  assert.ok(html.includes("dash-center"));
+  assert.ok(html.includes("dash-menu-list"));
+  assert.ok(html.includes("dash-menu-card"));
+  assert.ok(html.includes("Back to Dashboard"));
+  assert.equal(html.includes("adminSidebar"), false);
+
+  for (const label of [
+    "Activation Key Management",
+    "Package Management",
+    "Payment Management",
+    "Application Management",
+    "Sub Admin Management",
+    "Customer Management",
+    "Device Management",
+    "Activity Logs & Deleted Records",
+    "System Settings & App Config",
+    "Reset Password",
+    "Custom Pricing",
+    "In-App OTA Update Configuration",
+    "Flash Pop-up Notice Manager"
+  ]) {
+    assert.ok(html.includes(label), `Missing UI label: ${label}`);
+  }
+
+  // 2. Subadmin password reset works end-to-end cleanly
+  const createSub = await api(env, "/api/admin/subadmins", {
+    method: "POST",
+    token: adminToken,
+    body: { username: "subresetuser", password: "OldPassword123!" }
+  });
+  assert.equal(createSub.status, 200);
+  const subId = createSub.data.id;
+
+  const resetRes = await api(env, "/api/admin/subadmins/password", {
+    method: "POST",
+    token: adminToken,
+    body: { subadminId: subId, password: "NewPassword456!" }
+  });
+  assert.equal(resetRes.status, 200);
+
+  const oldLogin = await api(env, "/api/subadmin/login", {
+    method: "POST",
+    body: { username: "subresetuser", password: "OldPassword123!" }
+  });
+  assert.equal(oldLogin.status, 401);
+
+  const newLogin = await api(env, "/api/subadmin/login", {
+    method: "POST",
+    body: { username: "subresetuser", password: "NewPassword456!" }
+  });
+  assert.equal(newLogin.status, 200);
+  assert.ok(newLogin.data.token);
+
+  // 3. System OTA Update & Flash Notice admin config endpoints respond cleanly
+  const updRes = await api(env, "/api/admin/update", {
+    method: "POST",
+    token: adminToken,
+    body: {
+      versionCode: 2,
+      versionName: "2.0.0",
+      downloadUrl: "https://github.com/apumsw1/Ultra-Loader/releases/download/v2.0.0/ultra-loader.apk",
+      message: "Bug fixes and improvements",
+      forceUpdate: false
+    }
+  });
+  assert.equal(updRes.status, 200);
+
+  const flashRes = await api(env, "/api/admin/flash", {
+    method: "POST",
+    token: adminToken,
+    body: { title: "Notice", message: "Maintenance complete", active: true }
+  });
+  assert.equal(flashRes.status, 200);
+});
+

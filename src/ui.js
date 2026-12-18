@@ -52,23 +52,30 @@ button:disabled{opacity:.55;cursor:not-allowed}
 .app-head{display:flex;align-items:center;gap:12px;margin-bottom:10px}
 .app-icon{width:48px;height:48px;border-radius:12px;background:#091423;border:1px solid #325079;display:flex;align-items:center;justify-content:center;flex-shrink:0}
 
-/* Admin Shell Layout */
-.admin-shell{display:flex;min-height:100vh}
-.sidebar{width:270px;background:var(--side);border-right:1px solid var(--border);display:flex;flex-direction:column;flex-shrink:0;z-index:40}
-.side-brand{padding:16px;border-bottom:1px solid var(--border);display:flex;align-items:center;justify-content:space-between}
-.side-nav{padding:8px;overflow-y:auto;flex:1}
-.nav-group{margin-bottom:6px;border:1px solid #1d314d;border-radius:10px;background:#091220;overflow:hidden}
-.nav-group-btn{width:100%;background:transparent;color:#d8e9ff;margin:0;padding:10px 12px;justify-content:space-between;text-align:left;border-radius:0;font-size:13px}
-.nav-group-btn:hover{background:#12223a}
-.nav-items{padding:4px 6px 8px;display:flex;flex-direction:column;gap:3px}
-.nav-item{width:100%;background:transparent;color:#a8bed8;margin:0;padding:8px 10px;justify-content:flex-start;text-align:left;font-weight:600;border-radius:7px;font-size:13px}
-.nav-item:hover{background:#162a47;color:#fff}
-.nav-item.active{background:#0b5d85;color:#fff}
-.admin-main{flex:1;min-width:0;display:flex;flex-direction:column}
-.topbar{background:var(--side);border-bottom:1px solid var(--border);padding:12px 18px;display:flex;align-items:center;justify-content:space-between;gap:10px;position:sticky;top:0;z-index:30}
+/* Admin Shell Layout — Centered Direct Dashboard */
+.admin-shell{display:flex;flex-direction:column;min-height:100vh}
+.topbar{background:var(--side);border-bottom:1px solid var(--border);padding:12px 16px;position:sticky;top:0;z-index:30}
+.topbar-inner{max-width:1040px;width:100%;margin:0 auto;display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+.topbar-left{display:flex;align-items:center;gap:10px;flex-wrap:wrap;min-width:0}
+.topbar-brand{font-weight:800;font-size:17px;color:var(--accent);cursor:pointer;letter-spacing:.3px}
 .breadcrumb{font-size:13px;color:var(--muted)}
 .breadcrumb b{color:var(--accent)}
-.admin-body{padding:16px 18px;max-width:1280px;width:100%;margin:0 auto}
+.admin-body{padding:18px 16px 40px;max-width:1040px;width:100%;margin:0 auto}
+.dash-center{max-width:880px;margin:0 auto}
+.dash-menu-list{display:flex;flex-direction:column;gap:10px;margin:12px 0}
+.dash-menu-card{width:100%;display:flex;align-items:center;justify-content:space-between;gap:14px;text-align:left;padding:16px 18px;margin:0;background:linear-gradient(135deg,#101f34,#0b1627);border:1px solid #2b4569;border-radius:14px;color:var(--text);font-weight:400;cursor:pointer;transition:border-color .15s,transform .12s,background .15s}
+.dash-menu-card:hover{border-color:var(--accent);background:linear-gradient(135deg,#152946,#0e1d33);transform:translateY(-1px)}
+.dash-menu-left{display:flex;align-items:center;gap:14px;min-width:0;flex:1}
+.dash-menu-icon{width:46px;height:46px;border-radius:12px;background:#081322;border:1px solid #2d4d77;display:flex;align-items:center;justify-content:center;flex-shrink:0}
+.dash-menu-text{min-width:0;flex:1}
+.dash-menu-title{font-size:16px;font-weight:800;color:#eef6ff;margin-bottom:3px;display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.dash-menu-desc{font-size:13px;color:var(--muted);line-height:1.35}
+.dash-menu-arrow{font-size:20px;font-weight:700;color:var(--accent);flex-shrink:0;padding-left:6px;display:inline-flex;align-items:center}
+.page-head{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;margin-bottom:12px}
+.subtab-bar{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:14px;padding-bottom:10px;border-bottom:1px solid #213756}
+.subtab-btn{background:#102036;border:1px solid #2b4568;color:#c4daf3;padding:8px 13px;border-radius:9px;font-size:13px;font-weight:700;margin:0}
+.subtab-btn:hover{background:#172d4c;color:#fff}
+.subtab-btn.active{background:#0b5d85;border-color:var(--accent);color:#fff}
 .toolbar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:10px}
 .toolbar input,.toolbar select{width:auto;min-width:150px;flex:1;margin:0}
 .bulk-bar{background:#0c2338;border:1px solid #2b5a82;border-radius:10px;padding:10px 12px;margin:10px 0;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px}
@@ -85,13 +92,12 @@ tr:hover td{background:#0e1d33}
 .progress-track{height:10px;background:#081220;border:1px solid #2d4364;border-radius:999px;overflow:hidden;margin:8px 0}
 .progress-fill{height:100%;background:linear-gradient(90deg,#0788b5,#21d49a);width:0%;transition:width .15s}
 .toast{position:fixed;bottom:20px;right:20px;background:#114a38;border:1px solid #21d49a;color:#eafff7;padding:11px 16px;border-radius:10px;font-weight:700;z-index:90;box-shadow:0 6px 20px rgba(0,0,0,.4)}
-.mobile-only{display:none}
-.drawer-backdrop{position:fixed;inset:0;background:rgba(0,0,0,.6);z-index:35}
-@media(max-width:900px){
-  .mobile-only{display:inline-flex}
-  .sidebar{position:fixed;top:0;left:0;bottom:0;transform:translateX(-105%);transition:transform .2s}
-  .sidebar.open{transform:translateX(0)}
-  .admin-body{padding:12px}
+@media(max-width:640px){
+  .admin-body{padding:12px 10px 28px}
+  .dash-menu-card{padding:14px}
+  .dash-menu-icon{width:40px;height:40px}
+  .dash-menu-title{font-size:15px}
+  .dash-menu-desc{font-size:12px}
 }
 </style>
 </head>
@@ -224,108 +230,23 @@ tr:hover td{background:#0e1d33}
      MAIN ADMIN PROFESSIONAL DASHBOARD
 =========================================== -->
 <div id="adminShell" class="admin-shell hidden">
-  <div id="drawerBackdrop" class="drawer-backdrop hidden" onclick="toggleMobileDrawer(false)"></div>
-
-  <aside id="adminSidebar" class="sidebar">
-    <div class="side-brand">
-      <div>
-        <div style="font-weight:800;font-size:17px;color:var(--accent)">ULTRA LOADER</div>
-        <div class="muted" style="font-size:11px">Main Admin Control</div>
-      </div>
-      <button type="button" class="secondary mobile-only" style="padding:5px 9px" onclick="toggleMobileDrawer(false)">&times;</button>
-    </div>
-
-    <nav class="side-nav" id="adminNavMenu">
-      <div class="nav-group" data-group="dashboard">
-        <button type="button" class="nav-group-btn" onclick="toggleNavGroup('dashboard')"><span>3.1 DASHBOARD</span><span>+</span></button>
-        <div class="nav-items hidden" id="grp_dashboard">
-          <button type="button" class="nav-item" data-page="dash_overview" onclick="openAdminPage('dash_overview')">Overview</button>
-          <button type="button" class="nav-item" data-page="dash_activity" onclick="openAdminPage('dash_activity')">Recent Activity</button>
-        </div>
-      </div>
-
-      <div class="nav-group" data-group="keys">
-        <button type="button" class="nav-group-btn" onclick="toggleNavGroup('keys')"><span>3.2 ACTIVATION MANAGEMENT</span><span>+</span></button>
-        <div class="nav-items hidden" id="grp_keys">
-          <button type="button" class="nav-item" data-page="key_generate" onclick="openAdminPage('key_generate')">Generate Activation Key</button>
-          <button type="button" class="nav-item" data-page="key_list" onclick="openAdminPage('key_list')">View Activation Keys</button>
-          <button type="button" class="nav-item" data-page="key_requests" onclick="openAdminPage('key_requests')">Key Requests</button>
-          <button type="button" class="nav-item" data-page="key_active" onclick="openAdminPage('key_active')">Active Keys</button>
-          <button type="button" class="nav-item" data-page="key_expired" onclick="openAdminPage('key_expired')">Expired Keys</button>
-          <button type="button" class="nav-item" data-page="key_revoked" onclick="openAdminPage('key_revoked')">Revoked Keys</button>
-          <button type="button" class="nav-item" data-page="key_history" onclick="openAdminPage('key_history')">Activation Key History</button>
-        </div>
-      </div>
-
-      <div class="nav-group" data-group="packages">
-        <button type="button" class="nav-group-btn" onclick="toggleNavGroup('packages')"><span>3.3 PACKAGE MANAGEMENT</span><span>+</span></button>
-        <div class="nav-items hidden" id="grp_packages">
-          <button type="button" class="nav-item" data-page="pkg_create" onclick="openAdminPage('pkg_create')">Create New Package</button>
-          <button type="button" class="nav-item" data-page="pkg_list" onclick="openAdminPage('pkg_list')">View Packages</button>
-          <button type="button" class="nav-item" data-page="pkg_edit" onclick="openAdminPage('pkg_edit')">Edit Packages</button>
-          <button type="button" class="nav-item" data-page="pkg_history" onclick="openAdminPage('pkg_history')">Package History</button>
-        </div>
-      </div>
-
-      <div class="nav-group" data-group="payments">
-        <button type="button" class="nav-group-btn" onclick="toggleNavGroup('payments')"><span>3.4 PAYMENT MANAGEMENT</span><span>+</span></button>
-        <div class="nav-items hidden" id="grp_payments">
-          <button type="button" class="nav-item" data-page="pay_requests" onclick="openAdminPage('pay_requests')">Payment Requests</button>
-          <button type="button" class="nav-item" data-page="pay_tx" onclick="openAdminPage('pay_tx')">View Transactions</button>
-          <button type="button" class="nav-item" data-page="pay_ai" onclick="openAdminPage('pay_ai')">AI Screenshot Verification</button>
-          <button type="button" class="nav-item" data-page="pay_history" onclick="openAdminPage('pay_history')">Payment History</button>
-          <button type="button" class="nav-item" data-page="pay_rejected" onclick="openAdminPage('pay_rejected')">Rejected Payments</button>
-        </div>
-      </div>
-
-      <div class="nav-group" data-group="apps">
-        <button type="button" class="nav-group-btn" onclick="toggleNavGroup('apps')"><span>3.5 APPLICATION MANAGEMENT</span><span>+</span></button>
-        <div class="nav-items hidden" id="grp_apps">
-          <button type="button" class="nav-item" data-page="app_ultraloader" onclick="openAdminPage('app_ultraloader')">ULTRA LOADER</button>
-          <button type="button" class="nav-item" data-page="app_vpnapp" onclick="openAdminPage('app_vpnapp')">VPN APP</button>
-          <button type="button" class="nav-item" data-page="app_upload" onclick="openAdminPage('app_upload')">Add / Upload Files (+)</button>
-          <button type="button" class="nav-item" data-page="app_published" onclick="openAdminPage('app_published')">Published Files</button>
-          <button type="button" class="nav-item" data-page="app_history" onclick="openAdminPage('app_history')">File History</button>
-          <button type="button" class="nav-item" data-page="app_downloads" onclick="openAdminPage('app_downloads')">Download Management</button>
-        </div>
-      </div>
-
-      <div class="nav-group" data-group="users">
-        <button type="button" class="nav-group-btn" onclick="toggleNavGroup('users')"><span>3.6 USER MANAGEMENT</span><span>+</span></button>
-        <div class="nav-items hidden" id="grp_users">
-          <button type="button" class="nav-item" data-page="usr_customers" onclick="openAdminPage('usr_customers')">All Customers</button>
-          <button type="button" class="nav-item" data-page="usr_devices" onclick="openAdminPage('usr_devices')">Device Management</button>
-          <button type="button" class="nav-item" data-page="usr_subadmins" onclick="openAdminPage('usr_subadmins')">Sub Admin Management</button>
-        </div>
-      </div>
-
-      <div class="nav-group" data-group="system">
-        <button type="button" class="nav-group-btn" onclick="toggleNavGroup('system')"><span>3.7 SYSTEM MANAGEMENT</span><span>+</span></button>
-        <div class="nav-items hidden" id="grp_system">
-          <button type="button" class="nav-item" data-page="sys_logs" onclick="openAdminPage('sys_logs')">Admin Activity Logs</button>
-          <button type="button" class="nav-item" data-page="sys_deleted" onclick="openAdminPage('sys_deleted')">Deleted Records</button>
-          <button type="button" class="nav-item" data-page="sys_settings" onclick="openAdminPage('sys_settings')">System Settings</button>
-        </div>
-      </div>
-    </nav>
-  </aside>
-
-  <div class="admin-main">
-    <header class="topbar">
-      <div style="display:flex;align-items:center;gap:10px">
-        <button type="button" id="mobileMenuBtn" class="secondary mobile-only" onclick="toggleMobileDrawer(true)">&#9776; Menu</button>
-        <div id="adminBreadcrumb" class="breadcrumb">ULTRA LOADER &rsaquo; Dashboard &rsaquo; <b>Overview</b></div>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="topbar-left">
+        <button type="button" id="backToDashBtn" class="secondary hidden" onclick="openAdminPage('dash_overview')">&larr; Back to Dashboard</button>
+        <span class="topbar-brand" onclick="openAdminPage('dash_overview')">ULTRA LOADER</span>
+        <div id="adminBreadcrumb" class="breadcrumb">Main Admin Dashboard</div>
       </div>
       <div>
         <button type="button" class="secondary" onclick="refreshCurrentAdminPage()">Refresh</button>
         <button type="button" class="danger" onclick="logout()">Logout</button>
       </div>
-    </header>
+    </div>
+  </header>
 
-    <main id="adminPageContent" class="admin-body">
-      <div class="panel">Loading dashboard...</div>
-    </main>
-  </div>
+  <main id="adminPageContent" class="admin-body">
+    <div class="panel">Loading dashboard...</div>
+  </main>
 </div>
 
 <!-- ==========================================
@@ -526,7 +447,6 @@ async function subLogin(){
 async function start(){
   showView();
   if(role === "admin"){
-    toggleNavGroup("dashboard", true);
     await openAdminPage("dash_overview");
   }else if(role === "subadmin"){
     await Promise.all([loadWallet(), loadSubKeys(), loadMyTx()]);
@@ -935,18 +855,18 @@ async function restoreActivePubOrder(){
 }
 
 // ==========================================
-// MAIN ADMIN SIDEBAR, BREADCRUMB & ROUTER
+// MAIN ADMIN NAVIGATION & MODULE TABS
 // ==========================================
 const PAGE_META = {
   dash_overview: ["Dashboard", "Overview"],
-  dash_activity: ["Dashboard", "Recent Activity"],
-  key_generate: ["Activation Management", "Generate Activation Key"],
-  key_list: ["Activation Management", "View Activation Keys"],
-  key_requests: ["Activation Management", "Key Requests"],
-  key_active: ["Activation Management", "Active Keys"],
-  key_expired: ["Activation Management", "Expired Keys"],
-  key_revoked: ["Activation Management", "Revoked Keys"],
-  key_history: ["Activation Management", "Activation Key History"],
+  dash_activity: ["Activity & Archives", "Recent Activity"],
+  key_generate: ["Activation Key Management", "Generate Activation Key"],
+  key_list: ["Activation Key Management", "View Activation Keys"],
+  key_requests: ["Activation Key Management", "Key Requests"],
+  key_active: ["Activation Key Management", "Active Keys"],
+  key_expired: ["Activation Key Management", "Expired Keys"],
+  key_revoked: ["Activation Key Management", "Revoked Keys"],
+  key_history: ["Activation Key Management", "Activation Key History"],
   pkg_create: ["Package Management", "Create New Package"],
   pkg_list: ["Package Management", "View Packages"],
   pkg_edit: ["Package Management", "Edit Packages"],
@@ -962,27 +882,69 @@ const PAGE_META = {
   app_published: ["Application Management", "Published Files"],
   app_history: ["Application Management", "File History"],
   app_downloads: ["Application Management", "Download Management"],
-  usr_customers: ["User Management", "All Customers"],
-  usr_devices: ["User Management", "Device Management"],
-  usr_subadmins: ["User Management", "Sub Admin Management"],
-  sys_logs: ["System Management", "Admin Activity Logs"],
-  sys_deleted: ["System Management", "Deleted Records"],
-  sys_settings: ["System Management", "System Settings"]
+  usr_customers: ["Customer & Device Management", "All Customers"],
+  usr_devices: ["Customer & Device Management", "Device Management"],
+  usr_subadmins: ["Sub Admin Management", "Sub Admin Management"],
+  sys_logs: ["Activity Logs & Deleted Records", "Admin Activity Logs"],
+  sys_deleted: ["Activity Logs & Deleted Records", "Deleted Records"],
+  sys_settings: ["System Settings", "System Settings & App Config"]
 };
 
-function toggleMobileDrawer(open){
-  $("adminSidebar")?.classList.toggle("open", !!open);
-  $("drawerBackdrop")?.classList.toggle("hidden", !open);
-}
+const MODULE_TABS = {
+  keys: [
+    ["key_list", "View All Keys"],
+    ["key_generate", "+ Generate Key"],
+    ["key_requests", "Key Requests"],
+    ["key_active", "Active Keys"],
+    ["key_expired", "Expired Keys"],
+    ["key_revoked", "Revoked Keys"],
+    ["key_history", "Key History"]
+  ],
+  packages: [
+    ["pkg_list", "View Packages"],
+    ["pkg_create", "+ Create Package"],
+    ["pkg_edit", "Edit Packages"],
+    ["pkg_history", "Package History"]
+  ],
+  payments: [
+    ["pay_requests", "Payment Requests"],
+    ["pay_tx", "Transactions"],
+    ["pay_ai", "AI Verification"],
+    ["pay_history", "Payment History"],
+    ["pay_rejected", "Rejected Payments"]
+  ],
+  apps: [
+    ["app_ultraloader", "ULTRA LOADER"],
+    ["app_vpnapp", "VPN APP"],
+    ["app_upload", "+ Add / Upload Files"],
+    ["app_published", "Published Files"],
+    ["app_history", "File History"],
+    ["app_downloads", "Download Management"]
+  ],
+  customers: [
+    ["usr_customers", "All Customers"],
+    ["usr_devices", "Device Management"]
+  ],
+  logs: [
+    ["sys_logs", "Activity Logs"],
+    ["sys_deleted", "Deleted Records (Trash)"]
+  ]
+};
 
-function toggleNavGroup(group, forceOpen){
-  const el = $("grp_" + group);
-  if(!el) return;
-  const open = forceOpen === true ? true : el.classList.contains("hidden");
-  document.querySelectorAll("#adminNavMenu .nav-items").forEach(function(n){
-    if(n.id !== "grp_" + group) n.classList.add("hidden");
-  });
-  el.classList.toggle("hidden", !open);
+function renderModuleHeader(moduleTitle, groupKey, subtitle){
+  const tabs = MODULE_TABS[groupKey] || [];
+  const tabsHtml = tabs.length
+    ? "<div class='subtab-bar'>" + tabs.map(function(t){
+        return "<button type='button' class='subtab-btn" + (currentAdminPage === t[0] ? " active" : "") + "' onclick=\\"openAdminPage('" + t[0] + "')\\">" + esc(t[1]) + "</button>";
+      }).join("") + "</div>"
+    : "";
+  return "<div class='page-head'>"
+    + "<div><h2 style='margin:0'>" + esc(moduleTitle) + "</h2>"
+    + (subtitle ? "<div class='muted' style='margin-top:2px'>" + esc(subtitle) + "</div>" : "")
+    + "</div>"
+    + "<button type='button' class='secondary' onclick=\\"openAdminPage('dash_overview')\\">&larr; Back to Dashboard</button>"
+    + "</div>"
+    + tabsHtml;
 }
 
 async function openAdminPage(pageId, resetFilters){
@@ -991,17 +953,15 @@ async function openAdminPage(pageId, resetFilters){
   if(resetFilters !== false){
     adminPageState = { page: 1, pageSize: 12, q: "", status: "", fromDate: "", toDate: "" };
   }
-  document.querySelectorAll("#adminNavMenu .nav-item").forEach(function(btn){
-    btn.classList.toggle("active", btn.getAttribute("data-page") === pageId);
-  });
-  const activeBtn = document.querySelector('#adminNavMenu .nav-item[data-page="' + pageId + '"]');
-  const grpEl = activeBtn && activeBtn.closest(".nav-group");
-  if(grpEl) toggleNavGroup(grpEl.getAttribute("data-group"), true);
-  toggleMobileDrawer(false);
+  const backBtn = $("backToDashBtn");
+  if(backBtn) backBtn.classList.toggle("hidden", pageId === "dash_overview");
 
   const meta = PAGE_META[pageId] || ["Admin", pageId];
-  $("adminBreadcrumb").innerHTML = "ULTRA LOADER &rsaquo; " + esc(meta[0]) + " &rsaquo; <b>" + esc(meta[1]) + "</b>";
+  $("adminBreadcrumb").innerHTML = pageId === "dash_overview"
+    ? "<b>Main Admin Dashboard</b>"
+    : esc(meta[0]) + " &rsaquo; <b>" + esc(meta[1]) + "</b>";
   await renderAdminPage();
+  try{ window.scrollTo({ top: 0, behavior: "smooth" }); }catch{}
 }
 
 function refreshCurrentAdminPage(){ return renderAdminPage(); }
@@ -1195,23 +1155,72 @@ async function renderAdminPage(){
   }
 }
 
+function dashMenuCardHtml(targetPage, title, desc, iconSvg, badgeText){
+  const arrowSvg = "<svg width='20' height='20' viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'><polyline points='9 18 15 12 9 6'/></svg>";
+  return "<button type='button' class='dash-menu-card' onclick=\\"openAdminPage('" + targetPage + "')\\">"
+    + "<div class='dash-menu-left'>"
+    + "<div class='dash-menu-icon'>" + iconSvg + "</div>"
+    + "<div class='dash-menu-text'>"
+    + "<div class='dash-menu-title'>" + esc(title) + (badgeText ? " <span class='badge'>" + esc(badgeText) + "</span>" : "") + "</div>"
+    + "<div class='dash-menu-desc'>" + esc(desc) + "</div>"
+    + "</div></div>"
+    + "<div class='dash-menu-arrow'>" + arrowSvg + "</div>"
+    + "</button>";
+}
+
 async function renderOverview(target){
   const d = await request("/admin/overview");
   const s = d.stats || {};
   const actHtml = (d.recentActivity || []).map(function(a){
-    return "<div class='item' style='padding:8px 10px'><b>[" + esc(a.module) + "] " + esc(a.action) + "</b> &mdash; " + esc(a.summary) + " <span class='muted'>(" + esc(a.created_at) + ")</span></div>";
+    return "<div class='item' style='padding:8px 10px'><b>[" + esc(a.module) + "] " + esc(a.action) + "</b> &mdash; " + esc(a.summary) + " <span class='muted'>(" + esc((a.created_at || "").slice(0,19).replace("T"," ")) + ")</span></div>";
   }).join("") || "<div class='muted'>No recent activity recorded yet.</div>";
-  target.innerHTML = ""
-    + "<div class='panel'><h2>Dashboard Overview</h2><p class='muted'>Compact system snapshot. Use the sidebar to open dedicated management pages.</p>"
-    + "<div class='kpi-grid'>"
-    + "<div class='kpi'><div class='lbl'>Total Customers</div><div class='val'>" + (s.totalCustomers || 0) + "</div></div>"
-    + "<div class='kpi'><div class='lbl'>Total Active Keys</div><div class='val'>" + (s.totalActiveKeys || 0) + "</div></div>"
-    + "<div class='kpi'><div class='lbl'>Pending Payments</div><div class='val'>" + (s.pendingPaymentRequests || 0) + "</div></div>"
-    + "<div class='kpi'><div class='lbl'>Total Transactions</div><div class='val'>" + (s.totalTransactions || 0) + "</div></div>"
-    + "<div class='kpi'><div class='lbl'>Total Packages</div><div class='val'>" + (s.totalPackages || 0) + "</div></div>"
-    + "<div class='kpi'><div class='lbl'>Published App Versions</div><div class='val'>" + (s.publishedAppVersions || 0) + "</div></div>"
+
+  const icKey = "<svg width='22' height='22' viewBox='0 0 24 24' fill='none' stroke='#58d9ff' stroke-width='2'><path d='M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0l3 3L22 7l-3-3m-3.5 3.5L19 4'/></svg>";
+  const icPkg = "<svg width='22' height='22' viewBox='0 0 24 24' fill='none' stroke='#62f3bd' stroke-width='2'><path d='M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z'/><polyline points='3.27 6.96 12 12.01 20.73 6.96'/><line x1='12' y1='22.08' x2='12' y2='12'/></svg>";
+  const icPay = "<svg width='22' height='22' viewBox='0 0 24 24' fill='none' stroke='#ffd073' stroke-width='2'><rect x='2' y='5' width='20' height='14' rx='2'/><line x1='2' y1='10' x2='22' y2='10'/></svg>";
+  const icApp = "<svg width='22' height='22' viewBox='0 0 24 24' fill='none' stroke='#58d9ff' stroke-width='2'><path d='M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4'/><polyline points='17 8 12 3 7 8'/><line x1='12' y1='3' x2='12' y2='15'/></svg>";
+  const icSub = "<svg width='22' height='22' viewBox='0 0 24 24' fill='none' stroke='#b28cff' stroke-width='2'><path d='M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2'/><circle cx='9' cy='7' r='4'/><path d='M23 21v-2a4 4 0 0 0-3-3.87'/><path d='M16 3.13a4 4 0 0 1 0 7.75'/></svg>";
+  const icCust = "<svg width='22' height='22' viewBox='0 0 24 24' fill='none' stroke='#62f3bd' stroke-width='2'><path d='M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2'/><circle cx='12' cy='7' r='4'/></svg>";
+  const icDev = "<svg width='22' height='22' viewBox='0 0 24 24' fill='none' stroke='#58d9ff' stroke-width='2'><rect x='5' y='2' width='14' height='20' rx='2' ry='2'/><line x1='12' y1='18' x2='12.01' y2='18'/></svg>";
+  const icLogs = "<svg width='22' height='22' viewBox='0 0 24 24' fill='none' stroke='#ff9aa9' stroke-width='2'><path d='M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z'/><polyline points='14 2 14 8 20 8'/><line x1='16' y1='13' x2='8' y2='13'/><line x1='16' y1='17' x2='8' y2='17'/></svg>";
+  const icSet = "<svg width='22' height='22' viewBox='0 0 24 24' fill='none' stroke='#c4daf3' stroke-width='2'><circle cx='12' cy='12' r='3'/><path d='M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z'/></svg>";
+
+  target.innerHTML = "<div class='dash-center'>"
+    + "<div class='panel'>"
+    + "<div style='display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px'>"
+    + "<div><h2 style='margin:0'>Main Admin Dashboard</h2><p class='muted' style='margin:3px 0 0'>Select any management section below to open its full control page.</p></div>"
+    + "<button type='button' class='green' onclick=\\"openAdminPage('key_generate')\\">+ Generate Key</button>"
+    + "</div>"
+    + "<div class='kpi-grid' style='margin-top:14px;margin-bottom:6px'>"
+    + "<div class='kpi' style='cursor:pointer' onclick=\\"openAdminPage('usr_customers')\\"><div class='lbl'>Total Customers</div><div class='val'>" + (s.totalCustomers || 0) + "</div></div>"
+    + "<div class='kpi' style='cursor:pointer' onclick=\\"openAdminPage('key_active')\\"><div class='lbl'>Total Active Keys</div><div class='val'>" + (s.totalActiveKeys || 0) + "</div></div>"
+    + "<div class='kpi' style='cursor:pointer' onclick=\\"openAdminPage('pay_requests')\\"><div class='lbl'>Pending Payments</div><div class='val'>" + (s.pendingPaymentRequests || 0) + "</div></div>"
+    + "<div class='kpi' style='cursor:pointer' onclick=\\"openAdminPage('pay_tx')\\"><div class='lbl'>Total Transactions</div><div class='val'>" + (s.totalTransactions || 0) + "</div></div>"
+    + "<div class='kpi' style='cursor:pointer' onclick=\\"openAdminPage('pkg_list')\\"><div class='lbl'>Total Packages</div><div class='val'>" + (s.totalPackages || 0) + "</div></div>"
+    + "<div class='kpi' style='cursor:pointer' onclick=\\"openAdminPage('app_published')\\"><div class='lbl'>Published Files</div><div class='val'>" + (s.publishedAppVersions || 0) + "</div></div>"
     + "</div></div>"
-    + "<div class='panel'><h3>Recent Activity Summary</h3>" + actHtml + "</div>";
+
+    + "<div class='panel'>"
+    + "<h3 style='margin:0 0 10px'>Management Menu</h3>"
+    + "<div class='dash-menu-list'>"
+    + dashMenuCardHtml("key_list", "Activation Key Management", "Generate keys, view all keys, Enable/Disable, Reset & Edit Validity, approve key requests, and check key history.", icKey, (s.totalActiveKeys || 0) + " active")
+    + dashMenuCardHtml("pkg_list", "Package Management", "Create new pricing packages, edit rates & durations, enable/disable plans, and review package history.", icPkg, (s.totalPackages || 0) + " packages")
+    + dashMenuCardHtml("pay_requests", "Payment Management", "Review pending payment requests, inspect AI screenshot verification, manage transactions, and handle rejected payments.", icPay, (s.pendingPaymentRequests || 0) + " pending")
+    + dashMenuCardHtml("app_ultraloader", "Application Management", "Upload unlimited files separately for ULTRA LOADER and VPN APP, preview, replace binaries, publish, and control downloads.", icApp, (s.publishedAppVersions || 0) + " published")
+    + dashMenuCardHtml("usr_subadmins", "Sub Admin Management", "Create subadmins, add/deduct wallet balances, enable/disable accounts, reset passwords, set custom pricing, and inspect wallet history.", icSub, "")
+    + dashMenuCardHtml("usr_customers", "Customer Management", "View customer profiles, total orders, issued activation keys, and cumulative spend.", icCust, (s.totalCustomers || 0) + " customers")
+    + dashMenuCardHtml("usr_devices", "Device Management", "Inspect bound Android devices, OS versions, app builds, last seen timestamps, and linked keys.", icDev, "")
+    + dashMenuCardHtml("sys_logs", "Activity Logs & Deleted Records", "Audit Main Admin activity logs and restore or permanently delete archived keys, orders, packages, or app files.", icLogs, "")
+    + dashMenuCardHtml("sys_settings", "System Settings & App Config", "Configure AI verification confidence thresholds, timestamp tolerance, key pricing, OTA app updates, and flash pop-up notices.", icSet, "")
+    + "</div></div>"
+
+    + "<div class='panel'>"
+    + "<div style='display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:8px'>"
+    + "<h3 style='margin:0'>Recent Activity Summary</h3>"
+    + "<button type='button' class='secondary' onclick=\\"openAdminPage('sys_logs')\\">View All Logs</button>"
+    + "</div>"
+    + actHtml + "</div>"
+    + "</div>";
 }
 
 async function renderGenerateKeyPage(target){
@@ -1221,7 +1230,7 @@ async function renderGenerateKeyPage(target){
     return "<option value='" + esc(p.id) + "'>" + esc(p.name) + " — " + fmtCurr(p.currency) + p.price + " (" + p.durationDays + "d)</option>";
   }).join("");
   target.innerHTML = ""
-    + "<div class='panel'><h2>Generate Activation Key</h2>"
+    + "<div class='panel'>" + renderModuleHeader("Activation Key Management", "keys", "Create a new activation key by package, custom duration, or exact expiry date.")
     + "<div class='grid'><div>"
     + "<label>Validity Mode</label>"
     + "<select id='mode' onchange='toggleAdminGenMode()'><option value='plan'>Select Package</option><option value='duration'>Custom Duration</option><option value='expiry'>Exact Expiry</option></select>"
@@ -1306,7 +1315,7 @@ async function renderKeysPage(target){
       + "</div></td></tr>";
   }).join("") || "<tr><td colspan='9' class='muted'>No activation keys found.</td></tr>";
 
-  target.innerHTML = "<div class='panel'><h2>" + esc(PAGE_META[currentAdminPage][1]) + "</h2>"
+  target.innerHTML = "<div class='panel'>" + renderModuleHeader("Activation Key Management", "keys", "Manage activation keys, Enable/Disable status, and Reset / Edit Validity.")
     + (currentAdminPage === "key_list" ? renderFilterBar([["","All Statuses"],["ACTIVE","Active"],["DISABLED","Disabled"],["PROVISIONAL","Provisional"],["EXPIRED","Expired"],["REVOKED","Revoked"]]) : renderFilterBar([]))
     + renderBulkBar("KEYS", ["ENABLE","DISABLE","DELETE","PERM_DELETE","EXPORT"])
     + "<div class='table-wrap'><table><thead><tr><th><input id='chkSelectAll' type='checkbox' onchange='toggleSelectAllRows(this.checked)'></th><th>Activation Key</th><th>Package</th><th>Device ID</th><th>Customer</th><th>Status</th><th>Created Date</th><th>Expiry Date</th><th>Actions</th></tr></thead><tbody>" + rowsHtml + "</tbody></table></div>"
@@ -1579,7 +1588,7 @@ async function renderKeyRequestsPage(target){
       + "<button type='button' class='danger' onclick=\\"runBulk('KEY_REQUESTS','DELETE',['" + id + "'])\\">Delete</button></td></tr>";
   }).join("") || "<tr><td colspan='8' class='muted'>No key requests found.</td></tr>";
 
-  target.innerHTML = "<div class='panel'><h2>Key Requests</h2>"
+  target.innerHTML = "<div class='panel'>" + renderModuleHeader("Activation Key Management", "keys", "Approve, cancel, or archive public key requests.")
     + renderFilterBar([["","All Statuses"],["PENDING","Pending"],["APPROVED","Approved"],["CANCELLED","Cancelled"]])
     + renderBulkBar("KEY_REQUESTS", ["APPROVE","CANCEL","DELETE","PERM_DELETE","EXPORT"])
     + "<div class='table-wrap'><table><thead><tr><th><input id='chkSelectAll' type='checkbox' onchange='toggleSelectAllRows(this.checked)'></th><th>Request ID</th><th>Customer</th><th>Package</th><th>Device ID</th><th>Status</th><th>Date</th><th>Actions</th></tr></thead><tbody>" + rows + "</tbody></table></div>"
@@ -1593,13 +1602,13 @@ async function renderKeyHistoryPage(target){
   const rows = (d.transactions || []).map(function(t){
     return "<tr><td>" + esc(t.action_type) + "</td><td><b>" + esc(t.key_hint) + "</b></td><td>" + esc(t.plan_name || "-") + "</td><td>" + esc(t.owner_name || t.owner_id) + "</td><td>" + esc(t.note) + "</td><td>" + esc((t.created_at || "").slice(0,19).replace("T"," ")) + "</td></tr>";
   }).join("") || "<tr><td colspan='6' class='muted'>No activation key history records.</td></tr>";
-  target.innerHTML = "<div class='panel'><h2>Activation Key History</h2>" + renderFilterBar([])
+  target.innerHTML = "<div class='panel'>" + renderModuleHeader("Activation Key Management", "keys", "Audit trail of key creations, status updates, resets, and validity changes.") + renderFilterBar([])
     + "<div class='table-wrap'><table><thead><tr><th>Action</th><th>Key</th><th>Package</th><th>Actor/Owner</th><th>Details</th><th>Date</th></tr></thead><tbody>" + rows + "</tbody></table></div>"
     + renderPager(d.pagination) + "</div>";
 }
 
 async function renderPackageCreatePage(target){
-  target.innerHTML = "<div class='panel'><h2>Create New Package</h2>"
+  target.innerHTML = "<div class='panel'>" + renderModuleHeader("Package Management", "packages", "Create a new pricing package for the public store and admin tools.")
     + "<div class='grid'>"
     + "<div><label>Package Name</label><input id='newPkgName' placeholder='e.g. 60 Days VIP'></div>"
     + "<div><label>Duration (Days)</label><input id='newPkgDays' type='number' min='1' placeholder='30'></div>"
@@ -1641,7 +1650,7 @@ async function renderPackagesPage(target, editMode){
       + "</td></tr>";
   }).join("") || "<tr><td colspan='7' class='muted'>No packages found.</td></tr>";
 
-  target.innerHTML = "<div class='panel'><h2>" + (editMode ? "Edit Packages" : "View Packages") + "</h2>"
+  target.innerHTML = "<div class='panel'>" + renderModuleHeader("Package Management", "packages", editMode ? "Edit live package pricing, duration, and visibility." : "Manage live packages shown on the Public Buy page.")
     + renderFilterBar([["","All"],["ACTIVE","Active"],["DISABLED","Disabled"]], "<button type='button' class='green' onclick=\\"openAdminPage('pkg_create')\\">+ New Package</button>")
     + renderBulkBar("PACKAGES", ["DELETE","PERM_DELETE","EXPORT"])
     + "<div class='table-wrap'><table><thead><tr><th><input id='chkSelectAll' type='checkbox' onchange='toggleSelectAllRows(this.checked)'></th><th>Package Name</th><th>Duration</th><th>Price</th><th>Status</th><th>Updated Date</th><th>Actions</th></tr></thead><tbody>" + rows + "</tbody></table></div>"
@@ -1683,7 +1692,7 @@ async function renderPackageHistoryPage(target){
   const rows = (d.history || []).map(function(h){
     return "<tr><td><b>" + esc(h.package_name) + "</b></td><td>" + esc(h.action) + "</td><td>" + fmtCurr(h.currency) + h.price + " / " + h.duration_days + "d</td><td>" + esc(h.actor) + "</td><td>" + esc((h.created_at || "").slice(0,19).replace("T"," ")) + "</td></tr>";
   }).join("") || "<tr><td colspan='5' class='muted'>No package history yet.</td></tr>";
-  target.innerHTML = "<div class='panel'><h2>Package History</h2>" + renderFilterBar([])
+  target.innerHTML = "<div class='panel'>" + renderModuleHeader("Package Management", "packages", "History of package creations, price/duration edits, and toggles.") + renderFilterBar([])
     + "<div class='table-wrap'><table><thead><tr><th>Package</th><th>Action</th><th>Snapshot</th><th>Actor</th><th>Date</th></tr></thead><tbody>" + rows + "</tbody></table></div>"
     + renderPager(d.pagination) + "</div>";
 }
@@ -1733,7 +1742,7 @@ async function renderPaymentsPage(target){
     ? "<th>Order / Customer</th><th>Package &amp; Amount</th><th>UTR &amp; Txn Time</th><th>AI Scores</th><th>Status &amp; Key</th><th>Actions</th>"
     : "<th>Customer</th><th>Order ID</th><th>Amount</th><th>Transaction ID</th><th>Status</th><th>Date</th><th>Actions</th>";
 
-  target.innerHTML = "<div class='panel'><h2>" + esc(PAGE_META[currentAdminPage][1]) + "</h2>"
+  target.innerHTML = "<div class='panel'>" + renderModuleHeader("Payment Management", "payments", "Inspect UPI payment requests, AI screenshot forensics, and order approvals.")
     + renderFilterBar([["","All Statuses"],["Pending","Pending"],["VERIFIED","Verified"],["REVIEW REQUIRED","Review Required"],["Successful","Successful"],["Rejected","Rejected"],["Cancelled","Cancelled"],["Expired","Expired"]])
     + renderBulkBar("PAYMENTS", ["APPROVE","REJECT","CANCEL","DELETE","PERM_DELETE","EXPORT"])
     + "<div class='table-wrap'><table><thead><tr><th><input id='chkSelectAll' type='checkbox' onchange='toggleSelectAllRows(this.checked)'></th>" + headCols + "</tr></thead><tbody>" + rows + "</tbody></table></div>"
@@ -1833,8 +1842,7 @@ function previewSelectedFilesInfo(){
 
 async function renderAppsPage(target){
   if(currentAdminPage === "app_upload"){
-    target.innerHTML = "<div class='panel'><h2>Add / Upload Application Files (+)</h2>"
-      + "<p class='muted'>Upload unlimited files separately into <b>ULTRA LOADER</b> or <b>VPN APP</b>. Supports APKs, images (PNG/JPG/WEBP), videos (MP4/WEBM/MOV), documents (PDF/TXT/DOC/DOCX), ZIP/archives, and other safe files. Existing files are never overwritten when adding new files.</p>"
+    target.innerHTML = "<div class='panel'>" + renderModuleHeader("Application Management", "apps", "Upload unlimited files separately into ULTRA LOADER or VPN APP.")
       + "<div class='grid'>"
       + "<div><label>Target Application Section</label><select id='apkSlot'><option value='ULTRA_LOADER'" + (uploadTargetSlot === "ULTRA_LOADER" ? " selected" : "") + ">ULTRA LOADER</option><option value='VPN_APP'" + (uploadTargetSlot === "VPN_APP" ? " selected" : "") + ">VPN APP</option></select></div>"
       + "<div><label>File Display Name (Admin Title)</label><input id='apkDisplayName' placeholder='e.g. Ultra Loader v3 APK / Setup Guide PDF'></div>"
@@ -1894,7 +1902,7 @@ async function renderAppsPage(target){
 
   const slotFilterOpts = fixedSlot ? [] : [["","All Apps"],["ULTRA_LOADER","ULTRA LOADER"],["VPN_APP","VPN APP"]];
 
-  target.innerHTML = "<div class='panel'><h2>" + esc(PAGE_META[currentAdminPage][1]) + "</h2>"
+  target.innerHTML = "<div class='panel'>" + renderModuleHeader("Application Management", "apps", "Manage ULTRA LOADER and VPN APP files, previews, replacements, and customer downloads.")
     + renderFilterBar(slotFilterOpts, slotBtns)
     + renderBulkBar("APPS", ["DELETE","PERM_DELETE","EXPORT"])
     + "<div class='table-wrap'><table><thead><tr><th><input id='chkSelectAll' type='checkbox' onchange='toggleSelectAllRows(this.checked)'></th><th>App</th><th>Display Name &amp; File</th><th>Type / Version</th><th>Size</th><th>Upload Date</th><th>Status</th><th>Actions</th></tr></thead><tbody>" + rows + "</tbody></table></div>"
@@ -2060,7 +2068,7 @@ async function renderCustomersPage(target){
   const rows = (d.customers || []).map(function(c){
     return "<tr><td><b>" + esc(c.customerName || c.deviceId) + "</b></td><td>" + esc(c.deviceId) + "</td><td>" + (c.orderCount || 0) + "</td><td>" + (c.keyCount || 0) + "</td><td>₹" + (c.totalSpent || 0) + "</td><td>" + esc((c.lastSeen || "").slice(0,19).replace("T"," ")) + "</td></tr>";
   }).join("") || "<tr><td colspan='6' class='muted'>No customers found.</td></tr>";
-  target.innerHTML = "<div class='panel'><h2>All Customers</h2>" + renderFilterBar([])
+  target.innerHTML = "<div class='panel'>" + renderModuleHeader("Customer & Device Management", "customers", "Inspect registered customers, total orders, and activation keys.") + renderFilterBar([])
     + "<div class='table-wrap'><table><thead><tr><th>Customer</th><th>Primary Device ID</th><th>Orders</th><th>Keys</th><th>Paid Total</th><th>Last Activity</th></tr></thead><tbody>" + rows + "</tbody></table></div>"
     + renderPager(d.pagination) + "</div>";
 }
@@ -2071,36 +2079,149 @@ async function renderDevicesPage(target){
   const rows = (d.devices || []).map(function(x){
     return "<tr><td><b>" + esc(x.device_id) + "</b></td><td>" + esc((x.device_name + " " + x.device_model).trim() || "-") + "</td><td>" + esc(x.key_hint || "-") + "</td><td>" + esc(x.os_version || "-") + "</td><td>" + esc((x.last_seen || "").slice(0,19).replace("T"," ")) + "</td></tr>";
   }).join("") || "<tr><td colspan='5' class='muted'>No connected devices.</td></tr>";
-  target.innerHTML = "<div class='panel'><h2>Device Management</h2>" + renderFilterBar([])
+  target.innerHTML = "<div class='panel'>" + renderModuleHeader("Customer & Device Management", "customers", "Monitor active Android device bindings and last seen telemetry.") + renderFilterBar([])
     + "<div class='table-wrap'><table><thead><tr><th>Device ID</th><th>Device</th><th>Activation Key</th><th>OS</th><th>Last Seen</th></tr></thead><tbody>" + rows + "</tbody></table></div>"
     + renderPager(d.pagination) + "</div>";
 }
 
 async function renderSubadminsPage(target){
-  const d = await request("/admin/subadmins");
+  const [d, wtx] = await Promise.all([
+    request("/admin/subadmins"),
+    request("/admin/wallet/transactions")
+  ]);
   cachedSubs = d.subadmins || [];
   const rows = cachedSubs.map(function(s){
-    return "<tr><td><b>" + esc(s.username) + "</b></td><td>$" + s.balance + "</td><td>" + s.total_keys + " (" + s.active_keys + " active)</td><td>" + badgeFor(s.active ? "ACTIVE" : "DISABLED") + "</td><td style='white-space:nowrap'>"
-      + "<button type='button' onclick=\\"subWalletOp('" + s.id + "','add')\\">+ Balance</button>"
-      + "<button type='button' class='secondary' onclick=\\"subWalletOp('" + s.id + "','deduct')\\">- Deduct</button>"
-      + "<button type='button' class='warn' onclick=\\"toggleSubAct('" + s.id + "'," + (!s.active) + ")\\">" + (s.active ? "Disable" : "Enable") + "</button>"
-      + "<button type='button' class='danger' onclick=\\"delSub('" + s.id + "')\\">Delete</button></td></tr>";
-  }).join("") || "<tr><td colspan='5' class='muted'>No subadmins.</td></tr>";
-  target.innerHTML = "<div class='panel'><h2>Sub Admin Management</h2>"
+    const sid = esc(s.id);
+    const uname = esc(s.username);
+    return "<tr><td><b>" + uname + "</b></td><td>$" + s.balance + "</td><td>" + s.total_keys + " (" + s.active_keys + " active)</td><td>" + badgeFor(s.active ? "ACTIVE" : "DISABLED") + "</td>"
+      + "<td><div style='display:flex;flex-wrap:wrap;gap:4px;min-width:300px'>"
+      + "<button type='button' onclick=\\"openSubWalletModal('" + sid + "','" + uname + "','add')\\">+ Balance</button>"
+      + "<button type='button' class='secondary' onclick=\\"openSubWalletModal('" + sid + "','" + uname + "','deduct')\\">- Deduct</button>"
+      + "<button type='button' class='secondary' onclick=\\"openSubResetPasswordModal('" + sid + "','" + uname + "')\\">Reset Password</button>"
+      + "<button type='button' class='secondary' onclick=\\"openSubPricingModal('" + sid + "','" + uname + "')\\">Custom Pricing</button>"
+      + "<button type='button' class='" + (s.active ? "warn" : "green") + "' onclick=\\"toggleSubAct('" + sid + "'," + (!s.active) + ")\\">" + (s.active ? "Disable" : "Enable") + "</button>"
+      + "<button type='button' class='danger' onclick=\\"delSub('" + sid + "','" + uname + "')\\">Delete</button>"
+      + "</div></td></tr>";
+  }).join("") || "<tr><td colspan='5' class='muted'>No subadmins created yet.</td></tr>";
+
+  const wRows = (wtx.transactions || []).slice(0, 30).map(function(t){
+    return "<tr><td><b>" + esc(t.username || t.username_snapshot || t.subadmin_id) + "</b></td><td>" + esc(t.type) + "</td><td><b>$" + t.amount + "</b></td><td>$" + (t.balance_before || 0) + " &rarr; $" + (t.balance_after || 0) + "</td><td>" + esc(t.note || "-") + "</td><td>" + esc((t.created_at || "").slice(0,19).replace("T"," ")) + "</td></tr>";
+  }).join("") || "<tr><td colspan='6' class='muted'>No wallet transactions recorded yet.</td></tr>";
+
+  target.innerHTML = "<div class='panel'>" + renderModuleHeader("Sub Admin Management", "subadmins", "Create subadmins, manage wallet credits, enable/disable accounts, reset passwords, and set custom pricing.")
     + "<div class='grid'><input id='newuser' placeholder='New subadmin username'><input id='newpass' type='password' placeholder='Password (8+ chars)'><button type='button' class='green' onclick='createSub()'>Create Subadmin</button></div><p id='submsg' class='msg'></p>"
-    + "<div class='table-wrap'><table><thead><tr><th>Username</th><th>Balance</th><th>Keys</th><th>Status</th><th>Actions</th></tr></thead><tbody>" + rows + "</tbody></table></div></div>";
+    + "<div class='table-wrap'><table><thead><tr><th>Username</th><th>Balance</th><th>Keys</th><th>Status</th><th>Actions</th></tr></thead><tbody>" + rows + "</tbody></table></div>"
+    + "<h3 style='margin-top:18px'>Recent Subadmin Wallet Transactions</h3>"
+    + "<div class='table-wrap'><table><thead><tr><th>Subadmin</th><th>Type</th><th>Amount</th><th>Balance Change</th><th>Note</th><th>Date</th></tr></thead><tbody>" + wRows + "</tbody></table></div>"
+    + "</div>";
 }
+
 async function createSub(){
-  try{ await request("/admin/subadmins", "POST", { username: $("newuser").value, password: $("newpass").value }); showToast("Subadmin created"); renderAdminPage(); }catch(e){ alert(e.message); }
+  try{
+    await request("/admin/subadmins", "POST", { username: $("newuser").value, password: $("newpass").value });
+    showToast("Subadmin created");
+    renderAdminPage();
+  }catch(e){
+    if($("submsg")) $("submsg").textContent = e.message;
+  }
 }
-async function subWalletOp(id, type){
-  const amt = Number(prompt("Amount in USD:")); if(!Number.isInteger(amt) || amt < 1) return;
-  const note = prompt("Note (optional):") || "";
-  await request("/admin/subadmins/balance", "POST", { subadminId: id, type: type, amount: amt, note: note, requestId: crypto.randomUUID() });
+
+function openSubWalletModal(id, username, type){
+  openRecordModal((type === "add" ? "Add Balance" : "Deduct Balance") + " — " + username, ""
+    + "<label>Amount in USD</label><input id='subWalAmt' type='number' min='1' value='50'>"
+    + "<label>Note (Optional)</label><input id='subWalNote' placeholder='Reason or reference'>"
+    + "<button type='button' class='green' onclick=\\"submitSubWalletOp('" + esc(id) + "','" + esc(type) + "')\\">Confirm " + (type === "add" ? "Credit" : "Deduction") + "</button>"
+    + "<p id='subWalMsg' class='msg'></p>");
+}
+
+async function submitSubWalletOp(id, type){
+  try{
+    const amt = Number($("subWalAmt")?.value);
+    const note = ($("subWalNote")?.value || "").trim();
+    if(!Number.isInteger(amt) || amt < 1) throw Error("Enter a valid positive integer USD amount");
+    await request("/admin/subadmins/balance", "POST", { subadminId: id, type: type, amount: amt, note: note, requestId: crypto.randomUUID() });
+    closeRecordModal();
+    showToast("Subadmin balance updated");
+    renderAdminPage();
+  }catch(e){
+    if($("subWalMsg")) $("subWalMsg").textContent = e.message;
+  }
+}
+
+function openSubResetPasswordModal(id, username){
+  openRecordModal("Reset Subadmin Password — " + username, ""
+    + "<p class='muted'>Enter a new password for subadmin <b>" + esc(username) + "</b> (minimum 8 characters).</p>"
+    + "<label>New Password</label><input id='subNewPwd' type='password' minlength='8' placeholder='At least 8 characters'>"
+    + "<label>Confirm Password</label><input id='subNewPwdConfirm' type='password' minlength='8' placeholder='Repeat new password'>"
+    + "<button type='button' class='green' onclick=\\"submitSubResetPassword('" + esc(id) + "')\\">Save New Password</button>"
+    + "<p id='subPwdMsg' class='msg'></p>");
+}
+
+async function submitSubResetPassword(id){
+  try{
+    const p1 = $("subNewPwd")?.value || "";
+    const p2 = $("subNewPwdConfirm")?.value || "";
+    if(p1.length < 8) throw Error("New password must be at least 8 characters");
+    if(p1 !== p2) throw Error("Passwords do not match");
+    await request("/admin/subadmins/password", "POST", { subadminId: id, password: p1 });
+    closeRecordModal();
+    showToast("Subadmin password reset successfully");
+  }catch(e){
+    if($("subPwdMsg")) $("subPwdMsg").textContent = e.message;
+  }
+}
+
+async function openSubPricingModal(id, username){
+  const d = await request("/admin/pricing");
+  const plans = (d.plans || []).filter(function(p){ return !p.deleted; });
+  const opts = plans.map(function(p){
+    return "<option value='" + esc(p.id) + "'>" + esc(p.name) + " (Default $" + p.price + ")</option>";
+  }).join("");
+  openRecordModal("Custom Subadmin Pricing — " + username, ""
+    + "<p class='muted'>Override a package price for <b>" + esc(username) + "</b>, or remove an override to restore default pricing.</p>"
+    + "<label>Select Package</label><select id='subPrPlan'>" + opts + "</select>"
+    + "<label>Custom Price ($)</label><input id='subPrPrice' type='number' min='0' value='100'>"
+    + "<label><input id='subPrAct' type='checkbox' checked> Plan Enabled for this Subadmin</label><br>"
+    + "<div style='display:flex;flex-wrap:wrap;gap:8px'>"
+    + "<button type='button' class='green' onclick=\\"submitSubPricing('" + esc(id) + "',false)\\">Save Custom Price</button>"
+    + "<button type='button' class='warn' onclick=\\"submitSubPricing('" + esc(id) + "',true)\\">Remove Override</button>"
+    + "</div><p id='subPrMsg' class='msg'></p>");
+}
+
+async function submitSubPricing(subId, remove){
+  try{
+    await request("/admin/pricing/subadmin", "POST", {
+      subadminId: subId,
+      planId: $("subPrPlan").value,
+      price: Number($("subPrPrice").value),
+      active: $("subPrAct").checked,
+      remove: !!remove
+    });
+    closeRecordModal();
+    showToast(remove ? "Pricing override removed" : "Custom subadmin price saved");
+  }catch(e){
+    if($("subPrMsg")) $("subPrMsg").textContent = e.message;
+  }
+}
+
+async function toggleSubAct(id, active){
+  await request("/admin/subadmins/status", "POST", { subadminId: id, active: active });
+  showToast(active ? "Subadmin enabled" : "Subadmin disabled");
   renderAdminPage();
 }
-async function toggleSubAct(id, active){ await request("/admin/subadmins/status", "POST", { subadminId: id, active: active }); renderAdminPage(); }
-async function delSub(id){ if(!confirm("Delete subadmin?")) return; await request("/admin/subadmins/delete", "POST", { subadminId: id }); renderAdminPage(); }
+
+async function delSub(id, username){
+  openRecordModal("Confirm Delete Subadmin", ""
+    + "<p>Delete subadmin <b>" + esc(username || id) + "</b>? All activation keys owned by this subadmin will be revoked while financial history is preserved.</p>"
+    + "<button type='button' class='danger' onclick=\\"confirmDelSub('" + esc(id) + "')\\">Confirm Delete Subadmin</button> "
+    + "<button type='button' class='secondary' onclick='closeRecordModal()'>Cancel</button>");
+}
+async function confirmDelSub(id){
+  await request("/admin/subadmins/delete", "POST", { subadminId: id });
+  closeRecordModal();
+  showToast("Subadmin deleted");
+  renderAdminPage();
+}
 
 async function renderLogsPage(target, title){
   const q = buildListQuery();
@@ -2108,7 +2229,7 @@ async function renderLogsPage(target, title){
   const rows = (d.logs || []).map(function(l){
     return "<tr><td><b>" + esc(l.module) + "</b></td><td>" + esc(l.action) + "</td><td>" + esc(l.actor) + "</td><td>" + esc(l.summary) + "</td><td>" + esc((l.created_at || "").slice(0,19).replace("T"," ")) + "</td></tr>";
   }).join("") || "<tr><td colspan='5' class='muted'>No activity logs yet.</td></tr>";
-  target.innerHTML = "<div class='panel'><h2>" + esc(title) + "</h2>" + renderFilterBar([])
+  target.innerHTML = "<div class='panel'>" + renderModuleHeader("Activity Logs & Deleted Records", "logs", title) + renderFilterBar([])
     + "<div class='table-wrap'><table><thead><tr><th>Module</th><th>Action</th><th>Actor</th><th>Summary</th><th>Date</th></tr></thead><tbody>" + rows + "</tbody></table></div>"
     + renderPager(d.pagination) + "</div>";
 }
@@ -2125,7 +2246,7 @@ async function renderDeletedRecordsPage(target){
       + "<button type='button' class='green' onclick=\\"restoreOneDeleted('" + esc(r.entityType) + "','" + esc(r.id) + "')\\">Restore</button>"
       + "<button type='button' class='danger' onclick=\\"confirmPermDelete('" + esc(r.entityType) + "',['" + esc(r.id) + "'])\\">Permanent Delete</button></td></tr>";
   }).join("") || "<tr><td colspan='6' class='muted'>Trash is empty — no deleted records.</td></tr>";
-  target.innerHTML = "<div class='panel'><h2>Deleted Records</h2><p class='muted'>Deleted items stay completely hidden from active lists. Restore or permanently delete eligible records below.</p>"
+  target.innerHTML = "<div class='panel'>" + renderModuleHeader("Activity Logs & Deleted Records", "logs", "Deleted items stay hidden from active lists. Restore or permanently delete eligible records.")
     + renderFilterBar([["","All Types"],["KEYS","Activation Keys"],["PAYMENTS","Payment Orders"],["PACKAGES","Packages"],["APPS","App Releases"],["KEY_REQUESTS","Key Requests"]])
     + "<div class='table-wrap'><table><thead><tr><th><input id='chkSelectAll' type='checkbox' onchange='toggleSelectAllRows(this.checked)'></th><th>Type</th><th>Record</th><th>Details</th><th>Deleted At</th><th>Actions</th></tr></thead><tbody>" + rows + "</tbody></table></div>"
     + renderPager(d.pagination) + "</div>";
@@ -2137,25 +2258,80 @@ async function restoreOneDeleted(entityType, id){
 }
 
 async function renderSystemSettingsPage(target){
-  const s = await request("/admin/settings/system");
+  const [s, u, f] = await Promise.all([
+    request("/admin/settings/system"),
+    request("/admin/update"),
+    request("/admin/flash")
+  ]);
   const cfg = s.settings || {};
-  target.innerHTML = "<div class='panel'><h2>System Settings &amp; AI Verification Config</h2>"
+  target.innerHTML = ""
+    + "<div class='panel'>" + renderModuleHeader("System Settings & App Config", "settings", "Configure AI verification rules, global pricing, OTA app updates, and flash pop-up notices.")
+    + "<h3>AI Verification &amp; Key Pricing</h3>"
     + "<div class='grid'>"
     + "<div><label>AI Verification Confidence Threshold (%)</label><input id='setConf' type='number' min='40' max='99' value='" + esc(cfg.ai_confidence_threshold || 75) + "'></div>"
     + "<div><label>Payment Timestamp Tolerance (seconds)</label><input id='setTol' type='number' min='30' max='900' value='" + esc(cfg.payment_time_tolerance_sec || 120) + "'></div>"
     + "<div><label>Legacy Global Key Price</label><input id='setKeyPrice' type='number' min='0' value='" + esc(cfg.key_price || 200) + "'></div>"
     + "</div>"
     + "<button type='button' class='green' onclick='saveSystemSettings()'>Save System Settings</button>"
-    + "<p id='sysSetMsg' class='msg'></p></div>";
+    + "<p id='sysSetMsg' class='msg'></p></div>"
+
+    + "<div class='panel'><h3>In-App OTA Update Configuration</h3>"
+    + "<div class='grid'>"
+    + "<div><label>Version Code</label><input id='updVerCode' type='number' min='1' value='" + esc(u.versionCode || 1) + "'></div>"
+    + "<div><label>Version Name</label><input id='updVerName' value='" + esc(u.versionName || "1.0") + "'></div>"
+    + "</div>"
+    + "<label>Direct HTTPS GitHub Releases APK URL</label><input id='updUrl' value='" + esc(u.downloadUrl || "") + "' placeholder='https://github.com/.../releases/download/.../app.apk'>"
+    + "<label>Update Message / Changelog</label><textarea id='updMsg'>" + esc(u.message || "") + "</textarea>"
+    + "<label><input id='updForce' type='checkbox'" + (u.forceUpdate ? " checked" : "") + "> Force Update</label><br>"
+    + "<button type='button' class='green' onclick='saveAppUpdateConfig()'>Save App Update Config</button>"
+    + "<p id='updSaveMsg' class='msg'></p></div>"
+
+    + "<div class='panel'><h3>Flash Pop-up Notice Manager</h3>"
+    + "<label><input id='flActive' type='checkbox'" + (f.active ? " checked" : "") + "> Enable Flash Pop-up Notice</label>"
+    + "<label>Notice Title</label><input id='flTitle' value='" + esc(f.title || "") + "'>"
+    + "<label>Notice Message</label><textarea id='flMsg'>" + esc(f.message || "") + "</textarea>"
+    + "<label>Optional GitHub Release Attachment URL (.apk / .zip)</label><input id='flUrl' value='" + esc(f.fileUrl || "") + "' placeholder='https://github.com/.../releases/download/...'>"
+    + "<button type='button' class='green' onclick='saveFlashConfig()'>Save Flash Notice</button>"
+    + "<p id='flSaveMsg' class='msg'></p></div>";
 }
+
 async function saveSystemSettings(){
-  await request("/admin/settings/system", "POST", {
-    aiConfidenceThreshold: Number($("setConf").value),
-    paymentTimeToleranceSec: Number($("setTol").value),
-    keyPrice: Number($("setKeyPrice").value)
-  });
-  showToast("System settings saved");
-  if($("sysSetMsg")) $("sysSetMsg").textContent = "Saved successfully.";
+  try{
+    await request("/admin/settings/system", "POST", {
+      aiConfidenceThreshold: Number($("setConf").value),
+      paymentTimeToleranceSec: Number($("setTol").value),
+      keyPrice: Number($("setKeyPrice").value)
+    });
+    showToast("System settings saved");
+    if($("sysSetMsg")) $("sysSetMsg").textContent = "Saved successfully.";
+  }catch(e){ if($("sysSetMsg")) $("sysSetMsg").textContent = e.message; }
+}
+
+async function saveAppUpdateConfig(){
+  try{
+    await request("/admin/update", "POST", {
+      versionCode: Number($("updVerCode").value),
+      versionName: $("updVerName").value.trim(),
+      downloadUrl: $("updUrl").value.trim(),
+      message: $("updMsg").value.trim(),
+      forceUpdate: $("updForce").checked
+    });
+    showToast("App update config saved");
+    if($("updSaveMsg")) $("updSaveMsg").textContent = "Saved app update settings.";
+  }catch(e){ if($("updSaveMsg")) $("updSaveMsg").textContent = e.message; }
+}
+
+async function saveFlashConfig(){
+  try{
+    await request("/admin/flash", "POST", {
+      active: $("flActive").checked,
+      title: $("flTitle").value.trim(),
+      message: $("flMsg").value.trim(),
+      fileUrl: $("flUrl").value.trim()
+    });
+    showToast("Flash notice saved");
+    if($("flSaveMsg")) $("flSaveMsg").textContent = "Saved flash notice.";
+  }catch(e){ if($("flSaveMsg")) $("flSaveMsg").textContent = e.message; }
 }
 
 // ==========================================
