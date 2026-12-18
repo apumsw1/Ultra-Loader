@@ -3,6 +3,7 @@ CREATE TABLE IF NOT EXISTS activation_keys (
   key_hint TEXT NOT NULL,
   expires_at TEXT NOT NULL,
   revoked INTEGER NOT NULL DEFAULT 0,
+  disabled INTEGER NOT NULL DEFAULT 0,
   created_at TEXT NOT NULL,
   max_devices INTEGER NOT NULL DEFAULT 1,
   owner_id TEXT NOT NULL DEFAULT 'MAIN',

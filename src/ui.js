@@ -433,7 +433,7 @@ function showToast(msg){
 function badgeFor(st){
   const u = String(st || "").toUpperCase();
   if(["ACTIVE","VERIFIED","SUCCESSFUL","PUBLISHED","APPROVED"].indexOf(u) >= 0) return "<span class='badge badge-ok'>" + esc(st) + "</span>";
-  if(["PENDING","REVIEW REQUIRED","PENDING REVIEW","PROVISIONAL","DRAFT"].indexOf(u) >= 0) return "<span class='badge badge-warn'>" + esc(st) + "</span>";
+  if(["PENDING","REVIEW REQUIRED","PENDING REVIEW","PROVISIONAL","DRAFT","DISABLED"].indexOf(u) >= 0) return "<span class='badge badge-warn'>" + esc(st) + "</span>";
   if(["REVOKED","EXPIRED","REJECTED","CANCELLED","DELETED"].indexOf(u) >= 0) return "<span class='badge badge-err'>" + esc(st) + "</span>";
   return "<span class='badge'>" + esc(st || "-") + "</span>";
 }
@@ -1069,6 +1069,8 @@ function renderFilterBar(statusOpts, extraHtml){
 
 function renderBulkBar(entityType, allowedActions){
   const btns = [];
+  if(allowedActions.indexOf("ENABLE") >= 0) btns.push("<button type='button' class='green' onclick=\\"runBulk('" + entityType + "','ENABLE')\\">ENABLE SELECTED</button>");
+  if(allowedActions.indexOf("DISABLE") >= 0) btns.push("<button type='button' class='warn' onclick=\\"runBulk('" + entityType + "','DISABLE')\\">DISABLE SELECTED</button>");
   if(allowedActions.indexOf("APPROVE") >= 0) btns.push("<button type='button' class='green' onclick=\\"runBulk('" + entityType + "','APPROVE')\\">APPROVE SELECTED</button>");
   if(allowedActions.indexOf("REJECT") >= 0) btns.push("<button type='button' class='warn' onclick=\\"runBulk('" + entityType + "','REJECT')\\">REJECT SELECTED</button>");
   if(allowedActions.indexOf("CANCEL") >= 0) btns.push("<button type='button' class='warn' onclick=\\"runBulk('" + entityType + "','CANCEL')\\">CANCEL SELECTED</button>");
@@ -1258,6 +1260,22 @@ async function makeAdminKey(){
   }
 }
 
+let validityEditorState = null;
+
+function fmtUtcShort(iso){
+  if(!iso) return "-";
+  const d = new Date(iso);
+  if(Number.isNaN(d.getTime())) return String(iso);
+  return d.toISOString().slice(0, 19).replace("T", " ") + " UTC";
+}
+
+function toDatetimeLocalValue(iso){
+  const d = iso ? new Date(iso) : new Date(Date.now() + 86400000);
+  const safe = Number.isNaN(d.getTime()) ? new Date(Date.now() + 86400000) : d;
+  const pad = function(n){ return String(n).padStart(2, "0"); };
+  return safe.getFullYear() + "-" + pad(safe.getMonth() + 1) + "-" + pad(safe.getDate()) + "T" + pad(safe.getHours()) + ":" + pad(safe.getMinutes());
+}
+
 async function renderKeysPage(target){
   const q = buildListQuery();
   if(currentAdminPage === "key_active") q.set("fixedStatus", "ACTIVE");
@@ -1266,6 +1284,7 @@ async function renderKeysPage(target){
   const d = await request("/admin/keys?" + q.toString());
   const rowsHtml = (d.keys || []).map(function(k){
     const kid = esc(k.key_hint);
+    const isDisabledOrRevoked = (k.status === "DISABLED" || k.status === "REVOKED");
     return "<tr>"
       + "<td><input type='checkbox' class='row-chk' data-id='" + kid + "' onchange='toggleRowSel(this.dataset.id,this.checked)'></td>"
       + "<td><b>" + kid + "</b></td>"
@@ -1275,53 +1294,276 @@ async function renderKeysPage(target){
       + "<td>" + badgeFor(k.status) + "</td>"
       + "<td>" + esc((k.created_at || "").slice(0,10)) + "</td>"
       + "<td>" + esc((k.expires_at || "").slice(0,10)) + "</td>"
-      + "<td style='white-space:nowrap'>"
+      + "<td><div style='display:flex;flex-wrap:wrap;gap:4px;min-width:260px'>"
       + "<button type='button' class='secondary' onclick=\\"copyKey('" + kid + "')\\">Copy</button>"
       + "<button type='button' onclick=\\"viewKeyDetail('" + kid + "')\\">View Details</button>"
-      + (k.status === "REVOKED"
-          ? "<button type='button' class='green' onclick=\\"toggleKeyStatus('" + kid + "',false)\\">Activate</button>"
-          : "<button type='button' class='warn' onclick=\\"toggleKeyStatus('" + kid + "',true)\\">Revoke</button>")
+      + (isDisabledOrRevoked
+          ? "<button type='button' class='green' onclick=\\"keyStatusAction('" + kid + "','ENABLE',false)\\">Enable</button>"
+          : "<button type='button' class='warn' onclick=\\"keyStatusAction('" + kid + "','DISABLE',false)\\">Disable</button>"
+            + "<button type='button' class='secondary' onclick=\\"keyStatusAction('" + kid + "','REVOKE',false)\\">Revoke</button>")
+      + "<button type='button' onclick=\\"openValidityModal('" + kid + "')\\">Reset / Edit Validity</button>"
       + "<button type='button' class='danger' onclick=\\"runBulk('KEYS','DELETE',['" + kid + "'])\\">Delete</button>"
-      + "</td></tr>";
+      + "</div></td></tr>";
   }).join("") || "<tr><td colspan='9' class='muted'>No activation keys found.</td></tr>";
 
   target.innerHTML = "<div class='panel'><h2>" + esc(PAGE_META[currentAdminPage][1]) + "</h2>"
-    + (currentAdminPage === "key_list" ? renderFilterBar([["","All Statuses"],["ACTIVE","Active"],["EXPIRED","Expired"],["REVOKED","Revoked"]]) : renderFilterBar([]))
-    + renderBulkBar("KEYS", ["DELETE","PERM_DELETE","EXPORT"])
+    + (currentAdminPage === "key_list" ? renderFilterBar([["","All Statuses"],["ACTIVE","Active"],["DISABLED","Disabled"],["PROVISIONAL","Provisional"],["EXPIRED","Expired"],["REVOKED","Revoked"]]) : renderFilterBar([]))
+    + renderBulkBar("KEYS", ["ENABLE","DISABLE","DELETE","PERM_DELETE","EXPORT"])
     + "<div class='table-wrap'><table><thead><tr><th><input id='chkSelectAll' type='checkbox' onchange='toggleSelectAllRows(this.checked)'></th><th>Activation Key</th><th>Package</th><th>Device ID</th><th>Customer</th><th>Status</th><th>Created Date</th><th>Expiry Date</th><th>Actions</th></tr></thead><tbody>" + rowsHtml + "</tbody></table></div>"
     + renderPager(d.pagination) + "</div>";
   updateBulkCount();
 }
 
+async function keyStatusAction(key, action, refreshDetail){
+  try{
+    const d = await request("/admin/keys/status", "POST", { key: key, action: action });
+    const label = action === "ENABLE" ? ("Key enabled (" + (d.status || "ACTIVE") + ")")
+      : action === "DISABLE" ? "Key temporarily disabled"
+      : "Key revoked";
+    showToast(label);
+    await renderAdminPage();
+    if(refreshDetail) await viewKeyDetail(key);
+  }catch(e){
+    alert(e.message);
+  }
+}
+
 async function toggleKeyStatus(key, revoked){
-  await request("/admin/keys/status", "POST", { key: key, revoked: revoked });
-  showToast(revoked ? "Key revoked" : "Key activated");
-  renderAdminPage();
+  return await keyStatusAction(key, revoked ? "REVOKE" : "ENABLE", false);
+}
+
+function buildValidityPanelHtml(k, standalone){
+  validityEditorState = {
+    key: k.key_hint,
+    expiresAt: k.expires_at,
+    status: k.status,
+    disabled: Number(k.disabled) === 1,
+    revoked: Number(k.revoked) === 1,
+    mode: "ADD_DAYS",
+    standalone: !!standalone
+  };
+  return "<div class='item' style='margin-top:12px;border-color:#2d5680'>"
+    + "<h4 style='margin-bottom:6px;color:var(--accent)'>Reset / Edit Validity</h4>"
+    + "<p class='muted' style='margin:0 0 8px'>Adjust expiry without generating a new key or deleting the key, customer, package, devices, or history.</p>"
+    + "<div class='method-row'>"
+    + "<button type='button' id='valTabAdd' class='method-btn selected' onclick=\\"setValidityMode('ADD_DAYS')\\">Add Days (+)</button>"
+    + "<button type='button' id='valTabReduce' class='method-btn' onclick=\\"setValidityMode('REDUCE_DAYS')\\">Reduce Days (-)</button>"
+    + "<button type='button' id='valTabCustom' class='method-btn' onclick=\\"setValidityMode('CUSTOM_DATE')\\">Custom Expiry Date</button>"
+    + "</div>"
+    + "<div id='valDaysPane'>"
+    + "<div id='valQuickPresets' style='display:flex;flex-wrap:wrap;gap:6px;margin:6px 0'></div>"
+    + "<label id='valDaysLabel'>Days to Add</label>"
+    + "<input id='valDaysInput' type='number' min='1' max='36500' value='7' oninput='updateValidityPreview()' onchange='updateValidityPreview()'>"
+    + "</div>"
+    + "<div id='valCustomPane' class='hidden'>"
+    + "<label>Custom Expiry Date &amp; Time</label>"
+    + "<input id='valCustomDateInput' type='datetime-local' value='" + esc(toDatetimeLocalValue(k.expires_at)) + "' oninput='updateValidityPreview()' onchange='updateValidityPreview()'>"
+    + "</div>"
+    + "<label>Admin Note (Optional)</label>"
+    + "<input id='valNoteInput' placeholder='Reason for validity update'>"
+    + "<div class='item' style='margin:10px 0;background:#071322;border-color:#214b68'>"
+    + "<div><b>Current Expiry:</b> <span id='valCurrExpiryLabel'>" + esc(fmtUtcShort(k.expires_at)) + "</span></div>"
+    + "<div style='margin-top:4px'><b>Updated Expiry Preview:</b> <span id='valNewExpiryPreview' style='color:#62f3bd;font-weight:700'>-</span> <span id='valNewStatusPreview'></span></div>"
+    + "</div>"
+    + "<div style='display:flex;flex-wrap:wrap;gap:8px;align-items:center'>"
+    + "<button type='button' class='green' onclick='saveKeyValidity()'>Save Validity Changes</button>"
+    + (standalone ? "<button type='button' class='secondary' onclick=\\"viewKeyDetail('" + esc(k.key_hint) + "')\\">Open Full Key Details</button>" : "")
+    + "</div>"
+    + "<p id='valEditorMsg' class='msg' style='margin-top:8px'></p>"
+    + "</div>";
+}
+
+function setValidityMode(mode){
+  if(!validityEditorState) return;
+  validityEditorState.mode = mode;
+  $("valTabAdd")?.classList.toggle("selected", mode === "ADD_DAYS");
+  $("valTabReduce")?.classList.toggle("selected", mode === "REDUCE_DAYS");
+  $("valTabCustom")?.classList.toggle("selected", mode === "CUSTOM_DATE");
+  $("valDaysPane")?.classList.toggle("hidden", mode === "CUSTOM_DATE");
+  $("valCustomPane")?.classList.toggle("hidden", mode !== "CUSTOM_DATE");
+  const lbl = $("valDaysLabel");
+  if(lbl) lbl.textContent = mode === "REDUCE_DAYS" ? "Days to Reduce" : "Days to Add";
+  const presets = $("valQuickPresets");
+  if(presets && mode !== "CUSTOM_DATE"){
+    const sign = mode === "REDUCE_DAYS" ? "-" : "+";
+    const opts = mode === "REDUCE_DAYS" ? [1, 3, 7, 15, 30] : [1, 3, 7, 15, 30];
+    presets.innerHTML = opts.map(function(n){
+      return "<button type='button' class='secondary' onclick=\\"applyPresetDays(" + n + ")\\">" + sign + n + "d</button>";
+    }).join("");
+  }
+  updateValidityPreview();
+}
+
+function applyPresetDays(n){
+  const inp = $("valDaysInput");
+  if(inp){ inp.value = String(n); }
+  updateValidityPreview();
+}
+
+function updateValidityPreview(){
+  if(!validityEditorState) return;
+  const prevEl = $("valNewExpiryPreview");
+  const stEl = $("valNewStatusPreview");
+  if(!prevEl) return;
+
+  const oldMs = Date.parse(validityEditorState.expiresAt);
+  const nowMs = Date.now();
+  let newMs = NaN;
+
+  if(validityEditorState.mode === "ADD_DAYS"){
+    const days = Number($("valDaysInput")?.value);
+    if(Number.isFinite(days) && days > 0 && days <= 36500){
+      const baseMs = (Number.isFinite(oldMs) && oldMs > nowMs) ? oldMs : nowMs;
+      newMs = baseMs + Math.round(days * 86400000);
+    }
+  }else if(validityEditorState.mode === "REDUCE_DAYS"){
+    const days = Number($("valDaysInput")?.value);
+    if(Number.isFinite(days) && days > 0 && days <= 36500 && Number.isFinite(oldMs)){
+      newMs = oldMs - Math.round(days * 86400000);
+    }
+  }else if(validityEditorState.mode === "CUSTOM_DATE"){
+    const raw = $("valCustomDateInput")?.value;
+    if(raw){
+      const parsed = new Date(raw).getTime();
+      if(Number.isFinite(parsed)) newMs = parsed;
+    }
+  }
+
+  if(!Number.isFinite(newMs)){
+    prevEl.textContent = "Enter a valid duration or date";
+    if(stEl) stEl.innerHTML = "";
+    return;
+  }
+
+  const nextIso = new Date(newMs).toISOString();
+  prevEl.textContent = fmtUtcShort(nextIso);
+  let nextSt = "ACTIVE";
+  if(validityEditorState.revoked) nextSt = "REVOKED";
+  else if(validityEditorState.disabled) nextSt = "DISABLED";
+  else if(newMs <= nowMs) nextSt = "EXPIRED";
+  else if(validityEditorState.status === "PROVISIONAL") nextSt = "PROVISIONAL";
+  if(stEl) stEl.innerHTML = badgeFor(nextSt);
+}
+
+async function saveKeyValidity(){
+  if(!validityEditorState) return;
+  const msgEl = $("valEditorMsg");
+  try{
+    const body = { key: validityEditorState.key, mode: validityEditorState.mode, note: $("valNoteInput")?.value?.trim() || "" };
+    if(validityEditorState.mode === "CUSTOM_DATE"){
+      const raw = $("valCustomDateInput")?.value;
+      if(!raw) throw Error("Select a custom expiry date");
+      body.expiresAt = new Date(raw).toISOString();
+    }else{
+      const days = Number($("valDaysInput")?.value);
+      if(!Number.isFinite(days) || days <= 0) throw Error("Enter valid number of days");
+      body.days = days;
+    }
+    if(msgEl) msgEl.textContent = "Saving validity changes...";
+    const d = await request("/admin/keys/validity", "POST", body);
+    validityEditorState.expiresAt = d.expiresAt;
+    validityEditorState.status = d.status;
+    if($("valCurrExpiryLabel")) $("valCurrExpiryLabel").textContent = fmtUtcShort(d.expiresAt);
+    if($("kdCurrentExpiry")) $("kdCurrentExpiry").textContent = fmtUtcShort(d.expiresAt);
+    showToast("Key validity updated to " + d.expiresAt.slice(0, 10));
+    await renderAdminPage();
+    if(validityEditorState.standalone){
+      if(msgEl) msgEl.textContent = "Saved! New expiry: " + fmtUtcShort(d.expiresAt);
+      updateValidityPreview();
+    }else{
+      await viewKeyDetail(validityEditorState.key);
+    }
+  }catch(e){
+    if(msgEl) msgEl.textContent = e.message;
+  }
+}
+
+async function openValidityModal(key){
+  try{
+    const d = await request("/admin/keys/detail?key=" + encodeURIComponent(key));
+    const k = d.key;
+    const isDisabledOrRevoked = (k.status === "DISABLED" || k.status === "REVOKED");
+    const statusControls = ""
+      + "<div class='item' style='display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px'>"
+      + "<div><b>Key:</b> " + esc(k.key_hint) + " | <b>Status:</b> " + badgeFor(k.status) + "<br>"
+      + "<span class='muted'>Package: " + esc(k.plan_name || k.plan_id || "-") + " | Customer: " + esc(k.customer_name || "-") + " | Devices: " + (d.devices || []).length + "/" + k.max_devices + "</span></div>"
+      + "<div>"
+      + (isDisabledOrRevoked
+          ? "<button type='button' class='green' onclick=\\"keyStatusAction('" + esc(k.key_hint) + "','ENABLE',false).then(function(){ openValidityModal('" + esc(k.key_hint) + "'); })\\">Enable Key</button>"
+          : "<button type='button' class='warn' onclick=\\"keyStatusAction('" + esc(k.key_hint) + "','DISABLE',false).then(function(){ openValidityModal('" + esc(k.key_hint) + "'); })\\">Disable Key</button>")
+      + "</div></div>";
+    openRecordModal("Reset / Edit Validity — " + k.key_hint, statusControls + buildValidityPanelHtml(k, true));
+    setValidityMode("ADD_DAYS");
+  }catch(e){
+    alert(e.message);
+  }
 }
 
 async function viewKeyDetail(key){
   const d = await request("/admin/keys/detail?key=" + encodeURIComponent(key));
   const k = d.key;
-  const devs = (d.devices || []).map(function(x){ return "<div class='item'>" + esc(x.device_id) + " (" + esc(x.device_name || x.device_model || "-") + ") • Last seen: " + esc(x.last_seen) + "</div>"; }).join("") || "<div class='muted'>No bound devices.</div>";
-  openRecordModal("Activation Key — " + k.key_hint, ""
-    + "<p><b>Key:</b> " + esc(k.key_hint) + " | <b>Status:</b> " + badgeFor(k.status) + "<br>"
-    + "<b>Package:</b> " + esc(k.plan_name || k.plan_id) + " (" + k.duration_days + "d) | <b>Customer:</b> " + esc(k.customer_name || "-") + "<br>"
-    + "<b>Created:</b> " + esc(k.created_at) + " | <b>Expires:</b> " + esc(k.expires_at) + "</p>"
-    + "<button type='button' class='green' onclick=\\"copyKey('" + esc(k.key_hint) + "')\\">COPY KEY</button> "
-    + "<button type='button' class='warn' onclick=\\"editKeyModal('" + esc(k.key_hint) + "'," + k.max_devices + ",'" + esc(k.customer_name || "") + "')\\">Edit Settings</button> "
+  const isDisabledOrRevoked = (k.status === "DISABLED" || k.status === "REVOKED");
+  const devs = (d.devices || []).map(function(x){ return "<div class='item'>" + esc(x.device_id) + " (" + esc(x.device_name || x.device_model || "-") + ") &bull; Last seen: " + esc(fmtUtcShort(x.last_seen)) + "</div>"; }).join("") || "<div class='muted'>No bound devices.</div>";
+  const txs = (d.transactions || []).map(function(t){
+    return "<div class='item'><b>" + esc(t.action_type) + "</b> &bull; " + esc(fmtUtcShort(t.created_at)) + "<br><span class='muted'>" + esc(t.note || "-") + "</span>"
+      + (t.previous_expires_at || t.new_expires_at ? "<div class='muted'>Expiry: " + esc((t.previous_expires_at || "-").slice(0,19).replace("T"," ")) + " &rarr; " + esc((t.new_expires_at || "-").slice(0,19).replace("T"," ")) + "</div>" : "")
+      + "</div>";
+  }).join("") || "<div class='muted'>No key history recorded.</div>";
+
+  const controlsHtml = ""
+    + "<div style='display:flex;flex-wrap:wrap;gap:6px;margin-bottom:8px'>"
+    + "<button type='button' class='green' onclick=\\"copyKey('" + esc(k.key_hint) + "')\\">COPY KEY</button>"
+    + (isDisabledOrRevoked
+        ? "<button type='button' class='green' onclick=\\"keyStatusAction('" + esc(k.key_hint) + "','ENABLE',true)\\">Enable Key</button>"
+        : "<button type='button' class='warn' onclick=\\"keyStatusAction('" + esc(k.key_hint) + "','DISABLE',true)\\">Disable Key</button>")
+    + (k.status !== "REVOKED"
+        ? "<button type='button' class='secondary' onclick=\\"keyStatusAction('" + esc(k.key_hint) + "','REVOKE',true)\\">Revoke Key</button>"
+        : "")
+    + "<button type='button' class='secondary' onclick=\\"toggleKeySettingsEditor()\\">Edit Device Limit / Customer</button>"
     + "<button type='button' class='danger' onclick=\\"closeRecordModal();confirmPermDelete('KEYS',['" + esc(k.key_hint) + "'])\\">Permanent Delete</button>"
-    + "<h4 style='margin-top:12px'>Bound Devices (" + (d.devices || []).length + "/" + k.max_devices + ")</h4>" + devs);
+    + "</div>"
+    + "<div id='kdSettingsBox' class='item hidden'>"
+    + "<div class='grid'>"
+    + "<div><label>Max Device Limit (1-99999)</label><input id='kdEditMaxDev' type='number' min='1' max='99999' value='" + esc(k.max_devices) + "'></div>"
+    + "<div><label>Customer Name / Reference</label><input id='kdEditCustName' value='" + esc(k.customer_name || "") + "'></div>"
+    + "</div>"
+    + "<button type='button' class='green' onclick=\\"submitEditKeySettings('" + esc(k.key_hint) + "')\\">Save Settings</button>"
+    + "</div>";
+
+  openRecordModal("Activation Key — " + k.key_hint, ""
+    + "<div class='item'>"
+    + "<b>Key:</b> " + esc(k.key_hint) + " | <b>Status:</b> " + badgeFor(k.status) + "<br>"
+    + "<b>Package:</b> " + esc(k.plan_name || k.plan_id || "-") + " (" + k.duration_days + "d) | <b>Customer:</b> " + esc(k.customer_name || "-") + " | <b>Owner:</b> " + esc(k.owner_id || "MAIN") + "<br>"
+    + "<b>Created:</b> " + esc(fmtUtcShort(k.created_at)) + " | <b>Current Expiry:</b> <b id='kdCurrentExpiry' style='color:var(--accent)'>" + esc(fmtUtcShort(k.expires_at)) + "</b>"
+    + (k.last_reset_at ? "<br><b>Last Validity Update:</b> " + esc(fmtUtcShort(k.last_reset_at)) : "")
+    + "</div>"
+    + controlsHtml
+    + buildValidityPanelHtml(k, false)
+    + "<h4 style='margin-top:12px'>Bound Devices (" + (d.devices || []).length + "/" + k.max_devices + ")</h4>" + devs
+    + "<h4 style='margin-top:12px'>Key History</h4>" + txs);
+  setValidityMode("ADD_DAYS");
 }
 
-async function editKeyModal(key, maxDev, custName){
-  const newMax = prompt("Enter max device limit (1-99999):", String(maxDev));
-  if(newMax === null) return;
-  const newCust = prompt("Customer name / reference:", custName);
-  if(newCust === null) return;
-  await request("/admin/keys/update", "POST", { key: key, maxDevices: Number(newMax), customerName: newCust });
-  closeRecordModal();
-  showToast("Activation key updated");
-  renderAdminPage();
+function toggleKeySettingsEditor(){
+  $("kdSettingsBox")?.classList.toggle("hidden");
+}
+
+async function submitEditKeySettings(key){
+  const maxDevices = Number($("kdEditMaxDev")?.value);
+  const customerName = $("kdEditCustName")?.value ?? "";
+  try{
+    await request("/admin/keys/update", "POST", { key: key, maxDevices: maxDevices, customerName: customerName });
+    showToast("Activation key settings updated");
+    await renderAdminPage();
+    await viewKeyDetail(key);
+  }catch(e){
+    alert(e.message);
+  }
+}
+
+async function editKeyModal(key){
+  await viewKeyDetail(key);
+  toggleKeySettingsEditor();
 }
 
 async function renderKeyRequestsPage(target){

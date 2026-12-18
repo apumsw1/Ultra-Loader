@@ -106,7 +106,7 @@ async function cleanupExpiredDeviceRegistries(db, now = nowISO()) {
     db.prepare(`
       UPDATE activation_keys
       SET status = 'EXPIRED'
-      WHERE COALESCE(deleted, 0) = 0 AND revoked = 0 AND expires_at <= ? AND status <> 'EXPIRED'
+      WHERE COALESCE(deleted, 0) = 0 AND revoked = 0 AND COALESCE(disabled, 0) = 0 AND expires_at <= ? AND status <> 'EXPIRED'
     `).bind(now),
 
     db.prepare(`
@@ -122,7 +122,13 @@ async function cleanupExpiredDeviceRegistries(db, now = nowISO()) {
         FROM activation_keys
         WHERE expires_at <= ? OR revoked = 1 OR COALESCE(deleted, 0) = 1
       )
-    `).bind(now)
+    `).bind(now),
+
+    db.prepare(`
+      UPDATE activation_keys
+      SET status = 'DISABLED'
+      WHERE COALESCE(deleted, 0) = 0 AND revoked = 0 AND COALESCE(disabled, 0) = 1 AND status <> 'DISABLED'
+    `)
   ]);
 
   return Number(results[2]?.meta?.changes || 0);
@@ -442,6 +448,7 @@ async function init(db) {
   await ensureColumn(db, "activation_keys", "deleted", "INTEGER NOT NULL DEFAULT 0");
   await ensureColumn(db, "activation_keys", "deleted_at", "TEXT NOT NULL DEFAULT ''");
   await ensureColumn(db, "activation_keys", "deleted_by", "TEXT NOT NULL DEFAULT ''");
+  await ensureColumn(db, "activation_keys", "disabled", "INTEGER NOT NULL DEFAULT 0");
 
   await db.prepare(`CREATE TABLE IF NOT EXISTS pricing_plans (
     id TEXT PRIMARY KEY,
@@ -1372,7 +1379,7 @@ async function adminLogin(req, env) {
 async function listKeys(db, ownerId = null, filters = null) {
   await cleanupExpiredDeviceRegistries(db, nowISO());
 
-  const sql = `SELECT k.key_hash,k.key_hint,k.expires_at,k.revoked,k.created_at,k.max_devices,k.owner_id,
+  const sql = `SELECT k.key_hash,k.key_hint,k.expires_at,k.revoked,COALESCE(k.disabled,0) AS disabled,k.created_at,k.max_devices,k.owner_id,
     k.paid_amount,k.duration_minutes,k.duration_days,k.plan_id,k.plan_name,k.customer_name,k.order_id,
     k.status,k.activated_at,k.last_reset_at,
     s.username AS creator_username,
@@ -1391,6 +1398,7 @@ async function listKeys(db, ownerId = null, filters = null) {
     key_hint: k.key_hint,
     expires_at: k.expires_at,
     revoked: k.revoked,
+    disabled: Number(k.disabled || 0),
     created_at: k.created_at,
     activated_at: k.first_activated_at || "",
     last_reset_at: k.last_reset_at || "",
@@ -1409,9 +1417,11 @@ async function listKeys(db, ownerId = null, filters = null) {
     creator_username: k.creator_username || "",
     status: k.revoked
       ? "REVOKED"
-      : Date.parse(k.expires_at) > Date.now()
-        ? (k.status === "PROVISIONAL" ? "PROVISIONAL" : "ACTIVE")
-        : "EXPIRED"
+      : Number(k.disabled) === 1
+        ? "DISABLED"
+        : Date.parse(k.expires_at) > Date.now()
+          ? (k.status === "PROVISIONAL" ? "PROVISIONAL" : "ACTIVE")
+          : "EXPIRED"
   }));
 
   if (!filters) return mapped;
@@ -1434,16 +1444,9 @@ async function listKeys(db, ownerId = null, filters = null) {
   return filtered;
 }
 
-async function setRevoked(db, key, revoked, ownerId = null) {
-  const hash = await sha256(key);
-  const existing = ownerId
-    ? await db.prepare("SELECT expires_at,purchase_id FROM activation_keys WHERE key_hash=? AND owner_id=? AND COALESCE(deleted,0)=0").bind(hash, ownerId).first()
-    : await db.prepare("SELECT expires_at,purchase_id FROM activation_keys WHERE key_hash=? AND COALESCE(deleted,0)=0").bind(hash).first();
-
-  if (!existing) return false;
-
+async function resolveRestoredKeyStatus(db, existing) {
   let restoredStatus = "ACTIVE";
-  if (!revoked && existing.purchase_id) {
+  if (existing.purchase_id) {
     const linked = await db.prepare(
       "SELECT payment_status, verification_result FROM payment_orders WHERE id=?"
     ).bind(existing.purchase_id).first();
@@ -1451,40 +1454,168 @@ async function setRevoked(db, key, revoked, ownerId = null) {
       restoredStatus = "PROVISIONAL";
     }
   }
+  return Date.parse(existing.expires_at) > Date.now() ? restoredStatus : "EXPIRED";
+}
 
-  const nextStatus = revoked
-    ? "REVOKED"
-    : Date.parse(existing.expires_at) > Date.now()
-      ? restoredStatus
-      : "EXPIRED";
+async function setRevoked(db, key, revoked, ownerId = null) {
+  const hash = await sha256(key);
+  const existing = ownerId
+    ? await db.prepare("SELECT key_hint,expires_at,purchase_id,owner_id,duration_minutes,paid_amount,plan_id,plan_name FROM activation_keys WHERE key_hash=? AND owner_id=? AND COALESCE(deleted,0)=0").bind(hash, ownerId).first()
+    : await db.prepare("SELECT key_hint,expires_at,purchase_id,owner_id,duration_minutes,paid_amount,plan_id,plan_name FROM activation_keys WHERE key_hash=? AND COALESCE(deleted,0)=0").bind(hash).first();
+
+  if (!existing) return false;
+
+  const nextStatus = revoked ? "REVOKED" : await resolveRestoredKeyStatus(db, existing);
+  const now = nowISO();
 
   const sql = ownerId
-    ? "UPDATE activation_keys SET revoked=?,status=? WHERE key_hash=? AND owner_id=? AND COALESCE(deleted,0)=0"
-    : "UPDATE activation_keys SET revoked=?,status=? WHERE key_hash=? AND COALESCE(deleted,0)=0";
+    ? "UPDATE activation_keys SET revoked=?,disabled=CASE WHEN ?=0 THEN 0 ELSE COALESCE(disabled,0) END,status=? WHERE key_hash=? AND owner_id=? AND COALESCE(deleted,0)=0"
+    : "UPDATE activation_keys SET revoked=?,disabled=CASE WHEN ?=0 THEN 0 ELSE COALESCE(disabled,0) END,status=? WHERE key_hash=? AND COALESCE(deleted,0)=0";
 
   const update = ownerId
-    ? db.prepare(sql).bind(revoked ? 1 : 0, nextStatus, hash, ownerId)
-    : db.prepare(sql).bind(revoked ? 1 : 0, nextStatus, hash);
+    ? db.prepare(sql).bind(revoked ? 1 : 0, revoked ? 1 : 0, nextStatus, hash, ownerId)
+    : db.prepare(sql).bind(revoked ? 1 : 0, revoked ? 1 : 0, nextStatus, hash);
 
+  const stmts = [update];
   if (revoked) {
-    const deleteDevices = ownerId
-      ? db.prepare(
-          "DELETE FROM devices WHERE key_hash IN (SELECT key_hash FROM activation_keys WHERE key_hash=? AND owner_id=?)"
-        ).bind(hash, ownerId)
-      : db.prepare(
-          "DELETE FROM devices WHERE key_hash=?"
-        ).bind(hash);
-
-    const results = await db.batch([
-      update,
-      deleteDevices
-    ]);
-
-    return Number(results[0]?.meta?.changes || 0) > 0;
+    stmts.push(
+      ownerId
+        ? db.prepare("DELETE FROM devices WHERE key_hash IN (SELECT key_hash FROM activation_keys WHERE key_hash=? AND owner_id=?)").bind(hash, ownerId)
+        : db.prepare("DELETE FROM devices WHERE key_hash=?").bind(hash)
+    );
+  }
+  stmts.push(
+    db.prepare(`
+      INSERT INTO key_transactions(
+        id,request_id,key_hash,key_hint,owner_id,actor_type,actor_id,action_type,
+        plan_id,plan_name,previous_duration_minutes,new_duration_minutes,
+        previous_paid_amount,plan_price,charged_amount,new_total_paid,
+        previous_expires_at,new_expires_at,balance_before,balance_after,note,created_at
+      ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+    `).bind(
+      crypto.randomUUID(),
+      crypto.randomUUID(),
+      hash,
+      existing.key_hint,
+      existing.owner_id,
+      ownerId ? "SUBADMIN" : "MAIN",
+      ownerId || "MAIN",
+      revoked ? "REVOKE_KEY" : "ENABLE_KEY",
+      existing.plan_id || "",
+      existing.plan_name || "",
+      Number(existing.duration_minutes || 0),
+      Number(existing.duration_minutes || 0),
+      Number(existing.paid_amount || 0),
+      Number(existing.paid_amount || 0),
+      0,
+      Number(existing.paid_amount || 0),
+      existing.expires_at,
+      existing.expires_at,
+      0,
+      0,
+      revoked ? "Key revoked" : "Key enabled",
+      now
+    )
+  );
+  if (!ownerId) {
+    stmts.push(
+      recordAdminActivityStmt(db, {
+        module: "ACTIVATION",
+        action: revoked ? "REVOKE_KEY" : "ENABLE_KEY",
+        targetType: "KEY",
+        targetId: existing.key_hint,
+        summary: `${revoked ? "Revoked" : "Enabled"} key ${existing.key_hint}`,
+        createdAt: now
+      })
+    );
   }
 
-  const result = await update.run();
-  return Number(result.meta?.changes || 0) > 0;
+  const results = await db.batch(stmts);
+  return Number(results[0]?.meta?.changes || 0) > 0;
+}
+
+async function setKeyDisabled(db, key, disabled, { ownerId = null, note = "" } = {}) {
+  const hash = await sha256(key);
+  const existing = ownerId
+    ? await db.prepare("SELECT * FROM activation_keys WHERE key_hash=? AND owner_id=? AND COALESCE(deleted,0)=0").bind(hash, ownerId).first()
+    : await db.prepare("SELECT * FROM activation_keys WHERE key_hash=? AND COALESCE(deleted,0)=0").bind(hash).first();
+
+  if (!existing) return null;
+
+  const now = nowISO();
+  const nextRevoked = disabled ? Number(existing.revoked || 0) : 0;
+  const nextDisabled = disabled ? 1 : 0;
+  const nextStatus = disabled
+    ? "DISABLED"
+    : await resolveRestoredKeyStatus(db, existing);
+
+  const sql = ownerId
+    ? "UPDATE activation_keys SET disabled=?,revoked=?,status=? WHERE key_hash=? AND owner_id=? AND COALESCE(deleted,0)=0"
+    : "UPDATE activation_keys SET disabled=?,revoked=?,status=? WHERE key_hash=? AND COALESCE(deleted,0)=0";
+  const update = ownerId
+    ? db.prepare(sql).bind(nextDisabled, nextRevoked, nextStatus, hash, ownerId)
+    : db.prepare(sql).bind(nextDisabled, nextRevoked, nextStatus, hash);
+
+  const txNote = str(note, 200) || (disabled
+    ? "Key temporarily disabled by Main Admin (device associations preserved)"
+    : "Key enabled by Main Admin");
+
+  const stmts = [
+    update,
+    db.prepare(`
+      INSERT INTO key_transactions(
+        id,request_id,key_hash,key_hint,owner_id,actor_type,actor_id,action_type,
+        plan_id,plan_name,previous_duration_minutes,new_duration_minutes,
+        previous_paid_amount,plan_price,charged_amount,new_total_paid,
+        previous_expires_at,new_expires_at,balance_before,balance_after,note,created_at
+      ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+    `).bind(
+      crypto.randomUUID(),
+      crypto.randomUUID(),
+      hash,
+      existing.key_hint,
+      existing.owner_id,
+      ownerId ? "SUBADMIN" : "MAIN",
+      ownerId || "MAIN",
+      disabled ? "DISABLE_KEY" : "ENABLE_KEY",
+      existing.plan_id || "",
+      existing.plan_name || "",
+      Number(existing.duration_minutes || 0),
+      Number(existing.duration_minutes || 0),
+      Number(existing.paid_amount || 0),
+      Number(existing.paid_amount || 0),
+      0,
+      Number(existing.paid_amount || 0),
+      existing.expires_at,
+      existing.expires_at,
+      0,
+      0,
+      txNote,
+      now
+    )
+  ];
+
+  if (!ownerId) {
+    stmts.push(
+      recordAdminActivityStmt(db, {
+        module: "ACTIVATION",
+        action: disabled ? "DISABLE_KEY" : "ENABLE_KEY",
+        targetType: "KEY",
+        targetId: existing.key_hint,
+        summary: `${disabled ? "Disabled" : "Enabled"} key ${existing.key_hint} (status: ${nextStatus})`,
+        createdAt: now
+      })
+    );
+  }
+
+  const results = await db.batch(stmts);
+  if (Number(results[0]?.meta?.changes || 0) <= 0) return null;
+  return {
+    key: existing.key_hint,
+    status: nextStatus,
+    disabled: nextDisabled === 1,
+    revoked: nextRevoked === 1
+  };
 }
 
 async function processKeyUpgradeOrReset(db, {
@@ -1623,7 +1754,7 @@ async function processKeyUpgradeOrReset(db, {
     stmts.push(
       db.prepare(`
         UPDATE activation_keys
-        SET expires_at=?, revoked=0, status='ACTIVE', duration_minutes=?, duration_days=?, plan_id=?, paid_amount=?,
+        SET expires_at=?, revoked=0, disabled=0, status='ACTIVE', duration_minutes=?, duration_days=?, plan_id=?, paid_amount=?,
             last_reset_at=CASE WHEN ?='RESET' THEN ? ELSE last_reset_at END
         WHERE key_hash=? AND changes()>0
       `).bind(newExpiresAt, newDurationMinutes, newDurationDays, target.planId, newTotalPaid, action, now, hash)
@@ -1632,7 +1763,7 @@ async function processKeyUpgradeOrReset(db, {
     stmts.push(
       db.prepare(`
         UPDATE activation_keys
-        SET expires_at=?, revoked=0, status='ACTIVE', duration_minutes=?, duration_days=?, plan_id=?, paid_amount=?,
+        SET expires_at=?, revoked=0, disabled=0, status='ACTIVE', duration_minutes=?, duration_days=?, plan_id=?, paid_amount=?,
             last_reset_at=CASE WHEN ?='RESET' THEN ? ELSE last_reset_at END
         WHERE key_hash=?
       `).bind(newExpiresAt, newDurationMinutes, newDurationDays, target.planId, newTotalPaid, action, now, hash)
@@ -2127,7 +2258,7 @@ async function adminRoutes(req, env, db, path) {
         )
       `).first(),
       db.prepare(`
-        SELECT SUM(CASE WHEN revoked=0 AND expires_at>? THEN 1 ELSE 0 END) AS active_keys
+        SELECT SUM(CASE WHEN revoked=0 AND COALESCE(disabled,0)=0 AND expires_at>? THEN 1 ELSE 0 END) AS active_keys
         FROM activation_keys WHERE COALESCE(deleted,0)=0
       `).bind(now).first(),
       db.prepare(`
@@ -2174,15 +2305,29 @@ async function adminRoutes(req, env, db, path) {
   if (path === "/api/admin/keys/detail" && method === "GET") {
     const keyHint = str(new URL(req.url).searchParams.get("key"), 200);
     if (!keyHint) return json({ error: "key is required" }, 400);
+    await cleanupExpiredDeviceRegistries(db, nowISO());
     const kh = await sha256(keyHint);
-    const row = await db.prepare("SELECT * FROM activation_keys WHERE key_hash=?").bind(kh).first();
+    const row = await db.prepare("SELECT * FROM activation_keys WHERE key_hash=? AND COALESCE(deleted,0)=0").bind(kh).first();
     if (!row) return json({ error: "Activation key not found" }, 404);
+    const liveStatus = Number(row.revoked) === 1
+      ? "REVOKED"
+      : Number(row.disabled) === 1
+        ? "DISABLED"
+        : Date.parse(row.expires_at) <= Date.now()
+          ? "EXPIRED"
+          : (row.status === "PROVISIONAL" ? "PROVISIONAL" : "ACTIVE");
+    const enrichedKey = {
+      ...row,
+      disabled: Number(row.disabled || 0),
+      revoked: Number(row.revoked || 0),
+      status: liveStatus
+    };
     const [devs, txs, ord] = await Promise.all([
       db.prepare("SELECT * FROM devices WHERE key_hash=? ORDER BY last_seen DESC").bind(kh).all(),
       db.prepare("SELECT * FROM key_transactions WHERE key_hash=? ORDER BY created_at DESC LIMIT 100").bind(kh).all(),
       db.prepare("SELECT id,payment_status,amount,currency,upi_txn_ref,created_at FROM payment_orders WHERE generated_key_hash=?").bind(kh).first()
     ]);
-    return json({ ok: true, key: row, devices: devs.results || [], transactions: txs.results || [], paymentOrder: ord || null });
+    return json({ ok: true, key: enrichedKey, devices: devs.results || [], transactions: txs.results || [], paymentOrder: ord || null });
   }
 
   if (path === "/api/admin/keys/update" && method === "POST") {
@@ -2204,7 +2349,9 @@ async function adminRoutes(req, env, db, path) {
     const customerName = b.customerName !== undefined ? str(b.customerName, 120) : (existing.customer_name || "");
     const nextStatus = Number(existing.revoked) === 1
       ? "REVOKED"
-      : (Date.parse(nextExpiry) > Date.now() ? "ACTIVE" : "EXPIRED");
+      : Number(existing.disabled) === 1
+        ? "DISABLED"
+        : (Date.parse(nextExpiry) > Date.now() ? (existing.status === "PROVISIONAL" ? "PROVISIONAL" : "ACTIVE") : "EXPIRED");
     const now = nowISO();
     await db.batch([
       db.prepare("UPDATE activation_keys SET max_devices=?, expires_at=?, customer_name=?, status=? WHERE key_hash=?")
@@ -2401,16 +2548,165 @@ async function adminRoutes(req, env, db, path) {
     }
   }
 
+  if (path === "/api/admin/keys/validity" && method === "POST") {
+    const key = str(b.key, 200);
+    if (!key) return json({ error: "Activation key is required" }, 400);
+    const hash = await sha256(key);
+    const existing = await db.prepare(
+      "SELECT * FROM activation_keys WHERE key_hash=? AND COALESCE(deleted,0)=0"
+    ).bind(hash).first();
+    if (!existing) return json({ error: "Activation key not found" }, 404);
+
+    const oldExpiryMs = Date.parse(existing.expires_at);
+    const nowMs = Date.now();
+    const now = new Date(nowMs).toISOString();
+
+    const modeRaw = str(b.mode, 30).toUpperCase();
+    let mode = modeRaw;
+    if (!mode) {
+      if (b.expiresAt !== undefined && b.expiresAt !== null && String(b.expiresAt).trim() !== "") {
+        mode = "CUSTOM_DATE";
+      } else if (Number(b.deltaDays) < 0) {
+        mode = "REDUCE_DAYS";
+      } else if (Number(b.deltaDays) > 0) {
+        mode = "ADD_DAYS";
+      }
+    }
+
+    let newExpiryMs;
+    let actionLabel = "";
+
+    if (mode === "ADD_DAYS") {
+      const days = b.days !== undefined ? Number(b.days) : Number(b.deltaDays);
+      if (!Number.isFinite(days) || days <= 0 || days > 36500) {
+        return json({ error: "Days to add must be between 1 and 36500" }, 400);
+      }
+      const baseMs = (Number.isFinite(oldExpiryMs) && oldExpiryMs > nowMs) ? oldExpiryMs : nowMs;
+      newExpiryMs = baseMs + Math.round(days * 86400000);
+      actionLabel = `Added ${days} day(s) to key validity`;
+    } else if (mode === "REDUCE_DAYS") {
+      const rawDays = b.days !== undefined ? Number(b.days) : Math.abs(Number(b.deltaDays));
+      if (!Number.isFinite(rawDays) || rawDays <= 0 || rawDays > 36500) {
+        return json({ error: "Days to reduce must be between 1 and 36500" }, 400);
+      }
+      const baseMs = Number.isFinite(oldExpiryMs) ? oldExpiryMs : nowMs;
+      newExpiryMs = baseMs - Math.round(rawDays * 86400000);
+      actionLabel = `Reduced ${rawDays} day(s) from key validity`;
+    } else if (mode === "CUSTOM_DATE") {
+      const rawExp = str(b.expiresAt, 80);
+      if (!rawExp) return json({ error: "Custom expiry date is required" }, 400);
+      const parsed = /^\d{4}-\d{2}-\d{2}$/.test(rawExp)
+        ? Date.parse(`${rawExp}T23:59:59.000Z`)
+        : Date.parse(rawExp);
+      if (!Number.isFinite(parsed)) {
+        return json({ error: "Invalid custom expiry date" }, 400);
+      }
+      newExpiryMs = parsed;
+      actionLabel = `Set custom expiry date (${new Date(newExpiryMs).toISOString()})`;
+    } else {
+      return json({ error: "mode must be ADD_DAYS, REDUCE_DAYS, or CUSTOM_DATE" }, 400);
+    }
+
+    const newExpiresAt = new Date(newExpiryMs).toISOString();
+    let nextStatus;
+    if (Number(existing.revoked) === 1) {
+      nextStatus = "REVOKED";
+    } else if (Number(existing.disabled) === 1) {
+      nextStatus = "DISABLED";
+    } else if (newExpiryMs <= nowMs) {
+      nextStatus = "EXPIRED";
+    } else if (existing.status === "PROVISIONAL") {
+      nextStatus = "PROVISIONAL";
+    } else {
+      nextStatus = "ACTIVE";
+    }
+
+    const customNote = str(b.note, 200);
+    const txNote = customNote ? `${actionLabel} — ${customNote}` : actionLabel;
+
+    await db.batch([
+      db.prepare(
+        "UPDATE activation_keys SET expires_at=?, status=?, last_reset_at=? WHERE key_hash=?"
+      ).bind(newExpiresAt, nextStatus, now, hash),
+      db.prepare(`
+        INSERT INTO key_transactions(
+          id,request_id,key_hash,key_hint,owner_id,actor_type,actor_id,action_type,
+          plan_id,plan_name,previous_duration_minutes,new_duration_minutes,
+          previous_paid_amount,plan_price,charged_amount,new_total_paid,
+          previous_expires_at,new_expires_at,balance_before,balance_after,note,created_at
+        ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+      `).bind(
+        crypto.randomUUID(),
+        str(b.requestId, 100) || crypto.randomUUID(),
+        hash,
+        existing.key_hint,
+        existing.owner_id,
+        "MAIN",
+        "MAIN",
+        "VALIDITY_EDIT",
+        existing.plan_id || "",
+        existing.plan_name || "",
+        Number(existing.duration_minutes || 0),
+        Number(existing.duration_minutes || 0),
+        Number(existing.paid_amount || 0),
+        Number(existing.paid_amount || 0),
+        0,
+        Number(existing.paid_amount || 0),
+        existing.expires_at,
+        newExpiresAt,
+        0,
+        0,
+        txNote,
+        now
+      ),
+      recordAdminActivityStmt(db, {
+        module: "ACTIVATION",
+        action: "EDIT_KEY_VALIDITY",
+        targetType: "KEY",
+        targetId: existing.key_hint,
+        summary: `${actionLabel} for ${existing.key_hint} (${existing.expires_at.slice(0, 10)} -> ${newExpiresAt.slice(0, 10)})`,
+        createdAt: now
+      })
+    ]);
+
+    return json({
+      ok: true,
+      key: existing.key_hint,
+      previousExpiresAt: existing.expires_at,
+      expiresAt: newExpiresAt,
+      status: nextStatus,
+      disabled: Number(existing.disabled) === 1,
+      revoked: Number(existing.revoked) === 1
+    });
+  }
+
   if (path === "/api/admin/keys/status" && method === "POST") {
-    if (!b.key || typeof b.revoked !== "boolean") {
-      return json({ error: "Key and revoked boolean are required" }, 400);
+    const key = str(b.key, 200);
+    const action = str(b.action, 20).toUpperCase();
+    if (!key) {
+      return json({ error: "Key is required" }, 400);
     }
 
-    if (!await setRevoked(db, str(b.key, 200), b.revoked)) {
-      return json({ error: "Activation key not found" }, 404);
+    if (action === "ENABLE" || b.disabled === false || b.revoked === false) {
+      const outcome = await setKeyDisabled(db, key, false, { note: str(b.note, 200) });
+      if (!outcome) return json({ error: "Activation key not found" }, 404);
+      return json({ ok: true, ...outcome });
     }
 
-    return json({ ok: true, revoked: b.revoked });
+    if (action === "DISABLE" || b.disabled === true) {
+      const outcome = await setKeyDisabled(db, key, true, { note: str(b.note, 200) });
+      if (!outcome) return json({ error: "Activation key not found" }, 404);
+      return json({ ok: true, ...outcome });
+    }
+
+    if (action === "REVOKE" || b.revoked === true) {
+      if (!await setRevoked(db, key, true)) {
+        return json({ error: "Activation key not found" }, 404);
+      }
+      return json({ ok: true, key, status: "REVOKED", revoked: true, disabled: false });
+    }
+
+    return json({ error: "Provide action (ENABLE, DISABLE, REVOKE) or disabled/revoked boolean" }, 400);
   }
 
   if (path === "/api/admin/keys/delete" && method === "POST") {
@@ -3460,7 +3756,7 @@ async function adminRoutes(req, env, db, path) {
   if (path === "/api/admin/subadmins" && method === "GET") {
     const r = await db.prepare(`SELECT s.id,s.username,s.balance,s.active,s.created_at,
       (SELECT COUNT(*) FROM activation_keys k WHERE k.owner_id=s.id) AS total_keys,
-      (SELECT COUNT(*) FROM activation_keys k WHERE k.owner_id=s.id AND k.revoked=0 AND k.expires_at>?) AS active_keys
+      (SELECT COUNT(*) FROM activation_keys k WHERE k.owner_id=s.id AND k.revoked=0 AND COALESCE(k.disabled,0)=0 AND k.expires_at>?) AS active_keys
       FROM subadmins s ORDER BY s.created_at DESC`)
       .bind(nowISO()).all();
 
@@ -4414,7 +4710,11 @@ async function adminRoutes(req, env, db, path) {
             db.prepare("DELETE FROM activation_keys WHERE key_hash=?").bind(hash)
           ]);
           if (Number(res[1]?.meta?.changes || 0) > 0) affected++;
-        } else if (action === "REJECT") {
+        } else if (action === "ENABLE") {
+          if (await setKeyDisabled(db, rawKey, false, { note: reason })) affected++;
+        } else if (action === "DISABLE") {
+          if (await setKeyDisabled(db, rawKey, true, { note: reason })) affected++;
+        } else if (action === "REJECT" || action === "REVOKE") {
           if (await setRevoked(db, rawKey, true)) affected++;
         }
       }
@@ -5019,7 +5319,7 @@ export default {
         }
         const hash = await sha256(key);
         const k = await db.prepare(`
-          SELECT key_hint, expires_at, revoked, status, plan_name, duration_days, activated_at
+          SELECT key_hint, expires_at, revoked, COALESCE(disabled,0) AS disabled, status, plan_name, duration_days, activated_at
           FROM activation_keys
           WHERE key_hash=? AND COALESCE(deleted,0)=0
         `).bind(hash).first();
@@ -5028,9 +5328,11 @@ export default {
         }
         const liveStatus = Number(k.revoked) === 1
           ? "REVOKED"
-          : Date.parse(k.expires_at) <= Date.now()
-            ? "EXPIRED"
-            : (k.status === "PROVISIONAL" ? "PROVISIONAL" : "ACTIVE");
+          : Number(k.disabled) === 1
+            ? "DISABLED"
+            : Date.parse(k.expires_at) <= Date.now()
+              ? "EXPIRED"
+              : (k.status === "PROVISIONAL" ? "PROVISIONAL" : "ACTIVE");
         return json({
           ok: true,
           keyHint: k.key_hint,
@@ -5882,7 +6184,7 @@ export default {
 
         if (!master) {
           const k = await db.prepare(
-            "SELECT expires_at,revoked,max_devices,duration_days,duration_minutes,paid_amount,activated_at,status FROM activation_keys WHERE key_hash=? AND COALESCE(deleted,0)=0"
+            "SELECT expires_at,revoked,COALESCE(disabled,0) AS disabled,max_devices,duration_days,duration_minutes,paid_amount,activated_at,status FROM activation_keys WHERE key_hash=? AND COALESCE(deleted,0)=0"
           ).bind(hash).first();
 
           if (!k) {
@@ -5891,6 +6193,10 @@ export default {
 
           if (Number(k.revoked) === 1) {
             return json({ ok: false, status: "REVOKED", error: "Activation key has been revoked" }, 403);
+          }
+
+          if (Number(k.disabled) === 1 || k.status === "DISABLED") {
+            return json({ ok: false, status: "DISABLED", error: "Activation key is disabled" }, 403);
           }
 
           const expiryTime = Date.parse(k.expires_at);

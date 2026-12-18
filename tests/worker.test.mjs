@@ -1668,4 +1668,182 @@ test("24. Admin Overview KPIs, Search/Pagination, Bulk Cancel/Soft-Delete/Restor
   assert.ok(logs.data.logs.length >= 1);
 });
 
+test("25. Activation Key Enable, Disable, and Reset / Edit Validity preserve key, customer, package, devices & history", async () => {
+  const sqlite = new DatabaseSync(":memory:");
+  const env = makeEnv(sqlite);
+  const adminToken = (await api(env, "/api/admin/login", {
+    method: "POST",
+    body: { password: env.ADMIN_PASSWORD }
+  })).data.token;
 
+  // 1. Generate a key with customer & package, activate on a device
+  const gen = await api(env, "/api/admin/keys/generate", {
+    method: "POST",
+    token: adminToken,
+    body: { planId: "plan_7d", maxDevices: 2, customerName: "AliceValidity", requestId: "val-gen-1" }
+  });
+  assert.equal(gen.status, 200);
+  const key = gen.data.key;
+  const origExpiryMs = Date.parse(gen.data.expiresAt);
+
+  const act1 = await api(env, "/api/activate", {
+    method: "POST",
+    body: { key, deviceId: "DEV-VAL-1", deviceName: "Pixel 9" }
+  });
+  assert.equal(act1.status, 200);
+  assert.equal(act1.data.status, "VALID");
+
+  // 2. Temporarily DISABLE key -> blocks activation & verification, preserves device association & expiry
+  const disRes = await api(env, "/api/admin/keys/status", {
+    method: "POST",
+    token: adminToken,
+    body: { key, action: "DISABLE", note: "Temporary pause" }
+  });
+  assert.equal(disRes.status, 200);
+  assert.equal(disRes.data.status, "DISABLED");
+  assert.equal(disRes.data.disabled, true);
+
+  const actWhileDisabled = await api(env, "/api/activate", {
+    method: "POST",
+    body: { key, deviceId: "DEV-VAL-1" }
+  });
+  assert.equal(actWhileDisabled.status, 403);
+  assert.equal(actWhileDisabled.data.status, "DISABLED");
+
+  const pubStatusDisabled = await api(env, `/api/keys/status?key=${encodeURIComponent(key)}`);
+  assert.equal(pubStatusDisabled.status, 200);
+  assert.equal(pubStatusDisabled.data.status, "DISABLED");
+
+  const detailDisabled = await api(env, `/api/admin/keys/detail?key=${encodeURIComponent(key)}`, { token: adminToken });
+  assert.equal(detailDisabled.status, 200);
+  assert.equal(detailDisabled.data.key.status, "DISABLED");
+  assert.equal(detailDisabled.data.devices.length, 1);
+  assert.equal(detailDisabled.data.devices[0].device_id, "DEV-VAL-1");
+
+  // 3. Re-ENABLE key -> restores ACTIVE and device still authenticates
+  const enRes = await api(env, "/api/admin/keys/status", {
+    method: "POST",
+    token: adminToken,
+    body: { key, action: "ENABLE" }
+  });
+  assert.equal(enRes.status, 200);
+  assert.equal(enRes.data.status, "ACTIVE");
+  assert.equal(enRes.data.disabled, false);
+
+  const actReenabled = await api(env, "/api/activate", {
+    method: "POST",
+    body: { key, deviceId: "DEV-VAL-1" }
+  });
+  assert.equal(actReenabled.status, 200);
+  assert.equal(actReenabled.data.status, "VALID");
+
+  // 4. Add days (+10 days) via /api/admin/keys/validity -> extends expiry & preserves key, customer, package, devices
+  const addDaysRes = await api(env, "/api/admin/keys/validity", {
+    method: "POST",
+    token: adminToken,
+    body: { key, mode: "ADD_DAYS", days: 10, note: "Bonus 10 days" }
+  });
+  assert.equal(addDaysRes.status, 200);
+  assert.equal(addDaysRes.data.key, key);
+  assert.equal(addDaysRes.data.status, "ACTIVE");
+  const afterAddMs = Date.parse(addDaysRes.data.expiresAt);
+  assert.ok(Math.abs((afterAddMs - origExpiryMs) - 10 * 86400000) < 2000);
+
+  // 5. Reduce days (-3 days) -> decreases validity cleanly
+  const redDaysRes = await api(env, "/api/admin/keys/validity", {
+    method: "POST",
+    token: adminToken,
+    body: { key, mode: "REDUCE_DAYS", days: 3, note: "Correction -3 days" }
+  });
+  assert.equal(redDaysRes.status, 200);
+  assert.equal(redDaysRes.data.status, "ACTIVE");
+  const afterReduceMs = Date.parse(redDaysRes.data.expiresAt);
+  assert.ok(Math.abs((afterAddMs - afterReduceMs) - 3 * 86400000) < 2000);
+
+  // 6. Set custom past expiry date -> transitions to EXPIRED & blocks /api/activate
+  const pastCustomIso = new Date(Date.now() - 3600000).toISOString();
+  const customPastRes = await api(env, "/api/admin/keys/validity", {
+    method: "POST",
+    token: adminToken,
+    body: { key, mode: "CUSTOM_DATE", expiresAt: pastCustomIso }
+  });
+  assert.equal(customPastRes.status, 200);
+  assert.equal(customPastRes.data.status, "EXPIRED");
+
+  const actExpired = await api(env, "/api/activate", {
+    method: "POST",
+    body: { key, deviceId: "DEV-VAL-2" }
+  });
+  assert.equal(actExpired.status, 403);
+  assert.equal(actExpired.data.status, "EXPIRED");
+
+  // 7. Set custom future expiry date -> restores ACTIVE without creating a new key
+  const futureCustomIso = new Date(Date.now() + 20 * 86400000).toISOString();
+  const customFutureRes = await api(env, "/api/admin/keys/validity", {
+    method: "POST",
+    token: adminToken,
+    body: { key, mode: "CUSTOM_DATE", expiresAt: futureCustomIso }
+  });
+  assert.equal(customFutureRes.status, 200);
+  assert.equal(customFutureRes.data.status, "ACTIVE");
+  assert.equal(customFutureRes.data.expiresAt, futureCustomIso);
+
+  const actRestored = await api(env, "/api/activate", {
+    method: "POST",
+    body: { key, deviceId: "DEV-VAL-1" }
+  });
+  assert.equal(actRestored.status, 200);
+  assert.equal(actRestored.data.status, "VALID");
+
+  // 8. Verify key metadata, device preservation, and history entries
+  const detailFinal = await api(env, `/api/admin/keys/detail?key=${encodeURIComponent(key)}`, { token: adminToken });
+  assert.equal(detailFinal.status, 200);
+  assert.equal(detailFinal.data.key.key_hint, key);
+  assert.equal(detailFinal.data.key.customer_name, "AliceValidity");
+  assert.equal(detailFinal.data.key.plan_id, "plan_7d");
+  assert.equal(detailFinal.data.key.expires_at, futureCustomIso);
+  assert.equal(detailFinal.data.devices.length, 1);
+  const actions = detailFinal.data.transactions.map(t => t.action_type);
+  assert.ok(actions.includes("DISABLE_KEY"));
+  assert.ok(actions.includes("ENABLE_KEY"));
+  assert.ok(actions.includes("VALIDITY_EDIT"));
+  assert.ok(actions.includes("PURCHASE"));
+
+  // 9. Disable an active key, then move its expiry to past while disabled, then re-enable -> must become EXPIRED per existing activation rules
+  await api(env, "/api/admin/keys/status", {
+    method: "POST",
+    token: adminToken,
+    body: { key, action: "DISABLE" }
+  });
+  const updPastWhileDis = await api(env, "/api/admin/keys/validity", {
+    method: "POST",
+    token: adminToken,
+    body: { key, mode: "CUSTOM_DATE", expiresAt: pastCustomIso }
+  });
+  assert.equal(updPastWhileDis.status, 200);
+  assert.equal(updPastWhileDis.data.status, "DISABLED");
+
+  const reEnableExpired = await api(env, "/api/admin/keys/status", {
+    method: "POST",
+    token: adminToken,
+    body: { key, action: "ENABLE" }
+  });
+  assert.equal(reEnableExpired.status, 200);
+  assert.equal(reEnableExpired.data.status, "EXPIRED");
+
+  const blockedAfterReenableExpired = await api(env, "/api/activate", {
+    method: "POST",
+    body: { key, deviceId: "DEV-VAL-1" }
+  });
+  assert.equal(blockedAfterReenableExpired.status, 403);
+  assert.equal(blockedAfterReenableExpired.data.status, "EXPIRED");
+
+  // 10. UI HTML exposes Enable, Disable, and Reset / Edit Validity controls
+  const htmlRes = await worker.fetch(new Request("https://worker.test/"), env);
+  const html = await htmlRes.text();
+  assert.ok(html.includes("Reset / Edit Validity"));
+  assert.ok(html.includes("Add Days (+)"));
+  assert.ok(html.includes("Reduce Days (-)"));
+  assert.ok(html.includes("Custom Expiry Date"));
+  assert.ok(html.includes("Save Validity Changes"));
+});
