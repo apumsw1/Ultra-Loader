@@ -708,21 +708,27 @@ function startPubCountdown(expiresAtIso){
 }
 
 function uploadPublicScreenshot(){
-  if(!pubCurrentOrder || !pubCurrentOrder.orderId){ alert("Create an order first."); return; }
+  const resultBox = $("pubResultBox");
+  if(!pubCurrentOrder || !pubCurrentOrder.orderId){
+    if(resultBox){ resultBox.classList.remove("hidden"); resultBox.innerHTML = "<div class='item'><span class='badge badge-warn'>ORDER REQUIRED</span><p class='msg'>Please create an order first.</p></div>"; }
+    return;
+  }
   const input = $("pubShotFile");
   const file = input && input.files && input.files[0];
-  if(!file){ alert("Please choose a payment screenshot file (JPG, JPEG, PNG, or WebP)."); return; }
+  if(!file){
+    if(resultBox){ resultBox.classList.remove("hidden"); resultBox.innerHTML = "<div class='item'><span class='badge badge-warn'>FILE REQUIRED</span><p class='msg'>Please choose a payment screenshot file (JPG, JPEG, PNG, or WebP).</p></div>"; }
+    return;
+  }
   const name = String(file.name || "").toLowerCase();
   if(!new RegExp("\\\\.(jpe?g|png|webp)$").test(name) && file.type && !new RegExp("^image/(jpeg|png|webp)$").test(file.type)){
-    alert("Only JPG, JPEG, PNG, or WebP screenshot files are accepted.");
+    if(resultBox){ resultBox.classList.remove("hidden"); resultBox.innerHTML = "<div class='item'><span class='badge badge-err'>INVALID FILE</span><p class='msg'>Only JPG, JPEG, PNG, or WebP screenshot files are accepted.</p></div>"; }
     return;
   }
   if(file.size > 1536 * 1024){
-    alert("Screenshot exceeds 1.5 MB limit.");
+    if(resultBox){ resultBox.classList.remove("hidden"); resultBox.innerHTML = "<div class='item'><span class='badge badge-err'>FILE TOO LARGE</span><p class='msg'>Screenshot exceeds 1.5 MB limit (" + fmtBytes(file.size) + "). Please upload a screenshot under 1.5 MB.</p></div>"; }
     return;
   }
   const btn = $("pubUploadBtn");
-  const resultBox = $("pubResultBox");
   const progWrap = $("pubUploadProgWrap");
   const progBar = $("pubUploadProgBar");
   if(btn) btn.disabled = true;
@@ -748,7 +754,10 @@ function uploadPublicScreenshot(){
     try{ d = JSON.parse(xhr.responseText || "{}"); }catch{ d = { error: "Invalid server response" }; }
     if(d && d.orderId) pubCurrentOrder = Object.assign({}, pubCurrentOrder, d);
     renderPublicOrderResult(d, xhr.status >= 200 && xhr.status < 300);
-    if(d && (d.verificationResult === "REVIEW REQUIRED" || d.paymentStatus === "Pending")){
+    if(btn && (xhr.status === 400 || xhr.status >= 500)){
+      btn.disabled = false;
+    }
+    if(d && (d.verificationResult === "REVIEW REQUIRED" || d.paymentStatus === "Pending" || d.paymentStatus === "Pending Review")){
       startPubStatusPoll();
     }
   };
@@ -1835,6 +1844,7 @@ async function openAiPaymentInspector(orderId){
     + "<div class='item'><b>Verification Status:</b> " + badgeFor(p.verificationResult) + " | <b>Order Status:</b> " + badgeFor(p.paymentStatus) + "<br>"
     + "<b>Bank Settlement:</b> " + (p.bankVerified ? "<span class='badge badge-ok'>Confirmed</span>" : "<span class='badge badge-warn'>AI Screenshot Only (Not Bank Confirmed)</span>") + "<br>"
     + "<b>Confidence:</b> " + (p.verificationConfidence || 0) + "% | <b>Manipulation Score:</b> " + (p.manipulationScore || 0) + "%<br>"
+    + "<b>AI Analyzer:</b> " + esc(ai.analyzerSource || "-") + (ai.analyzerDiagnostic ? " (" + esc(ai.analyzerDiagnostic) + ")" : "") + "<br>"
     + "<b>Forensics Indicators:</b> " + esc((ai.manipIndicators || []).join("; ") || "None detected") + "<br>"
     + "<b>Generated Key:</b> " + esc(p.generatedKeyHint || "None")
     + (p.generatedKeyHint ? " <button type='button' class='secondary' onclick=\\"copyKey('" + esc(p.generatedKeyHint) + "')\\">Copy</button>" : "")

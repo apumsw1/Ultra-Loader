@@ -5781,7 +5781,7 @@ export default {
         }
 
         const sysCfg = await getSystemSettings(db);
-        const { analyzerSource, parsed, forensics } = await analyzeScreenshotEvidence({
+        const { analyzerSource, analyzerDiagnostic, parsed, forensics } = await analyzeScreenshotEvidence({
           env,
           order,
           bytes: imageBytes,
@@ -5805,7 +5805,7 @@ export default {
                 ) VALUES(?,?,?,?,?,?,?,?,?,?,?)
               `).bind(
                 shotId, orderId, imageInfo.mimeType, imageInfo.byteSize, imageInfo.width, imageInfo.height,
-                fileSha256, imageB64, parsed.rawText, JSON.stringify({ analyzerSource, parsed, forensics }), now
+                fileSha256, imageB64, parsed.rawText, JSON.stringify({ analyzerSource, analyzerDiagnostic, parsed, forensics }), now
               ),
               db.prepare(`
                 UPDATE payment_orders
@@ -5840,6 +5840,8 @@ export default {
           parsed,
           forensics,
           nowMs,
+          analyzerSource,
+          analyzerDiagnostic,
           confidenceThreshold: sysCfg.ai_confidence_threshold,
           pastToleranceSec: sysCfg.payment_time_tolerance_sec
         });
@@ -5847,6 +5849,7 @@ export default {
         const imageB64 = bytesToBase64(imageBytes);
         const extractedSummary = {
           analyzerSource,
+          analyzerDiagnostic,
           status: parsed.status,
           detectedAmount: parsed.detectedAmount,
           receiverUpi: parsed.receiverUpi,

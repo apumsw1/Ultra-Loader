@@ -1961,3 +1961,90 @@ test("26. Centered Main Admin Dashboard UI, Direct Menu Cards, Back to Dashboard
   assert.equal(flashRes.status, 200);
 });
 
+test("27. Gemini Interactions API (gemini-helium) Vision OCR Parsing, Real UPI Formats, & Honest Missing-Provider Diagnostic", async () => {
+  const sqlite = new DatabaseSync(":memory:");
+  const env = makeEnv(sqlite);
+
+  // 1. Missing vision provider returns honest diagnostic (not "blurry") and issues ZERO key
+  const oNoProv = await api(env, "/api/payments/create", {
+    method: "POST",
+    body: { packageId: "plan_7d", deviceId: "DEV-NOPROV-1", paymentMethod: "PHONEPE", requestId: "noprov-1" }
+  });
+  const noProvRes = await uploadMultipart(env, {
+    orderId: oNoProv.data.orderId,
+    deviceId: "DEV-NOPROV-1",
+    screenshot: { bytes: makeMinimalPng(800, 1400, 91), name: "shot.png", type: "image/png" }
+  });
+  assert.equal(noProvRes.status, 422);
+  assert.equal(noProvRes.data.verificationResult, "REVIEW REQUIRED");
+  assert.equal(noProvRes.data.activationKey, null);
+  assert.ok(String(noProvRes.data.verificationReasons[0] || "").includes("vision service is not active"));
+
+  // 2. Gemini Interactions API with PhonePe time-before-date, string amount, wrapped UPI, string "false" flags & 0..1 confidence
+  const origFetch = globalThis.fetch;
+  let capturedUrl = "";
+  let capturedBody = null;
+  let capturedHeaders = null;
+  const now = new Date();
+  const months = ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"];
+  const hh24 = now.getUTCHours();
+  const ampm = hh24 >= 12 ? "pm" : "am";
+  const hh12 = hh24 % 12 || 12;
+  const phonePeStamp = `${hh12}:${String(now.getUTCMinutes()).padStart(2, "0")} ${ampm} on ${now.getUTCDate()} ${months[now.getUTCMonth()]} ${now.getUTCFullYear()}`;
+
+  globalThis.fetch = async (url, init) => {
+    capturedUrl = String(url);
+    capturedHeaders = init?.headers || {};
+    capturedBody = JSON.parse(String(init?.body || "{}"));
+    return new Response(JSON.stringify({
+      output_text: JSON.stringify({
+        status: "PAYMENT SUCCESSFUL",
+        amount: "₹200.00",
+        receiverUpi: "Ultra Loader (9339310095@ybl)",
+        payerInfo: "Rahul Sharma",
+        txnRef: "4192 8374 6599",
+        paymentDate: "",
+        paymentTime: "",
+        confidence: 0.94,
+        aiGenerated: "false",
+        edited: "false",
+        fontAnomaly: "false",
+        misalignedText: "false",
+        blurry: "false",
+        indicators: [],
+        rawText: `Transaction Successful\nPaid to Ultra Loader (9339310095@ybl)\n₹200.00\n${phonePeStamp}\nUTR: 4192 8374 6599`
+      })
+    }), { status: 200, headers: { "Content-Type": "application/json" } });
+  };
+
+  try {
+    env.GEMINI_API_KEY = "test-key-placeholder";
+    const oGem = await api(env, "/api/payments/create", {
+      method: "POST",
+      body: { packageId: "plan_7d", deviceId: "DEV-GEMINI-1", customerRef: "Rahul", paymentMethod: "PHONEPE", requestId: "gem-1" }
+    });
+    const gemRes = await uploadMultipart(env, {
+      orderId: oGem.data.orderId,
+      deviceId: "DEV-GEMINI-1",
+      screenshot: { bytes: makeMinimalPng(800, 1400, 92), name: "phonepe_real.png", type: "image/png" }
+    });
+
+    assert.equal(capturedUrl, "https://generativelanguage.googleapis.com/v1beta/interactions");
+    assert.equal(capturedHeaders["x-goog-api-key"], "test-key-placeholder");
+    assert.equal(capturedHeaders["User-Agent"], "aistudio-build");
+    assert.equal(capturedBody.model, "gemini-helium");
+    assert.equal(capturedBody.store, false);
+    assert.equal(capturedBody.response_format?.mime_type, "application/json");
+
+    assert.equal(gemRes.status, 200);
+    assert.equal(gemRes.data.paymentStatus, "Successful");
+    assert.equal(gemRes.data.verificationResult, "SCREENSHOT_VERIFIED");
+    assert.equal(gemRes.data.bankVerified, false);
+    assert.equal(gemRes.data.upiTxnRef, "419283746599");
+    assert.equal(gemRes.data.keyStatus, "ACTIVE");
+    assert.ok(gemRes.data.activationKey.startsWith("UL-"));
+    assert.ok(gemRes.data.verificationConfidence >= 90);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});

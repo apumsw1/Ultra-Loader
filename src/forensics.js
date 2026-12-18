@@ -262,57 +262,122 @@ export function parsePaymentTimestampFromStrings(text, explicitDate = "", explic
   }
 
   const monthMap = { jan: 0, feb: 1, mar: 2, apr: 3, may: 4, jun: 5, jul: 6, aug: 7, sep: 8, oct: 9, nov: 10, dec: 11 };
-  const namedMonth = combined.match(/\b(\d{1,2})\s+(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\s+(20\d{2})(?:[\s,]+at|\s*,|\s+)(\d{1,2}):(\d{2})(?::(\d{2}))?\s*(AM|PM)?\b/i);
-  if (namedMonth) {
-    const day = Number(namedMonth[1]);
-    const month = monthMap[namedMonth[2].slice(0, 3).toLowerCase()];
-    const year = Number(namedMonth[3]);
-    let hour = Number(namedMonth[4]);
-    const min = Number(namedMonth[5]);
-    const sec = Number(namedMonth[6] || 0);
-    const ampm = (namedMonth[7] || "").toUpperCase();
+
+  const buildAmPmResult = (year, monthIdx, day, rawHour, minStr, secStr, rawAmPm, dateLabel) => {
+    let hour = Number(rawHour);
+    const min = Number(minStr);
+    const sec = Number(secStr || 0);
+    const ampm = String(rawAmPm || "").toUpperCase();
     if (ampm === "PM" && hour < 12) hour += 12;
     if (ampm === "AM" && hour === 12) hour = 0;
-    const utcMs = Date.UTC(year, month, day, hour, min, sec);
+    const utcMs = Date.UTC(Number(year), monthIdx, Number(day), hour, min, sec);
     const istMs = utcMs - 330 * 60000;
     return {
       ms: utcMs,
       altIstMs: istMs,
       iso: new Date(utcMs).toISOString(),
-      dateLabel: `${day} ${namedMonth[2]} ${year}`,
-      timeLabel: `${String(namedMonth[4]).padStart(2, "0")}:${namedMonth[5]}${ampm ? " " + ampm : ""}`
+      dateLabel,
+      timeLabel: `${String(rawHour).padStart(2, "0")}:${minStr}${ampm ? " " + ampm : ""}`
     };
+  };
+
+  // PhonePe format: "02:20 pm on 18 Dec 2026" or "14:20 on 18 Dec 2026"
+  const timeBeforeDate = combined.match(/\b(\d{1,2}):(\d{2})(?::(\d{2}))?\s*(AM|PM)?\s+(?:on\s+)?(\d{1,2})\s+(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*[\s,]+(20\d{2})\b/i);
+  if (timeBeforeDate) {
+    return buildAmPmResult(
+      timeBeforeDate[7],
+      monthMap[timeBeforeDate[6].slice(0, 3).toLowerCase()],
+      timeBeforeDate[5],
+      timeBeforeDate[1],
+      timeBeforeDate[2],
+      timeBeforeDate[3],
+      timeBeforeDate[4],
+      `${timeBeforeDate[5]} ${timeBeforeDate[6]} ${timeBeforeDate[7]}`
+    );
   }
 
-  const slashDate = combined.match(/\b(\d{1,2})[\/\-](\d{1,2})[\/\-](20\d{2})[\s,]+(\d{1,2}):(\d{2})(?::(\d{2}))?\s*(AM|PM)?\b/i);
+  // Standard Indian format: "18 Dec 2026, 02:20 PM" or "18 Dec 2026 at 14:20"
+  const namedMonth = combined.match(/\b(\d{1,2})\s+(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*[\s,]+(20\d{2})(?:[\s,]+at|\s*,|\s+)(\d{1,2}):(\d{2})(?::(\d{2}))?\s*(AM|PM)?\b/i);
+  if (namedMonth) {
+    return buildAmPmResult(
+      namedMonth[3],
+      monthMap[namedMonth[2].slice(0, 3).toLowerCase()],
+      namedMonth[1],
+      namedMonth[4],
+      namedMonth[5],
+      namedMonth[6],
+      namedMonth[7],
+      `${namedMonth[1]} ${namedMonth[2]} ${namedMonth[3]}`
+    );
+  }
+
+  // Month-first format: "Dec 18, 2026 at 2:20 PM" or "Dec 18 2026, 14:20"
+  const monthFirst = combined.match(/\b(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\s+(\d{1,2})[\s,]+(20\d{2})(?:[\s,]+at|\s*,|\s+)(\d{1,2}):(\d{2})(?::(\d{2}))?\s*(AM|PM)?\b/i);
+  if (monthFirst) {
+    return buildAmPmResult(
+      monthFirst[3],
+      monthMap[monthFirst[1].slice(0, 3).toLowerCase()],
+      monthFirst[2],
+      monthFirst[4],
+      monthFirst[5],
+      monthFirst[6],
+      monthFirst[7],
+      `${monthFirst[2]} ${monthFirst[1]} ${monthFirst[3]}`
+    );
+  }
+
+  // Numeric slash/dash date: "18/12/2026 14:20" or "18-12-2026, 02:20 PM"
+  const slashDate = combined.match(/\b(\d{1,2})[\/\-](\d{1,2})[\/\-](20\d{2})(?:[\s,]+at|\s*,|\s+)(\d{1,2}):(\d{2})(?::(\d{2}))?\s*(AM|PM)?\b/i);
   if (slashDate) {
-    const day = Number(slashDate[1]);
-    const month = Number(slashDate[2]) - 1;
-    const year = Number(slashDate[3]);
-    let hour = Number(slashDate[4]);
-    const min = Number(slashDate[5]);
-    const sec = Number(slashDate[6] || 0);
-    const ampm = (slashDate[7] || "").toUpperCase();
-    if (ampm === "PM" && hour < 12) hour += 12;
-    if (ampm === "AM" && hour === 12) hour = 0;
-    const utcMs = Date.UTC(year, month, day, hour, min, sec);
-    const istMs = utcMs - 330 * 60000;
-    return {
-      ms: utcMs,
-      altIstMs: istMs,
-      iso: new Date(utcMs).toISOString(),
-      dateLabel: `${slashDate[1]}/${slashDate[2]}/${slashDate[3]}`,
-      timeLabel: `${String(slashDate[4]).padStart(2, "0")}:${slashDate[5]}${ampm ? " " + ampm : ""}`
-    };
+    return buildAmPmResult(
+      slashDate[3],
+      Number(slashDate[2]) - 1,
+      slashDate[1],
+      slashDate[4],
+      slashDate[5],
+      slashDate[6],
+      slashDate[7],
+      `${slashDate[1]}/${slashDate[2]}/${slashDate[3]}`
+    );
   }
 
   return null;
+}
+
+function toStrictBool(val) {
+  if (typeof val === "boolean") return val;
+  if (typeof val === "number") return val !== 0;
+  if (typeof val === "string") {
+    const s = val.trim().toLowerCase();
+    return s === "true" || s === "yes" || s === "1";
+  }
+  return false;
+}
+
+function parseNumericAmount(val) {
+  if (typeof val === "number") return Number.isFinite(val) ? val : NaN;
+  if (typeof val === "string") {
+    const cleaned = val.replace(/(?:₹|rs\.?|inr|\$|usd|,|\s)+/gi, "").trim();
+    if (!cleaned) return NaN;
+    const num = Number(cleaned);
+    return Number.isFinite(num) ? num : NaN;
+  }
+  return NaN;
 }
 
 export function parseUpiReceiptText(rawText, structured = {}, orderId = "") {
   const text = String(rawText || "");
 
   let status = cleanStr(structured.status || "", 40).toUpperCase();
+  if (status) {
+    if (/\b(FAILED|DECLINED|REJECTED|CANCELLED|CANCELED|UNSUCCESSFUL|ERROR)\b/i.test(status)) {
+      status = "FAILED";
+    } else if (/\b(PENDING|PROCESSING|IN\s+PROGRESS)\b/i.test(status)) {
+      status = "PENDING";
+    } else if (/\b(SUCCESS|SUCCESSFUL|COMPLETED|PAID|MONEY\s+SENT|DONE)\b/i.test(status)) {
+      status = "SUCCESS";
+    }
+  }
   if (!status) {
     if (/\b(failed|declined|rejected|cancelled|canceled|unsuccessful|error|pending|processing|in\s+progress)\b/i.test(text)) {
       const m = text.match(/\b(failed|declined|rejected|cancelled|canceled|unsuccessful|pending|processing)\b/i);
@@ -320,13 +385,9 @@ export function parseUpiReceiptText(rawText, structured = {}, orderId = "") {
     } else if (/\b(payment\s+successful|transaction\s+successful|paid\s+successfully|completed|success|successful|money\s+sent)\b/i.test(text)) {
       status = "SUCCESS";
     }
-  } else if (["COMPLETED", "SUCCESSFUL", "PAID"].includes(status)) {
-    status = "SUCCESS";
   }
 
-  let detectedAmount = structured.amount !== undefined && structured.amount !== null && structured.amount !== ""
-    ? Number(structured.amount)
-    : NaN;
+  let detectedAmount = parseNumericAmount(structured.amount);
   const amountCandidates = [];
   if (Number.isFinite(detectedAmount)) amountCandidates.push(detectedAmount);
   const amtRegex = /(?:₹|rs\.?|inr|\$|usd|amount\s*[:\-]?\s*(?:₹|rs\.?|inr|\$)?)\s*([0-9][0-9,]*(?:\.[0-9]{1,2})?)/gi;
@@ -341,18 +402,23 @@ export function parseUpiReceiptText(rawText, structured = {}, orderId = "") {
 
   const upiMatches = text.match(/[a-zA-Z0-9._-]{2,}@[a-zA-Z0-9.-]{2,}/g) || [];
   const normalizedUpis = [...new Set(upiMatches.map(u => u.toLowerCase()))];
-  const receiverUpi = cleanStr(structured.receiverUpi || structured.receiver || "", 120).toLowerCase()
-    || (normalizedUpis.includes(OWNER_UPI_ID.toLowerCase()) ? OWNER_UPI_ID.toLowerCase() : (normalizedUpis[0] || ""));
+  const rawStructuredReceiver = cleanStr(structured.receiverUpi || structured.receiver || "", 160).toLowerCase();
+  const extractedReceiverMatch = rawStructuredReceiver.match(/[a-zA-Z0-9._-]{2,}@[a-zA-Z0-9.-]{2,}/);
+  const receiverUpi = extractedReceiverMatch
+    ? extractedReceiverMatch[0].toLowerCase()
+    : (normalizedUpis.includes(OWNER_UPI_ID.toLowerCase()) ? OWNER_UPI_ID.toLowerCase() : (normalizedUpis[0] || ""));
 
   const payerInfo = cleanStr(structured.payerInfo || structured.payer || "", 160);
 
-  let txnRef = cleanStr(structured.txnRef || structured.upiTxnRef || structured.utr || structured.transactionId || "", 80);
+  let txnRef = cleanStr(structured.txnRef || structured.upiTxnRef || structured.utr || structured.transactionId || "", 80)
+    .replace(/\s+/g, "");
+  if (txnRef === orderId) txnRef = "";
   if (!txnRef) {
-    const utrMatch = text.match(/(?:utr|upi\s*(?:transaction\s*)?(?:ref(?:erence)?|id)|transaction\s*id|txn\s*(?:id|ref)|ref(?:erence)?\s*(?:no|id|#))\s*[:\-]?\s*([A-Za-z0-9]{8,35})/i)
+    const utrMatch = text.match(/(?:utr|upi\s*(?:transaction\s*)?(?:ref(?:erence)?|id)|transaction\s*id|txn\s*(?:id|ref)|ref(?:erence)?\s*(?:no\.?|id|#))\s*[:\-]?\s*([A-Za-z0-9]{8,35})/i)
       || text.match(/\b([T][0-9]{12,28})\b/)
       || text.match(/\b([0-9]{12})\b/);
     if (utrMatch && utrMatch[1] && utrMatch[1] !== orderId) {
-      txnRef = utrMatch[1];
+      txnRef = utrMatch[1].replace(/\s+/g, "");
     }
   }
 
@@ -363,11 +429,16 @@ export function parseUpiReceiptText(rawText, structured = {}, orderId = "") {
     cleanStr(structured.paymentTimestamp || "", 80)
   );
 
-  const aiGenerated = Boolean(structured.aiGenerated) || AI_GEN_REGEX.test(text);
-  const edited = Boolean(structured.edited || structured.manipulated) || Boolean(structured.fontAnomaly) || Boolean(structured.misalignedText);
-  const uncertain = Boolean(structured.blurry || structured.uncertain);
-  const ocrConfidence = Number.isFinite(Number(structured.confidence))
-    ? Math.max(0, Math.min(100, Number(structured.confidence)))
+  const aiGenerated = toStrictBool(structured.aiGenerated) || AI_GEN_REGEX.test(text);
+  const edited = toStrictBool(structured.edited) || toStrictBool(structured.manipulated) || toStrictBool(structured.fontAnomaly) || toStrictBool(structured.misalignedText);
+  const uncertain = toStrictBool(structured.blurry) || toStrictBool(structured.uncertain);
+
+  let rawConf = Number(structured.confidence);
+  if (Number.isFinite(rawConf) && rawConf > 0 && rawConf <= 1) {
+    rawConf = rawConf * 100;
+  }
+  const ocrConfidence = Number.isFinite(rawConf) && rawConf >= 0
+    ? Math.max(0, Math.min(100, rawConf))
     : (status === "SUCCESS" && txnRef && Number.isFinite(detectedAmount) ? 92 : 0);
 
   return {
@@ -381,10 +452,10 @@ export function parseUpiReceiptText(rawText, structured = {}, orderId = "") {
     parsedTime,
     aiGenerated,
     edited,
-    fontAnomaly: Boolean(structured.fontAnomaly),
-    misalignedText: Boolean(structured.misalignedText),
-    compressionAnomaly: Boolean(structured.compressionAnomaly),
-    clonedRegion: Boolean(structured.clonedRegion),
+    fontAnomaly: toStrictBool(structured.fontAnomaly),
+    misalignedText: toStrictBool(structured.misalignedText),
+    compressionAnomaly: toStrictBool(structured.compressionAnomaly),
+    clonedRegion: toStrictBool(structured.clonedRegion),
     uncertain,
     ocrConfidence,
     notes: Array.isArray(structured.indicators) ? structured.indicators.map(String) : [],
@@ -392,8 +463,53 @@ export function parseUpiReceiptText(rawText, structured = {}, orderId = "") {
   };
 }
 
+const GEMINI_RECEIPT_SCHEMA = {
+  type: "object",
+  properties: {
+    status: { type: "string", description: "Payment status: SUCCESS, FAILED, PENDING, or UNKNOWN" },
+    amount: { type: "number", description: "Numeric transaction amount paid, or 0 if unreadable" },
+    receiverUpi: { type: "string", description: "Receiver UPI ID handle visible on receipt (e.g. name@ybl)" },
+    payerInfo: { type: "string", description: "Payer name, bank, or UPI handle if visible" },
+    txnRef: { type: "string", description: "UPI Transaction ID or 12-digit UTR reference number" },
+    paymentDate: { type: "string", description: "Transaction date visible on receipt" },
+    paymentTime: { type: "string", description: "Transaction time visible on receipt" },
+    confidence: { type: "number", description: "OCR & authenticity confidence score from 0 to 100" },
+    aiGenerated: { type: "boolean", description: "True if screenshot looks AI-generated or synthetic" },
+    edited: { type: "boolean", description: "True if screenshot text or amount appears manually edited" },
+    fontAnomaly: { type: "boolean", description: "True if font mismatch is visible across fields" },
+    misalignedText: { type: "boolean", description: "True if text baselines look misaligned or pasted" },
+    blurry: { type: "boolean", description: "True if critical receipt details are blurry or unreadable" },
+    indicators: { type: "array", items: { type: "string" }, description: "Short list of forensic findings" },
+    rawText: { type: "string", description: "Verbatim text extracted from the screenshot" }
+  },
+  required: ["status", "amount", "receiverUpi", "txnRef", "paymentDate", "paymentTime", "confidence", "aiGenerated", "edited", "blurry", "rawText"]
+};
+
+function extractInteractionText(gData) {
+  if (typeof gData?.output_text === "string" && gData.output_text.trim()) {
+    return gData.output_text.trim();
+  }
+  if (Array.isArray(gData?.steps)) {
+    const out = [];
+    for (const step of gData.steps) {
+      if (step?.type !== "model_output") continue;
+      if (typeof step.text === "string") out.push(step.text);
+      else if (Array.isArray(step.content)) {
+        for (const c of step.content) {
+          if (c?.type === "text" && typeof c.text === "string") out.push(c.text);
+        }
+      }
+    }
+    if (out.length) return out.join("\n").trim();
+  }
+  return String(
+    (gData?.candidates?.[0]?.content?.parts || []).map(p => p?.text || "").join("\n")
+  ).trim();
+}
+
 export async function analyzeScreenshotEvidence({ env, order, bytes, imageInfo, clientOcrText }) {
   let analyzerSource = "NONE";
+  let analyzerDiagnostic = "";
   let rawText = "";
   let structured = {};
   const forensics = analyzeImageForensics(bytes, imageInfo);
@@ -408,39 +524,41 @@ export async function analyzeScreenshotEvidence({ env, order, bytes, imageInfo, 
       structured = res;
     }
   } else if (env?.GEMINI_API_KEY) {
+    const model = cleanStr(env.GEMINI_VISION_MODEL || "gemini-helium", 80);
+    const prompt = [
+      "Analyze this UPI payment screenshot strictly for OCR extraction and authenticity forensics.",
+      `Expected receiver UPI ID is ${OWNER_UPI_ID}; expected order amount is ${order.currency} ${order.amount}.`,
+      "Extract exact status, numeric amount, receiver UPI ID, payer info, UTR/transaction ID, date, time, confidence (0-100), and verbatim rawText.",
+      "Flag aiGenerated, edited, fontAnomaly, misalignedText, or blurry truthfully if pixels look forged, blurry, or reconstructed."
+    ].join("\n");
+    const imgB64 = bytesToBase64(bytes);
+
     try {
       analyzerSource = "GEMINI_VISION";
-      const model = cleanStr(env.GEMINI_VISION_MODEL || "gemini-2.5-flash", 80);
-      const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(env.GEMINI_API_KEY)}`;
-      const prompt = [
-        "Analyze this UPI payment screenshot strictly for OCR extraction and authenticity forensics.",
-        `Expected receiver UPI ID is ${OWNER_UPI_ID}; expected order amount is ${order.currency} ${order.amount}.`,
-        "Return ONLY valid JSON with these exact keys:",
-        '{"status":"SUCCESS|FAILED|PENDING|UNKNOWN","amount":number_or_null,"receiverUpi":"string","payerInfo":"string","txnRef":"string","paymentDate":"string","paymentTime":"string","confidence":0_to_100,"aiGenerated":boolean,"edited":boolean,"fontAnomaly":boolean,"misalignedText":boolean,"blurry":boolean,"indicators":["string"],"rawText":"verbatim OCR text"}',
-        "Flag aiGenerated, edited, fontAnomaly, misalignedText, or blurry truthfully if pixels look forged, blurry, or reconstructed."
-      ].join("\n");
-      const resp = await fetch(endpoint, {
+      const resp = await fetch("https://generativelanguage.googleapis.com/v1beta/interactions", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: {
+          "Content-Type": "application/json",
+          "x-goog-api-key": env.GEMINI_API_KEY,
+          "User-Agent": "aistudio-build"
+        },
         body: JSON.stringify({
-          contents: [{
-            role: "user",
-            parts: [
-              { text: prompt },
-              { inline_data: { mime_type: imageInfo.mimeType, data: bytesToBase64(bytes) } }
-            ]
-          }],
-          generationConfig: {
-            temperature: 0.1,
-            responseMimeType: "application/json"
+          model,
+          input: [
+            { type: "image", mime_type: imageInfo.mimeType, data: imgB64 },
+            { type: "text", text: prompt }
+          ],
+          store: false,
+          response_format: {
+            type: "text",
+            mime_type: "application/json",
+            schema: GEMINI_RECEIPT_SCHEMA
           }
         })
       });
       if (resp.ok) {
         const gData = await resp.json();
-        const responseText = String(
-          (gData?.candidates?.[0]?.content?.parts || []).map(p => p?.text || "").join("\n")
-        );
+        const responseText = extractInteractionText(gData);
         rawText = responseText;
         const jsonMatch = responseText.match(/\{[\s\S]*\}/);
         if (jsonMatch) {
@@ -448,10 +566,47 @@ export async function analyzeScreenshotEvidence({ env, order, bytes, imageInfo, 
           if (structured.rawText) rawText = String(structured.rawText);
         }
       } else {
-        analyzerSource = "GEMINI_VISION_HTTP_ERROR";
+        analyzerDiagnostic = `INTERACTIONS_HTTP_${resp.status}`;
+        // Optional fallback to generateContent only when a custom model rejects /interactions
+        const gcResp = await fetch(
+          `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`,
+          {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              "x-goog-api-key": env.GEMINI_API_KEY,
+              "User-Agent": "aistudio-build"
+            },
+            body: JSON.stringify({
+              contents: [{
+                role: "user",
+                parts: [
+                  { text: prompt },
+                  { inline_data: { mime_type: imageInfo.mimeType, data: imgB64 } }
+                ]
+              }],
+              generationConfig: { responseMimeType: "application/json" }
+            })
+          }
+        );
+        if (gcResp.ok) {
+          const gcData = await gcResp.json();
+          const responseText = extractInteractionText(gcData);
+          rawText = responseText;
+          const jsonMatch = responseText.match(/\{[\s\S]*\}/);
+          if (jsonMatch) {
+            structured = JSON.parse(jsonMatch[0]);
+            if (structured.rawText) rawText = String(structured.rawText);
+          }
+          analyzerDiagnostic = "";
+        } else {
+          analyzerSource = "GEMINI_VISION_ERROR";
+          analyzerDiagnostic = `HTTP_${resp.status}_FALLBACK_${gcResp.status}`;
+        }
       }
-    } catch {
-      analyzerSource = "GEMINI_VISION_FALLBACK";
+    } catch (e) {
+      analyzerSource = "GEMINI_VISION_ERROR";
+      analyzerDiagnostic = cleanStr(e?.message || "NETWORK_ERROR", 120);
     }
   } else if (env?.AI && typeof env.AI.run === "function") {
     try {
@@ -466,26 +621,31 @@ export async function analyzeScreenshotEvidence({ env, order, bytes, imageInfo, 
         const jsonMatch = responseText.match(/\{[\s\S]*\}/);
         if (jsonMatch) structured = JSON.parse(jsonMatch[0]);
       } catch {}
-    } catch {
-      analyzerSource = "WORKERS_AI_FALLBACK";
+    } catch (e) {
+      analyzerSource = "WORKERS_AI_ERROR";
+      analyzerDiagnostic = cleanStr(e?.message || "WORKERS_AI_FAILED", 120);
     }
+  } else {
+    analyzerDiagnostic = "NO_VISION_PROVIDER_CONFIGURED";
   }
 
   if (!rawText && env?.ALLOW_PNG_TEXT_CHUNKS === "true" && imageInfo.mimeType === "image/png") {
     const chunkText = extractPngTextChunks(bytes);
     if (chunkText) {
       analyzerSource = "PNG_TEXT_CHUNK";
+      analyzerDiagnostic = "";
       rawText = chunkText;
     }
   }
 
   if (!rawText && clientOcrText) {
     analyzerSource = "CLIENT_OCR";
+    analyzerDiagnostic = "";
     rawText = String(clientOcrText);
   }
 
   const parsed = parseUpiReceiptText(rawText, structured, order.id);
-  return { analyzerSource, parsed, forensics };
+  return { analyzerSource, analyzerDiagnostic, parsed, forensics };
 }
 
 export function evaluateVerificationChecks({
@@ -493,6 +653,8 @@ export function evaluateVerificationChecks({
   parsed,
   forensics,
   nowMs,
+  analyzerSource = "",
+  analyzerDiagnostic = "",
   confidenceThreshold = DEFAULT_AI_CONFIDENCE_THRESHOLD,
   pastToleranceSec = DEFAULT_TIME_TOLERANCE_SEC
 }) {
@@ -527,6 +689,11 @@ export function evaluateVerificationChecks({
 
   // Unreadable / blurry / missing OCR extraction (without manipulation flags) -> REVIEW REQUIRED
   if (!hardRejection && !parsed.rawText && !parsed.status && !parsed.txnRef && !Number.isFinite(parsed.detectedAmount)) {
+    const unavailableReason = analyzerDiagnostic === "NO_VISION_PROVIDER_CONFIGURED" || analyzerSource === "NONE"
+      ? "Automatic AI screenshot verification is currently unavailable because the server AI vision service is not active. Your screenshot has been saved and queued for manual review."
+      : analyzerSource.endsWith("_ERROR")
+        ? `Automatic AI vision check encountered a service error (${analyzerDiagnostic || analyzerSource}). Your screenshot has been saved and queued for manual review.`
+        : "Screenshot details could not be automatically extracted (blurry, unreadable, or OCR unavailable). Queued for Main Admin manual verification.";
     return {
       approved: false,
       hardRejection: false,
@@ -534,8 +701,8 @@ export function evaluateVerificationChecks({
       verificationConfidence: 15,
       manipulationScore,
       timestampComparison: { consistent: false, note: "Unreadable screenshot timestamp" },
-      aiAnalysis: { forensics, manipIndicators, extracted: parsed },
-      reasons: ["Screenshot details could not be automatically extracted (blurry, unreadable, or OCR unavailable). Queued for Main Admin manual verification."]
+      aiAnalysis: { analyzerSource, analyzerDiagnostic, forensics, manipIndicators, extracted: parsed },
+      reasons: [unavailableReason]
     };
   }
 
