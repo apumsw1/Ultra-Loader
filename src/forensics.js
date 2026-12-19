@@ -21,6 +21,10 @@ export async function sha256Bytes(bytes) {
     .join("");
 }
 
+export async function sha256(strInput) {
+  return sha256Bytes(new TextEncoder().encode(String(strInput ?? "")));
+}
+
 export function bytesToBase64(bytes) {
   const chunkSize = 0x8000;
   let binary = "";

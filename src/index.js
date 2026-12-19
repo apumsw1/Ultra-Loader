@@ -586,7 +586,7 @@ async function init(db) {
     amount INTEGER NOT NULL,
     currency TEXT NOT NULL DEFAULT 'INR',
     payment_method TEXT NOT NULL,
-    recipient_upi TEXT NOT NULL DEFAULT '9339310095@ybl',
+    recipient_upi TEXT NOT NULL DEFAULT '8116598478-2@ybl',
     verification_mode TEXT NOT NULL DEFAULT 'UPI_ADMIN_CONFIRM',
     payment_status TEXT NOT NULL DEFAULT 'Pending',
     activation_status TEXT NOT NULL DEFAULT 'Pending',
@@ -774,8 +774,8 @@ async function init(db) {
   await ensureColumn(db, "subadmins", "date_of_birth", "TEXT NOT NULL DEFAULT ''");
   await ensureColumn(db, "subadmins", "country", "TEXT NOT NULL DEFAULT ''");
   await ensureColumn(db, "subadmins", "location", "TEXT NOT NULL DEFAULT ''");
-  await ensureColumn(db, "subadmins", "approval_status", "TEXT NOT NULL DEFAULT 'PENDING'");
-  await ensureColumn(db, "subadmins", "account_status", "TEXT NOT NULL DEFAULT 'PENDING'");
+  await ensureColumn(db, "subadmins", "approval_status", "TEXT NOT NULL DEFAULT 'APPROVED'");
+  await ensureColumn(db, "subadmins", "account_status", "TEXT NOT NULL DEFAULT 'ACTIVE'");
   await ensureColumn(db, "subadmins", "applicant_submission_status", "TEXT NOT NULL DEFAULT 'PENDING'");
   await ensureColumn(db, "subadmins", "applicant_confirmed_at", "TEXT NOT NULL DEFAULT ''");
   await ensureColumn(db, "subadmins", "approved_at", "TEXT NOT NULL DEFAULT ''");
@@ -1533,10 +1533,13 @@ async function subOnly(req, env, db) {
   if (p?.role !== "subadmin" || !p.subadminId) return null;
 
   const a = await db.prepare(
-    "SELECT id,username,balance,active FROM subadmins WHERE id=?"
+    "SELECT id,username,balance,active,approval_status,account_status FROM subadmins WHERE id=?"
   ).bind(p.subadminId).first();
 
-  return a?.active ? { ...p, account: a } : null;
+  if (!a || !a.active) return null;
+  if (a.approval_status && a.approval_status !== "APPROVED") return null;
+  if (a.account_status && a.account_status !== "ACTIVE") return null;
+  return { ...p, account: a };
 }
 
 async function adminLogin(req, env) {
@@ -3900,9 +3903,13 @@ async function adminRoutes(req, env, db, path) {
   }
 
   if (path === "/api/admin/subadmins" && method === "GET") {
-    const r = await db.prepare(`SELECT s.id,s.username,s.balance,s.active,s.created_at,
-      (SELECT COUNT(*) FROM activation_keys k WHERE k.owner_id=s.id) AS total_keys,
-      (SELECT COUNT(*) FROM activation_keys k WHERE k.owner_id=s.id AND k.revoked=0 AND COALESCE(k.disabled,0)=0 AND k.expires_at>?) AS active_keys
+    const r = await db.prepare(`SELECT s.id,s.username,s.first_name,s.last_name,
+      s.mobile_number,s.mobile_country_code,s.whatsapp_number,s.whatsapp_country_code,
+      s.mobile_verification_status,s.whatsapp_verification_status,
+      s.country,s.location,s.approval_status,s.account_status,
+      s.balance,s.active,s.created_at,s.updated_at,
+      (SELECT COUNT(*) FROM activation_keys k WHERE k.owner_id=s.id AND COALESCE(k.deleted,0)=0) AS total_keys,
+      (SELECT COUNT(*) FROM activation_keys k WHERE k.owner_id=s.id AND COALESCE(k.deleted,0)=0 AND k.revoked=0 AND COALESCE(k.disabled,0)=0 AND k.expires_at>?) AS active_keys
       FROM subadmins s ORDER BY s.created_at DESC`)
       .bind(nowISO()).all();
 
@@ -3927,8 +3934,8 @@ async function adminRoutes(req, env, db, path) {
 
     try {
       await db.prepare(
-        "INSERT INTO subadmins(id,username,password_hash,salt,balance,active,created_at,updated_at) VALUES(?,?,?,?,?,1,?,?)"
-      ).bind(id, username, hash, salt, 0, t, t).run();
+        "INSERT INTO subadmins(id,username,password_hash,salt,balance,active,approval_status,account_status,approved_at,created_at,updated_at) VALUES(?,?,?,?,?,1,'APPROVED','ACTIVE',?,?,?)"
+      ).bind(id, username, hash, salt, 0, t, t, t).run();
     } catch (error) {
       const detail = String(error?.message || error);
 
@@ -3942,7 +3949,7 @@ async function adminRoutes(req, env, db, path) {
       }, 500);
     }
 
-    return json({ ok: true, id, username, balance: 0 });
+    return json({ ok: true, id, username, balance: 0, approvalStatus: "APPROVED", accountStatus: "ACTIVE" });
   }
 
   if (path === "/api/admin/subadmins/balance" && method === "POST") {
@@ -4945,17 +4952,50 @@ async function adminRoutes(req, env, db, path) {
 async function subRoutes(req, env, db, path) {
   if (path === "/api/subadmin/login" && req.method === "POST") {
     const b = await readBody(req);
-    const username = str(b.username, 40);
+    const username = str(b.username, 50);
     const password = String(b.password || "");
+    const ip = str((req.headers.get("CF-Connecting-IP") || req.headers.get("X-Forwarded-For") || "").split(",")[0], 80);
+    const ua = str(req.headers.get("User-Agent") || "", 240);
+    const now = nowISO();
 
     const a = await db.prepare(
-      "SELECT * FROM subadmins WHERE username=?"
+      "SELECT * FROM subadmins WHERE LOWER(username)=LOWER(?)"
     ).bind(username).first();
 
-    if (!a || !a.active ||
-        !await passwordHash(password, a.salt).then(h => h === a.password_hash)) {
+    const passOk = a && await passwordHash(password, a.salt).then(h => h === a.password_hash);
+    if (!a || !passOk) {
+      if (a) {
+        await db.prepare(
+          "INSERT INTO subadmin_login_history(id,subadmin_id,username,ip_address,user_agent,status,created_at) VALUES(?,?,?,?,?,'FAILED',?)"
+        ).bind(crypto.randomUUID(), a.id, a.username, ip, ua, now).run();
+      }
       return json({ error: "Invalid username or password" }, 401);
     }
+
+    if (a.approval_status === "PENDING") {
+      await db.prepare(
+        "INSERT INTO subadmin_login_history(id,subadmin_id,username,ip_address,user_agent,status,created_at) VALUES(?,?,?,?,?,'BLOCKED_PENDING',?)"
+      ).bind(crypto.randomUUID(), a.id, a.username, ip, ua, now).run();
+      return json({ error: "Your Sub Admin application is PENDING Main Admin approval." }, 403);
+    }
+
+    if (a.approval_status === "REJECTED" || a.account_status === "REJECTED") {
+      await db.prepare(
+        "INSERT INTO subadmin_login_history(id,subadmin_id,username,ip_address,user_agent,status,created_at) VALUES(?,?,?,?,?,'BLOCKED_REJECTED',?)"
+      ).bind(crypto.randomUUID(), a.id, a.username, ip, ua, now).run();
+      return json({ error: `Your Sub Admin application was rejected.${a.rejection_reason ? " Reason: " + a.rejection_reason : ""}` }, 403);
+    }
+
+    if (!a.active || a.account_status === "SUSPENDED") {
+      await db.prepare(
+        "INSERT INTO subadmin_login_history(id,subadmin_id,username,ip_address,user_agent,status,created_at) VALUES(?,?,?,?,?,'BLOCKED_SUSPENDED',?)"
+      ).bind(crypto.randomUUID(), a.id, a.username, ip, ua, now).run();
+      return json({ error: "Your Sub Admin account is currently suspended or disabled." }, 403);
+    }
+
+    await db.prepare(
+      "INSERT INTO subadmin_login_history(id,subadmin_id,username,ip_address,user_agent,status,created_at) VALUES(?,?,?,?,?,'SUCCESS',?)"
+    ).bind(crypto.randomUUID(), a.id, a.username, ip, ua, now).run();
 
     return json({
       ok: true,
@@ -5375,11 +5415,12 @@ export default {
       await init(db);
 
       if (path.startsWith("/api/public/") || path.startsWith("/api/subadmin/signup/") || path.startsWith("/api/subadmin/username/") || path.startsWith("/api/subadmin/application/")) {
-        const res = await handleSubadminSignupApi(request, env, db, path, json);
+        const maybeAdmin = await auth(request, env);
+        const res = await handleSubadminSignupApi(request, env, db, path, json, maybeAdmin);
         if (res) return res;
       }
 
-      if (path.startsWith("/api/admin/subadmins/") || path === "/api/admin/settings/whatsapp-group") {
+      if (path.startsWith("/api/admin/subadmins/") || path === "/api/admin/settings/whatsapp-group" || path === "/api/admin/settings/server-domain") {
         const authPayload = await auth(request, env);
         if (!authPayload || authPayload.role !== "admin") {
           return json({ error: "Unauthorized admin access" }, 401);

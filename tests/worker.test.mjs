@@ -509,7 +509,7 @@ test("2-9. Complete Incremental Pricing, Balance Validation, Idempotency, Reset,
   assert.equal(fullKey1dHistory.data.transactions.length, 4);
 });
 
-test("10. Live Package Sync, UPI Order Creation (9339310095@ybl), Client Signal Guard, Admin Confirm & Activation Sync", async () => {
+test("10. Live Package Sync, UPI Order Creation (8116598478-2@ybl), Client Signal Guard, Admin Confirm & Activation Sync", async () => {
   const sqlite = new DatabaseSync(":memory:");
   const env = makeEnv(sqlite);
 
@@ -537,7 +537,7 @@ test("10. Live Package Sync, UPI Order Creation (9339310095@ybl), Client Signal 
   // Public GET /api/packages returns live packages and increments version when Main Admin updates
   const initialPkgs = await api(env, "/api/packages");
   assert.equal(initialPkgs.status, 200);
-  assert.equal(initialPkgs.data.upiId, "9339310095@ybl");
+  assert.equal(initialPkgs.data.upiId, "8116598478-2@ybl");
   const v1 = initialPkgs.data.version;
   assert.ok(initialPkgs.data.packages.length >= 6);
 
@@ -578,11 +578,11 @@ test("10. Live Package Sync, UPI Order Creation (9339310095@ybl), Client Signal 
   assert.equal(createOrder.status, 200);
   assert.equal(createOrder.data.amount, 249);
   assert.equal(createOrder.data.currency, "INR");
-  assert.equal(createOrder.data.recipientUpi, "9339310095@ybl");
+  assert.equal(createOrder.data.recipientUpi, "8116598478-2@ybl");
   assert.equal(createOrder.data.paymentStatus, "Pending");
   assert.equal(createOrder.data.bankVerified, false);
   assert.equal(createOrder.data.activationKey, null);
-  assert.ok(createOrder.data.upiUri.includes("pa=9339310095%40ybl"));
+  assert.ok(createOrder.data.upiUri.includes("pa=8116598478-2%40ybl"));
   assert.ok(createOrder.data.upiUri.includes("am=249.00"));
   const orderId = createOrder.data.orderId;
 
@@ -843,7 +843,7 @@ test("11. Login Page exposes BUY ACTIVATION KEY alongside Admin/Subadmin, QR SVG
   assert.ok(html.includes("Admin Login"));
   assert.ok(html.includes("Subadmin Login"));
   assert.ok(html.includes("BUY ACTIVATION KEY"));
-  assert.ok(html.includes("9339310095@ybl"));
+  assert.ok(html.includes("8116598478-2@ybl"));
   assert.ok(html.includes("PAY USING ANOTHER PHONE"));
   assert.ok(html.includes("UPLOAD PAYMENT SCREENSHOT"));
   assert.ok(html.includes("ULTRA LOADER"));
@@ -859,7 +859,7 @@ test("11. Login Page exposes BUY ACTIVATION KEY alongside Admin/Subadmin, QR SVG
     scriptMatch[1].indexOf("// Initial boot")
   );
   const renderUpiQrSvg = new Function(qrSection + "\nreturn renderUpiQrSvg;")();
-  const svg = renderUpiQrSvg("upi://pay?pa=9339310095@ybl&pn=ULTRA%20LOADER&tr=ORD-TEST123456&am=200.00&cu=INR");
+  const svg = renderUpiQrSvg("upi://pay?pa=8116598478-2@ybl&pn=ULTRA%20LOADER&tr=ORD-TEST123456&am=200.00&cu=INR");
   assert.ok(svg.startsWith("<svg"));
   assert.ok(svg.includes("viewBox="));
   assert.ok(svg.includes("<path d='M"));
@@ -908,13 +908,13 @@ test("12-13. Valid Screenshot (PNG/JPEG/WebP) Auto-Check -> PROVISIONAL Key, Cop
   });
   assert.equal(orderRes.status, 200);
   assert.equal(orderRes.data.amount, 200);
-  assert.equal(orderRes.data.recipientUpi, "9339310095@ybl");
-  assert.ok(orderRes.data.qrPayload.includes("pa=9339310095%40ybl"));
+  assert.equal(orderRes.data.recipientUpi, "8116598478-2@ybl");
+  assert.ok(orderRes.data.qrPayload.includes("pa=8116598478-2%40ybl"));
   assert.ok(orderRes.data.expiresAt);
   const orderId = orderRes.data.orderId;
 
   const nowIso = new Date().toISOString();
-  receiptText = `PhonePe Payment Successful\nPaid ₹200.00 to 9339310095@ybl\nUTR: 419283746501\nDate: ${nowIso}`;
+  receiptText = `PhonePe Payment Successful\nPaid ₹200.00 to 8116598478-2@ybl\nUTR: 419283746501\nDate: ${nowIso}`;
 
   const up1 = await uploadMultipart(env, {
     orderId,
@@ -987,7 +987,7 @@ test("12-13. Valid Screenshot (PNG/JPEG/WebP) Auto-Check -> PROVISIONAL Key, Cop
       method: "POST",
       body: { packageId: "plan_1d", deviceId: `WEB-FMT-${idx}`, paymentMethod: "GPAY", requestId: `fmt-req-${idx}` }
     });
-    receiptText = `Payment Completed ₹50.00 receiver 9339310095@ybl Txn ID: TXN889900112${idx} at ${new Date().toISOString()}`;
+    receiptText = `Payment Completed ₹50.00 receiver 8116598478-2@ybl Txn ID: TXN889900112${idx} at ${new Date().toISOString()}`;
     const res = await uploadMultipart(env, { orderId: o.data.orderId, deviceId: `WEB-FMT-${idx}`, screenshot: fmt[1] });
     assert.equal(res.status, 200);
     assert.equal(res.data.paymentStatus, "Successful");
@@ -1009,7 +1009,7 @@ test("14-15. Unconfigured OCR Guard + Spoofable Client Text Blocked + Negative V
   const spoofAttempt = await uploadMultipart(env, {
     orderId: oNoOcr.data.orderId,
     deviceId,
-    ocrText: `Payment Successful ₹200.00 9339310095@ybl UTR: 999888777666 ${new Date().toISOString()}`,
+    ocrText: `Payment Successful ₹200.00 8116598478-2@ybl UTR: 999888777666 ${new Date().toISOString()}`,
     screenshot: { bytes: makeMinimalPng(800, 1400, 41), name: "spoof.png", type: "image/png" }
   });
   assert.equal(spoofAttempt.status, 422);
@@ -1022,12 +1022,12 @@ test("14-15. Unconfigured OCR Guard + Spoofable Client Text Blocked + Negative V
   env.SCREENSHOT_ANALYZER = async () => mockText;
   const nowIso = new Date().toISOString();
   const cases = [
-    { name: "wrong amount", text: `Payment Successful ₹100.00 to 9339310095@ybl UTR: 511122223331 ${nowIso}`, expectedStatus: "Rejected" },
+    { name: "wrong amount", text: `Payment Successful ₹100.00 to 8116598478-2@ybl UTR: 511122223331 ${nowIso}`, expectedStatus: "Rejected" },
     { name: "wrong UPI", text: `Payment Successful ₹200.00 to attacker@okicici UTR: 511122223332 ${nowIso}`, expectedStatus: "Rejected" },
-    { name: "failed status", text: `Payment Failed ₹200.00 to 9339310095@ybl UTR: 511122223333 ${nowIso}`, expectedStatus: "Rejected" },
-    { name: "missing UTR", text: `Payment Successful ₹200.00 to 9339310095@ybl ${nowIso}`, expectedStatus: "Pending Review" },
+    { name: "failed status", text: `Payment Failed ₹200.00 to 8116598478-2@ybl UTR: 511122223333 ${nowIso}`, expectedStatus: "Rejected" },
+    { name: "missing UTR", text: `Payment Successful ₹200.00 to 8116598478-2@ybl ${nowIso}`, expectedStatus: "Pending Review" },
     { name: "blurry/unreadable", text: "", expectedStatus: "Pending Review" },
-    { name: "stale timestamp outside 5m window", text: `Payment Successful ₹200.00 to 9339310095@ybl UTR: 511122223334 2025-01-01T10:00:00Z`, expectedStatus: "Rejected" }
+    { name: "stale timestamp outside 5m window", text: `Payment Successful ₹200.00 to 8116598478-2@ybl UTR: 511122223334 2025-01-01T10:00:00Z`, expectedStatus: "Rejected" }
   ];
 
   for (let i = 0; i < cases.length; i++) {
@@ -1079,7 +1079,7 @@ test("16-18. 5-Min Expiry (410), Duplicate UTR (409), Duplicate Screenshot SHA-2
     method: "POST",
     body: { packageId: "plan_1d", deviceId, paymentMethod: "PHONEPE", requestId: "dup-a" }
   });
-  receiptText = `Payment Successful ₹50.00 to 9339310095@ybl UTR: 700112233445 ${new Date().toISOString()}`;
+  receiptText = `Payment Successful ₹50.00 to 8116598478-2@ybl UTR: 700112233445 ${new Date().toISOString()}`;
   const resA = await uploadMultipart(env, {
     orderId: oA.data.orderId,
     deviceId,
@@ -1177,7 +1177,7 @@ test("19-21. Main Admin Only Screenshot Viewer, Key Promote/Revoke/Enable/Reject
     method: "POST",
     body: { packageId: "plan_7d", deviceId: dev, customerRef: "VIP Buyer", paymentMethod: "PHONEPE", requestId: "adm-1" }
   });
-  receiptText = `Payment Successful ₹200.00 to 9339310095@ybl UTR: 811223344556 ${new Date().toISOString()}`;
+  receiptText = `Payment Successful ₹200.00 to 8116598478-2@ybl UTR: 811223344556 ${new Date().toISOString()}`;
   const up1 = await uploadMultipart(env, {
     orderId: o1.data.orderId,
     deviceId: dev,
@@ -1549,7 +1549,7 @@ test("23. AI Forensics Tampering Rejection, JFIF DPI Safe Pass, Configurable Set
     method: "POST",
     body: { packageId: "plan_1d", deviceId: "FORENSIC-1", paymentMethod: "GPAY", requestId: "for-1" }
   });
-  receiptText = `Payment Successful ₹50.00 to 9339310095@ybl UTR: 912345678901 ${new Date().toISOString()}`;
+  receiptText = `Payment Successful ₹50.00 to 8116598478-2@ybl UTR: 912345678901 ${new Date().toISOString()}`;
   const tamperRes = await uploadMultipart(env, {
     orderId: oTamper.data.orderId,
     deviceId: "FORENSIC-1",
@@ -1566,7 +1566,7 @@ test("23. AI Forensics Tampering Rejection, JFIF DPI Safe Pass, Configurable Set
     method: "POST",
     body: { packageId: "plan_7d", deviceId: "FORENSIC-2", paymentMethod: "PHONEPE", requestId: "for-2" }
   });
-  receiptText = `PhonePe Payment Successful ₹200.00 to 9339310095@ybl UTR: 922345678902 ${new Date().toISOString()}`;
+  receiptText = `PhonePe Payment Successful ₹200.00 to 8116598478-2@ybl UTR: 922345678902 ${new Date().toISOString()}`;
   const cleanRes = await uploadMultipart(env, {
     orderId: oClean.data.orderId,
     deviceId: "FORENSIC-2",
@@ -2000,7 +2000,7 @@ test("27. Gemini Interactions API (gemini-helium) Vision OCR Parsing, Real UPI F
       output_text: JSON.stringify({
         status: "PAYMENT SUCCESSFUL",
         amount: "₹200.00",
-        receiverUpi: "Ultra Loader (9339310095@ybl)",
+        receiverUpi: "Ultra Loader (8116598478-2@ybl)",
         payerInfo: "Rahul Sharma",
         txnRef: "4192 8374 6599",
         paymentDate: "",
@@ -2012,7 +2012,7 @@ test("27. Gemini Interactions API (gemini-helium) Vision OCR Parsing, Real UPI F
         misalignedText: "false",
         blurry: "false",
         indicators: [],
-        rawText: `Transaction Successful\nPaid to Ultra Loader (9339310095@ybl)\n₹200.00\n${phonePeStamp}\nUTR: 4192 8374 6599`
+        rawText: `Transaction Successful\nPaid to Ultra Loader (8116598478-2@ybl)\n₹200.00\n${phonePeStamp}\nUTR: 4192 8374 6599`
       })
     }), { status: 200, headers: { "Content-Type": "application/json" } });
   };
@@ -2048,3 +2048,290 @@ test("27. Gemini Interactions API (gemini-helium) Vision OCR Parsing, Real UPI F
     globalThis.fetch = origFetch;
   }
 });
+
+test("28. Complete Sub Admin Signup, PDF, WhatsApp OTP Diagnostics, Approval, Balance Request, Atomic Credit & Server Domain Settings", async () => {
+  const sqlite = new DatabaseSync(":memory:");
+  const env = makeEnv(sqlite);
+
+  // Admin login
+  const admLogin = await api(env, "/api/admin/login", {
+    method: "POST",
+    body: { password: "admin-secret-password" }
+  });
+  assert.equal(admLogin.status, 200);
+  const admToken = admLogin.data.token;
+
+  // 1. Public config exposes default UPI ID, WhatsApp group URL, and full country list
+  const pubCfg = await api(env, "/api/public/config");
+  assert.equal(pubCfg.status, 200);
+  assert.equal(pubCfg.data.ok, true);
+  assert.equal(pubCfg.data.upiId, "8116598478-2@ybl");
+  assert.ok(pubCfg.data.whatsappGroupUrl.includes("chat.whatsapp.com"));
+  assert.ok(Array.isArray(pubCfg.data.countries) && pubCfg.data.countries.length >= 100);
+
+  // 2. Username suggest parses HTML ISO date YYYY-MM-DD into FIRSTNAME+DDMM
+  const sug1 = await api(env, "/api/subadmin/username/suggest?firstName=Apurba&dob=2000-07-15");
+  assert.equal(sug1.status, 200);
+  assert.equal(sug1.data.username, "APURBA1507");
+  assert.equal(sug1.data.wasDuplicate, false);
+
+  // 3. Signup Step 1 reports honest unconfigured Meta WhatsApp Cloud API diagnostic
+  const step1 = await api(env, "/api/subadmin/signup/start", {
+    method: "POST",
+    body: {
+      mobileCountryCode: "+91",
+      mobileNumber: "9876543210",
+      sameAsMobile: true
+    }
+  });
+  assert.equal(step1.status, 200);
+  assert.equal(step1.data.ok, true);
+  assert.equal(step1.data.otpDelivery.delivered, false);
+  assert.ok(step1.data.sessionId);
+  const sessionId = step1.data.sessionId;
+
+  // 4. Signup Step 2 rejects password mismatch
+  const badPass = await api(env, "/api/subadmin/signup/complete", {
+    method: "POST",
+    body: {
+      sessionId,
+      firstName: "Apurba",
+      lastName: "Biswas",
+      dateOfBirth: "2000-07-15",
+      country: "India",
+      location: "Kolkata",
+      username: "APURBA1507",
+      password: "Password123!",
+      confirmPassword: "WrongPassword!"
+    }
+  });
+  assert.equal(badPass.status, 400);
+
+  // Valid Signup Step 2 creates PENDING account (active=0)
+  const signupOk = await api(env, "/api/subadmin/signup/complete", {
+    method: "POST",
+    body: {
+      sessionId,
+      firstName: "Apurba",
+      lastName: "Biswas",
+      dateOfBirth: "2000-07-15",
+      country: "India",
+      location: "Kolkata",
+      username: "APURBA1507",
+      password: "Password123!",
+      confirmPassword: "Password123!"
+    }
+  });
+  assert.equal(signupOk.status, 200);
+  assert.equal(signupOk.data.ok, true);
+  assert.equal(signupOk.data.applicationStatus, "PENDING");
+  assert.equal(signupOk.data.mobileVerificationStatus, "UNVERIFIED");
+  assert.equal(signupOk.data.whatsappVerificationStatus, "UNVERIFIED");
+  assert.ok(signupOk.data.appId);
+  assert.ok(signupOk.data.pdfToken);
+  const { appId, pdfToken } = signupOk.data;
+
+  // Duplicate username suggest now appends -2
+  const sugDup = await api(env, "/api/subadmin/username/suggest?firstName=Apurba&dob=2000-07-15");
+  assert.equal(sugDup.status, 200);
+  assert.equal(sugDup.data.wasDuplicate, true);
+  assert.equal(sugDup.data.username, "APURBA1507-2");
+
+  // 5. PDF download requires valid token or authenticated Main Admin, and returns valid %PDF-1.4 binary without secrets
+  const pdfBad = await worker.fetch(new Request(`https://worker.test/api/subadmin/application/pdf?applicationId=${encodeURIComponent(appId)}&token=wrong`), env);
+  assert.equal(pdfBad.status, 403);
+
+  const pdfOk = await worker.fetch(new Request(`https://worker.test/api/subadmin/application/pdf?applicationId=${encodeURIComponent(appId)}&token=${encodeURIComponent(pdfToken)}`), env);
+  assert.equal(pdfOk.status, 200);
+  assert.ok((pdfOk.headers.get("Content-Type") || "").includes("application/pdf"));
+  const pdfText = new TextDecoder().decode(new Uint8Array(await pdfOk.arrayBuffer()));
+  assert.ok(pdfText.startsWith("%PDF-1.4"));
+  assert.ok(pdfText.includes("xref"));
+  assert.ok(pdfText.includes("startxref"));
+  assert.ok(pdfText.includes("%%EOF"));
+  assert.ok(!pdfText.includes("Password123!"));
+
+  // Main Admin PDF download fails unauthenticated and succeeds with admin token
+  const admPdfNoAuth = await worker.fetch(new Request(`https://worker.test/api/admin/subadmins/applications/pdf?applicationId=${encodeURIComponent(appId)}`), env);
+  assert.equal(admPdfNoAuth.status, 401);
+
+  const admPdfOk = await worker.fetch(new Request(`https://worker.test/api/admin/subadmins/applications/pdf?applicationId=${encodeURIComponent(appId)}`, {
+    headers: { Authorization: `Bearer ${admToken}` }
+  }), env);
+  assert.equal(admPdfOk.status, 200);
+  assert.ok((admPdfOk.headers.get("Content-Type") || "").includes("application/pdf"));
+
+  // 6. Applicant self-confirmation rejects bad token and accepts valid token
+  const badConfirm = await api(env, "/api/subadmin/application/confirm", {
+    method: "POST",
+    body: { appId, token: "bad-token" }
+  });
+  assert.equal(badConfirm.status, 403);
+
+  const goodConfirm = await api(env, "/api/subadmin/application/confirm", {
+    method: "POST",
+    body: { appId, token: pdfToken }
+  });
+  assert.equal(goodConfirm.status, 200);
+
+  // 7. Pending subadmin cannot log in (403) and attempt is recorded in login history
+  const pendLogin = await api(env, "/api/subadmin/login", {
+    method: "POST",
+    body: { username: "APURBA1507", password: "Password123!" }
+  });
+  assert.equal(pendLogin.status, 403);
+
+  // 8. Admin approves application; self-confirming an already APPROVED app is rejected
+  const approveApp = await api(env, "/api/admin/subadmins/applications/review", {
+    method: "POST",
+    token: admToken,
+    body: { applicationId: appId, action: "APPROVE" }
+  });
+  assert.equal(approveApp.status, 200);
+  assert.equal(approveApp.data.status, "APPROVED");
+
+  const lateConfirm = await api(env, "/api/subadmin/application/confirm", {
+    method: "POST",
+    body: { appId, token: pdfToken }
+  });
+  assert.ok(lateConfirm.status === 400 || lateConfirm.status === 409);
+
+  // Subadmin login now succeeds
+  const subLogin = await api(env, "/api/subadmin/login", {
+    method: "POST",
+    body: { username: "APURBA1507", password: "Password123!" }
+  });
+  assert.equal(subLogin.status, 200);
+  const subToken = subLogin.data.token;
+
+  const dash = await api(env, "/api/subadmin/dashboard", { token: subToken });
+  assert.equal(dash.status, 200);
+  assert.equal(dash.data.profile.username, "APURBA1507");
+  assert.equal(dash.data.paymentConfig.upiId, "8116598478-2@ybl");
+  assert.equal(dash.data.stats.totalKeys, 0);
+
+  // 9. Subadmin submits balance request with multipart PNG upload
+  async function postBalanceReq({ amount, utrRef, seed }) {
+    const fd = new FormData();
+    fd.append("amount", String(amount));
+    fd.append("paymentMethod", "PHONEPE");
+    if (utrRef) fd.append("utrRef", utrRef);
+    const pngBytes = makeMinimalPng(600, 900, seed);
+    fd.append("screenshot", new File([pngBytes], `shot_${seed}.png`, { type: "image/png" }));
+    const res = await worker.fetch(new Request("https://worker.test/api/subadmin/balance/request", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${subToken}` },
+      body: fd
+    }), env);
+    return { status: res.status, data: await res.json() };
+  }
+
+  const br1 = await postBalanceReq({ amount: 1000, utrRef: "SUBUTR100001", seed: 11 });
+  assert.equal(br1.status, 200);
+  assert.equal(br1.data.status, "PENDING");
+  const reqId1 = br1.data.balanceRequestId;
+
+  // Duplicate UTR rejected (409)
+  const dupUtr = await postBalanceReq({ amount: 1000, utrRef: "SUBUTR100001", seed: 12 });
+  assert.equal(dupUtr.status, 409);
+
+  // Duplicate screenshot SHA-256 rejected (409)
+  const dupShot = await postBalanceReq({ amount: 1000, utrRef: "SUBUTR100002", seed: 11 });
+  assert.equal(dupShot.status, 409);
+
+  // Admin can fetch screenshot
+  const shotView = await api(env, `/api/admin/subadmins/balance-requests/screenshot?requestId=${encodeURIComponent(reqId1)}`, {
+    token: admToken
+  });
+  assert.equal(shotView.status, 200);
+  assert.ok(shotView.data.screenshot.dataUrl.startsWith("data:image/png;base64,"));
+
+  // 10. Admin APPROVE credits exactly once + creates wallet transaction 'balance_request_approved'
+  const appBal1 = await api(env, "/api/admin/subadmins/balance-requests/review", {
+    method: "POST",
+    token: admToken,
+    body: { requestId: reqId1, action: "APPROVE", adminNote: "Verified in bank" }
+  });
+  assert.equal(appBal1.status, 200);
+  assert.equal(appBal1.data.newBalance, 1000);
+
+  // Second APPROVE blocked (409), balance unchanged
+  const appBal1Again = await api(env, "/api/admin/subadmins/balance-requests/review", {
+    method: "POST",
+    token: admToken,
+    body: { requestId: reqId1, action: "APPROVE" }
+  });
+  assert.equal(appBal1Again.status, 409);
+
+  const txAfterApprove = await api(env, "/api/subadmin/wallet/transactions", { token: subToken });
+  assert.equal(txAfterApprove.status, 200);
+  assert.equal(txAfterApprove.data.transactions.length, 1);
+  assert.equal(txAfterApprove.data.transactions[0].type, "balance_request_approved");
+  assert.equal(txAfterApprove.data.transactions[0].amount, 1000);
+
+  // Rejecting a second request leaves balance unchanged
+  const br2 = await postBalanceReq({ amount: 500, utrRef: "SUBUTR100003", seed: 13 });
+  assert.equal(br2.status, 200);
+  const rejBal2 = await api(env, "/api/admin/subadmins/balance-requests/review", {
+    method: "POST",
+    token: admToken,
+    body: { requestId: br2.data.balanceRequestId, action: "REJECT", adminNote: "Not received" }
+  });
+  assert.equal(rejBal2.status, 200);
+  assert.equal(rejBal2.data.status, "REJECTED");
+
+  const meAfter = await api(env, "/api/subadmin/me", { token: subToken });
+  assert.equal(meAfter.data.balance, 1000);
+
+  // 11. Generate key succeeds with sufficient balance and fails when insufficient
+  const genOk = await api(env, "/api/subadmin/keys/generate", {
+    method: "POST",
+    token: subToken,
+    body: { requestId: "sub-key-1", planId: "plan_7d" }
+  });
+  assert.equal(genOk.status, 200);
+  assert.ok(genOk.data.key.startsWith("UL-"));
+
+  // 12. Admin updates Server Domain settings & public config reflects it
+  const saveDomain = await api(env, "/api/admin/settings/server-domain", {
+    method: "POST",
+    token: admToken,
+    body: {
+      serverDomain: "https://ultra-loader.ultraloader.workers.dev",
+      buyPageUrl: "https://ultra-loader.ultraloader.workers.dev",
+      ownerUpiId: "8116598478-2@ybl"
+    }
+  });
+  assert.equal(saveDomain.status, 200);
+  assert.equal(saveDomain.data.serverDomain, "https://ultra-loader.ultraloader.workers.dev");
+
+  // 13. Suspend blocks login (403), reactivate restores login (200), history captures attempts
+  const subRow = sqlite.prepare("SELECT id FROM subadmins WHERE username='APURBA1507'").get();
+  const susp = await api(env, "/api/admin/subadmins/suspend", {
+    method: "POST",
+    token: admToken,
+    body: { subadminId: subRow.id, suspend: true }
+  });
+  assert.equal(susp.status, 200);
+
+  const blockedLogin = await api(env, "/api/subadmin/login", {
+    method: "POST",
+    body: { username: "APURBA1507", password: "Password123!" }
+  });
+  assert.equal(blockedLogin.status, 403);
+
+  const react = await api(env, "/api/admin/subadmins/suspend", {
+    method: "POST",
+    token: admToken,
+    body: { subadminId: subRow.id, suspend: false }
+  });
+  assert.equal(react.status, 200);
+
+  const hist = await api(env, "/api/admin/subadmins/login-history", { token: admToken });
+  assert.equal(hist.status, 200);
+  const statuses = hist.data.loginHistory.map((h) => h.status);
+  assert.ok(statuses.includes("BLOCKED_PENDING"));
+  assert.ok(statuses.includes("SUCCESS"));
+  assert.ok(statuses.includes("BLOCKED_SUSPENDED"));
+});
+

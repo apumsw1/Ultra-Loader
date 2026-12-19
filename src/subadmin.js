@@ -1,9 +1,32 @@
-import { cleanStr, sha256, bytesToBase64, base64ToBytes } from "./forensics.js";
+import {
+  OWNER_UPI_ID,
+  MAX_SCREENSHOT_BYTES,
+  cleanStr,
+  sha256,
+  sha256Bytes,
+  bytesToBase64,
+  base64ToBytes,
+  inspectImageBytes
+} from "./forensics.js";
 import { generateSubAdminApplicationPdf } from "./pdf.js";
 import { sendWhatsAppOtp } from "./whatsapp.js";
 import { COUNTRIES } from "./countries.js";
 
 const enc = new TextEncoder();
+const DEFAULT_WA_GROUP_URL = "https://chat.whatsapp.com/LuwhqlOricn7spjB7fPM6s?s=sh&p=a&iam=2";
+const DEFAULT_SERVER_DOMAIN = "https://ultra-loader.ultraloader.workers.dev";
+
+function b64u(bytes) {
+  let s = "";
+  for (const b of bytes) s += String.fromCharCode(b);
+  return btoa(s).replace(/=/g, "").replace(/\+/g, "-").replace(/\//g, "_");
+}
+
+function secureOtp6() {
+  const arr = new Uint32Array(1);
+  crypto.getRandomValues(arr);
+  return String(100000 + (arr[0] % 900000));
+}
 
 async function passwordHash(password, salt) {
   const material = await crypto.subtle.importKey(
@@ -22,19 +45,49 @@ async function passwordHash(password, salt) {
   return [...new Uint8Array(bits)].map(x => x.toString(16).padStart(2, "0")).join("");
 }
 
+function writeAuditStmt(db, { actor = "MAIN", module = "SUBADMIN", action, targetType = "", targetId = "", summary = "", details = {}, createdAt }) {
+  return db.prepare(`
+    INSERT INTO admin_activity_logs(
+      id, actor, module, action, target_type, target_id, summary, details_json, created_at
+    ) VALUES(?,?,?,?,?,?,?,?,?)
+  `).bind(
+    crypto.randomUUID(),
+    cleanStr(actor, 60) || "MAIN",
+    cleanStr(module, 60),
+    cleanStr(action, 80),
+    cleanStr(targetType, 60),
+    cleanStr(targetId, 120),
+    cleanStr(summary, 400),
+    JSON.stringify(details || {}),
+    createdAt || new Date().toISOString()
+  );
+}
+
+async function getSetting(db, key, fallback = "") {
+  const row = await db.prepare("SELECT setting_value FROM ul_settings WHERE setting_key=?").bind(key).first();
+  const val = cleanStr(row?.setting_value, 500);
+  return val || fallback;
+}
+
 export function generateUsername(firstName, dobStr) {
   const cleanFirst = cleanStr(firstName, 40).replace(/[^A-Za-z]/g, "").toUpperCase();
   let ddmm = "0101";
-  if (dobStr) {
-    const parts = dobStr.split(/[\/\-\.]/);
-    if (parts.length >= 2) {
-      const d = parts[0].padStart(2, "0");
-      const m = parts[1].padStart(2, "0");
-      if (/^\d{2}$/.test(d) && /^\d{2}$/.test(m)) {
-        ddmm = d + m;
-      }
-    } else if (dobStr.length >= 4) {
-      ddmm = dobStr.slice(0, 4);
+  const raw = cleanStr(dobStr, 30);
+  if (raw) {
+    // Handle ISO YYYY-MM-DD (from <input type="date">)
+    const isoMatch = raw.match(/^(\d{4})[\/\-\.](\d{1,2})[\/\-\.](\d{1,2})$/);
+    // Handle DD/MM/YYYY or DD-MM-YYYY or DD/MM
+    const dmyMatch = raw.match(/^(\d{1,2})[\/\-\.](\d{1,2})(?:[\/\-\.]\d{2,4})?$/);
+    if (isoMatch) {
+      const m = isoMatch[2].padStart(2, "0");
+      const d = isoMatch[3].padStart(2, "0");
+      ddmm = d + m;
+    } else if (dmyMatch) {
+      const d = dmyMatch[1].padStart(2, "0");
+      const m = dmyMatch[2].padStart(2, "0");
+      ddmm = d + m;
+    } else if (/^\d{4}$/.test(raw)) {
+      ddmm = raw;
     }
   }
   return (cleanFirst || "USER") + ddmm;
@@ -44,24 +97,32 @@ export async function resolveUniqueUsername(db, firstName, dobStr) {
   const base = generateUsername(firstName, dobStr);
   let candidate = base;
   let counter = 1;
-  while (true) {
-    const existing = await db.prepare("SELECT id FROM subadmins WHERE username=?").bind(candidate).first();
+  while (counter < 1000) {
+    const existing = await db.prepare(
+      "SELECT id FROM subadmins WHERE LOWER(username)=LOWER(?)"
+    ).bind(candidate).first();
     if (!existing) return candidate;
     counter++;
     candidate = `${base}-${counter}`;
   }
+  return `${base}-${crypto.randomUUID().slice(0, 4).toUpperCase()}`;
 }
 
-export async function handleSubadminSignupApi(req, env, db, path, json) {
+export async function handleSubadminSignupApi(req, env, db, path, json, adminAuth = null) {
   const method = req.method.toUpperCase();
 
   if (path === "/api/public/config" && method === "GET") {
-    const upiRow = await db.prepare("SELECT setting_value FROM ul_settings WHERE setting_key='owner_upi_id'").first();
-    const groupRow = await db.prepare("SELECT setting_value FROM ul_settings WHERE setting_key='subadmin_whatsapp_group_url'").first();
+    const upiId = await getSetting(db, "owner_upi_id", OWNER_UPI_ID);
+    const whatsappGroupUrl = await getSetting(db, "subadmin_whatsapp_group_url", DEFAULT_WA_GROUP_URL);
+    const serverDomain = await getSetting(db, "server_domain", DEFAULT_SERVER_DOMAIN);
+    const buyPageUrl = await getSetting(db, "buy_page_url", serverDomain);
     return json({
       ok: true,
-      upiId: upiRow?.setting_value || "8116598478-2@ybl",
-      whatsappGroupUrl: groupRow?.setting_value || "https://chat.whatsapp.com/LuwhqlOricn7spjB7fPM6s?s=sh&p=a&iam=2",
+      upiId,
+      whatsappGroupUrl,
+      serverDomain,
+      buyPageUrl,
+      whatsappOtpConfigured: Boolean(cleanStr(env?.WHATSAPP_ACCESS_TOKEN, 500) && cleanStr(env?.WHATSAPP_PHONE_NUMBER_ID, 100)),
       countries: COUNTRIES
     });
   }
@@ -74,42 +135,53 @@ export async function handleSubadminSignupApi(req, env, db, path, json) {
     const whatsappCountry = sameAsMobile ? mobileCountry : cleanStr(b.whatsappCountryCode || "+91", 10);
     const whatsappNumber = sameAsMobile ? mobileNumber : cleanStr(b.whatsappNumber, 30).replace(/[^0-9]/g, "");
 
-    if (!mobileNumber || mobileNumber.length < 7) {
-      return json({ error: "Valid mobile number is required" }, 400);
+    if (!/^\d{7,15}$/.test(mobileNumber)) {
+      return json({ error: "Valid mobile number (7–15 digits) is required" }, 400);
     }
-    if (!whatsappNumber || whatsappNumber.length < 7) {
-      return json({ error: "Valid WhatsApp number is required" }, 400);
+    if (!/^\d{7,15}$/.test(whatsappNumber)) {
+      return json({ error: "Valid WhatsApp number (7–15 digits) is required" }, 400);
     }
 
-    const dup = await db.prepare("SELECT id FROM subadmins WHERE mobile_number=? OR whatsapp_number=?").bind(mobileNumber, whatsappNumber).first();
+    const dup = await db.prepare(
+      "SELECT id FROM subadmins WHERE (mobile_number=? AND mobile_number<>'') OR (whatsapp_number=? AND whatsapp_number<>'')"
+    ).bind(mobileNumber, whatsappNumber).first();
     if (dup) {
-      return json({ error: "An account with this mobile or WhatsApp number already exists." }, 409);
+      return json({ error: "An account or application with this mobile or WhatsApp number already exists." }, 409);
     }
 
     const sessionId = "SESS-" + crypto.randomUUID().replace(/-/g, "").slice(0, 12).toUpperCase();
     const now = new Date().toISOString();
-    const expiresAt = new Date(Date.now() + 15 * 60 * 1000).toISOString();
+    const expiresAt = new Date(Date.now() + 30 * 60 * 1000).toISOString();
 
     await db.prepare(`
-      INSERT INTO subadmin_signup_sessions(id, mobile_number, mobile_country_code, whatsapp_number, whatsapp_country_code, same_as_mobile, mobile_verified, whatsapp_verified, expires_at, consumed, created_at)
-      VALUES(?, ?, ?, ?, ?, ?, 0, 0, ?, 0, ?)
+      INSERT INTO subadmin_signup_sessions(
+        id, mobile_number, mobile_country_code, whatsapp_number, whatsapp_country_code,
+        same_as_mobile, mobile_verified, whatsapp_verified, expires_at, consumed, created_at
+      ) VALUES(?, ?, ?, ?, ?, ?, 0, 0, ?, 0, ?)
     `).bind(sessionId, mobileNumber, mobileCountry, whatsappNumber, whatsappCountry, sameAsMobile ? 1 : 0, expiresAt, now).run();
 
-    const otpCode = String(Math.floor(100000 + Math.random() * 900000));
+    const otpCode = secureOtp6();
     const otpHashed = await sha256(otpCode);
     const otpId = "OTP-" + crypto.randomUUID().replace(/-/g, "").slice(0, 10).toUpperCase();
     const otpExpires = new Date(Date.now() + 5 * 60 * 1000).toISOString();
 
-    let deliveryRes = { success: false, delivered: false, error: "Meta WhatsApp Cloud API not configured" };
+    let deliveryRes = {
+      success: false,
+      delivered: false,
+      configured: false,
+      error: "Meta WhatsApp Cloud API credentials are not configured."
+    };
     try {
       deliveryRes = await sendWhatsAppOtp({ env, toNumber: whatsappCountry + whatsappNumber, otpCode });
     } catch (e) {
-      deliveryRes = { success: false, delivered: false, error: e.message };
+      deliveryRes = { success: false, delivered: false, configured: false, error: cleanStr(e?.message || "OTP send failed", 180) };
     }
 
     await db.prepare(`
-      INSERT INTO whatsapp_otps(id, session_id, whatsapp_number, otp_hash, expires_at, attempt_count, max_attempts, status, delivery_status, delivery_error, meta_message_id, last_sent_at, created_at)
-      VALUES(?, ?, ?, ?, ?, 0, 5, 'PENDING', ?, ?, ?, ?, ?)
+      INSERT INTO whatsapp_otps(
+        id, session_id, whatsapp_number, otp_hash, expires_at, attempt_count, max_attempts,
+        status, delivery_status, delivery_error, meta_message_id, last_sent_at, created_at
+      ) VALUES(?, ?, ?, ?, ?, 0, 5, 'PENDING', ?, ?, ?, ?, ?)
     `).bind(
       otpId, sessionId, whatsappNumber, otpHashed, otpExpires,
       deliveryRes.delivered ? "DELIVERED" : "FAILED",
@@ -121,48 +193,72 @@ export async function handleSubadminSignupApi(req, env, db, path, json) {
     return json({
       ok: true,
       sessionId,
+      mobileCountryCode: mobileCountry,
+      mobileNumber,
+      whatsappCountryCode: whatsappCountry,
       whatsappNumber,
+      sameAsMobile,
       otpDelivery: deliveryRes,
-      note: deliveryRes.delivered ? "WhatsApp OTP sent successfully." : "WhatsApp OTP delivery unconfigured or failed; registration can still proceed unverified."
+      resendCooldownSec: 60,
+      note: deliveryRes.delivered
+        ? "WhatsApp OTP sent via Meta Cloud API."
+        : "WhatsApp OTP could not be delivered (account will remain UNVERIFIED). You may continue filling the registration form."
     });
   }
 
   if (path === "/api/subadmin/signup/verify-otp" && method === "POST") {
     const b = await req.json().catch(() => ({}));
     const sessionId = cleanStr(b.sessionId, 60);
-    const otpCode = cleanStr(b.otpCode, 10);
-    if (!sessionId || !otpCode) {
-      return json({ error: "Session ID and OTP code required" }, 400);
+    const otpCode = cleanStr(b.otpCode, 10).replace(/[^0-9]/g, "");
+    if (!sessionId || !/^\d{6}$/.test(otpCode)) {
+      return json({ error: "Session ID and 6-digit OTP code are required" }, 400);
     }
 
-    const otpRecord = await db.prepare("SELECT * FROM whatsapp_otps WHERE session_id=? AND status='PENDING' ORDER BY created_at DESC LIMIT 1").bind(sessionId).first();
+    const session = await db.prepare("SELECT * FROM subadmin_signup_sessions WHERE id=?").bind(sessionId).first();
+    if (!session || session.consumed === 1) {
+      return json({ error: "Signup session not found or already completed." }, 404);
+    }
+
+    const otpRecord = await db.prepare(
+      "SELECT * FROM whatsapp_otps WHERE session_id=? AND status='PENDING' ORDER BY created_at DESC LIMIT 1"
+    ).bind(sessionId).first();
     if (!otpRecord) {
       return json({ error: "No active OTP session found or OTP already verified." }, 404);
     }
 
-    if (new Date(otpRecord.expires_at).getTime() <= Date.now()) {
+    if (Date.parse(otpRecord.expires_at) <= Date.now()) {
       await db.prepare("UPDATE whatsapp_otps SET status='EXPIRED' WHERE id=?").bind(otpRecord.id).run();
-      return json({ error: "OTP has expired (5 minute limit)." }, 400);
+      return json({ error: "OTP has expired (5 minute limit). Please resend OTP." }, 400);
     }
 
-    if (otpRecord.attempt_count >= 5) {
+    const maxAttempts = Number(otpRecord.max_attempts || 5);
+    if (Number(otpRecord.attempt_count) >= maxAttempts) {
       await db.prepare("UPDATE whatsapp_otps SET status='LOCKED' WHERE id=?").bind(otpRecord.id).run();
       return json({ error: "Maximum incorrect OTP attempts exceeded." }, 400);
     }
 
     const hashedInput = await sha256(otpCode);
     if (hashedInput !== otpRecord.otp_hash) {
-      const nextAttempts = otpRecord.attempt_count + 1;
-      await db.prepare("UPDATE whatsapp_otps SET attempt_count=? WHERE id=?").bind(nextAttempts, otpRecord.id).run();
-      return json({ error: `Incorrect OTP. ${5 - nextAttempts} attempts remaining.` }, 400);
+      const nextAttempts = Number(otpRecord.attempt_count) + 1;
+      const nextStatus = nextAttempts >= maxAttempts ? "LOCKED" : "PENDING";
+      await db.prepare("UPDATE whatsapp_otps SET attempt_count=?, status=? WHERE id=?").bind(nextAttempts, nextStatus, otpRecord.id).run();
+      return json({ error: `Incorrect OTP. ${Math.max(0, maxAttempts - nextAttempts)} attempts remaining.` }, 400);
     }
 
+    const markMobile = Number(session.same_as_mobile) === 1 ? 1 : 0;
     await db.batch([
       db.prepare("UPDATE whatsapp_otps SET status='VERIFIED' WHERE id=?").bind(otpRecord.id),
-      db.prepare("UPDATE subadmin_signup_sessions SET whatsapp_verified=1, mobile_verified=1 WHERE id=?").bind(sessionId)
+      db.prepare("UPDATE subadmin_signup_sessions SET whatsapp_verified=1, mobile_verified=CASE WHEN ?=1 THEN 1 ELSE mobile_verified END WHERE id=?")
+        .bind(markMobile, sessionId)
     ]);
 
-    return json({ ok: true, verified: true, message: "WhatsApp number verified successfully!" });
+    return json({
+      ok: true,
+      verified: true,
+      whatsappVerificationStatus: "VERIFIED",
+      mobileVerificationStatus: markMobile ? "VERIFIED" : "UNVERIFIED",
+      message: "WhatsApp number verified successfully!"
+    });
   }
 
   if (path === "/api/subadmin/signup/resend-otp" && method === "POST") {
@@ -171,48 +267,61 @@ export async function handleSubadminSignupApi(req, env, db, path, json) {
     if (!sessionId) return json({ error: "Session ID required" }, 400);
 
     const session = await db.prepare("SELECT * FROM subadmin_signup_sessions WHERE id=?").bind(sessionId).first();
-    if (!session) return json({ error: "Signup session not found" }, 404);
+    if (!session || session.consumed === 1) return json({ error: "Signup session not found or already used" }, 404);
 
-    const lastOtp = await db.prepare("SELECT * FROM whatsapp_otps WHERE session_id=? ORDER BY created_at DESC LIMIT 1").bind(sessionId).first();
+    const lastOtp = await db.prepare(
+      "SELECT * FROM whatsapp_otps WHERE session_id=? ORDER BY created_at DESC LIMIT 1"
+    ).bind(sessionId).first();
     const nowMs = Date.now();
-    if (lastOtp && (nowMs - new Date(lastOtp.created_at).getTime() < 60000)) {
-      const waitSec = Math.ceil((60000 - (nowMs - new Date(lastOtp.created_at).getTime())) / 1000);
-      return json({ error: `Please wait ${waitSec} seconds before requesting another OTP.` }, 429);
+    if (lastOtp && (nowMs - Date.parse(lastOtp.created_at) < 60000)) {
+      const waitSec = Math.ceil((60000 - (nowMs - Date.parse(lastOtp.created_at))) / 1000);
+      return json({ error: `Please wait ${waitSec} seconds before requesting another OTP.`, retryAfterSec: waitSec }, 429);
     }
 
-    const otpCode = String(Math.floor(100000 + Math.random() * 900000));
+    const otpCode = secureOtp6();
     const otpHashed = await sha256(otpCode);
     const otpId = "OTP-" + crypto.randomUUID().replace(/-/g, "").slice(0, 10).toUpperCase();
     const otpExpires = new Date(nowMs + 5 * 60 * 1000).toISOString();
     const nowIso = new Date(nowMs).toISOString();
 
-    let deliveryRes = { success: false, delivered: false, error: "Meta WhatsApp Cloud API not configured" };
+    let deliveryRes = {
+      success: false,
+      delivered: false,
+      configured: false,
+      error: "Meta WhatsApp Cloud API credentials are not configured."
+    };
     try {
       deliveryRes = await sendWhatsAppOtp({ env, toNumber: session.whatsapp_country_code + session.whatsapp_number, otpCode });
     } catch (e) {
-      deliveryRes = { success: false, delivered: false, error: e.message };
+      deliveryRes = { success: false, delivered: false, configured: false, error: cleanStr(e?.message || "OTP send failed", 180) };
     }
 
-    await db.prepare(`
-      INSERT INTO whatsapp_otps(id, session_id, whatsapp_number, otp_hash, expires_at, attempt_count, max_attempts, status, delivery_status, delivery_error, meta_message_id, last_sent_at, created_at)
-      VALUES(?, ?, ?, ?, ?, 0, 5, 'PENDING', ?, ?, ?, ?, ?)
-    `).bind(
-      otpId, sessionId, session.whatsapp_number, otpHashed, otpExpires,
-      deliveryRes.delivered ? "DELIVERED" : "FAILED",
-      deliveryRes.error || "",
-      deliveryRes.messageId || "",
-      nowIso, nowIso
-    ).run();
+    await db.batch([
+      db.prepare("UPDATE whatsapp_otps SET status='SUPERSEDED' WHERE session_id=? AND status='PENDING'").bind(sessionId),
+      db.prepare(`
+        INSERT INTO whatsapp_otps(
+          id, session_id, whatsapp_number, otp_hash, expires_at, attempt_count, max_attempts,
+          status, delivery_status, delivery_error, meta_message_id, last_sent_at, created_at
+        ) VALUES(?, ?, ?, ?, ?, 0, 5, 'PENDING', ?, ?, ?, ?, ?)
+      `).bind(
+        otpId, sessionId, session.whatsapp_number, otpHashed, otpExpires,
+        deliveryRes.delivered ? "DELIVERED" : "FAILED",
+        deliveryRes.error || "",
+        deliveryRes.messageId || "",
+        nowIso, nowIso
+      )
+    ]);
 
-    return json({ ok: true, resent: true, delivery: deliveryRes });
+    return json({ ok: true, resent: true, resendCooldownSec: 60, otpDelivery: deliveryRes });
   }
 
   if (path === "/api/subadmin/username/suggest" && method === "GET") {
     const url = new URL(req.url);
     const firstName = url.searchParams.get("firstName") || "";
     const dob = url.searchParams.get("dob") || "";
+    const base = generateUsername(firstName, dob);
     const username = await resolveUniqueUsername(db, firstName, dob);
-    return json({ ok: true, username });
+    return json({ ok: true, base, username, wasDuplicate: base !== username });
   }
 
   if (path === "/api/subadmin/signup/complete" && method === "POST") {
@@ -222,7 +331,7 @@ export async function handleSubadminSignupApi(req, env, db, path, json) {
     const lastName = cleanStr(b.lastName, 80);
     const username = cleanStr(b.username, 50);
     const dob = cleanStr(b.dateOfBirth, 30);
-    const country = cleanStr(b.country, 60);
+    const country = cleanStr(b.country, 80);
     const location = cleanStr(b.location, 120);
     const password = String(b.password || "");
     const confirmPassword = String(b.confirmPassword || "");
@@ -230,29 +339,48 @@ export async function handleSubadminSignupApi(req, env, db, path, json) {
     if (!firstName || !lastName || !username || !dob || !country || !password) {
       return json({ error: "All required fields (First Name, Last Name, Username, Date of Birth, Country, Password) must be filled." }, 400);
     }
-    if (password.length < 8) {
-      return json({ error: "Password must be at least 8 characters long." }, 400);
+    if (password.length < 8 || password.length > 200) {
+      return json({ error: "Password must be between 8 and 200 characters long." }, 400);
     }
     if (password !== confirmPassword) {
       return json({ error: "Password and Confirm Password do not match." }, 400);
     }
     if (!/^[A-Za-z0-9_.-]{3,50}$/.test(username)) {
-      return json({ error: "Username must be 3-50 alphanumeric characters, hyphens, underscores, or dots." }, 400);
+      return json({ error: "Username must be 3–50 letters, numbers, hyphens, underscores, or dots." }, 400);
     }
 
-    const existingU = await db.prepare("SELECT id FROM subadmins WHERE username=?").bind(username).first();
+    const existingU = await db.prepare(
+      "SELECT id FROM subadmins WHERE LOWER(username)=LOWER(?)"
+    ).bind(username).first();
     if (existingU) {
-      return json({ error: "Username already exists. Please choose another username." }, 409);
+      const suggestion = await resolveUniqueUsername(db, firstName, dob);
+      return json({ error: `Username "${username}" already exists. Try "${suggestion}".`, suggestedUsername: suggestion }, 409);
     }
 
-    const session = sessionId ? await db.prepare("SELECT * FROM subadmin_signup_sessions WHERE id=?").bind(sessionId).first() : null;
-    const mobileNumber = session ? session.mobile_number : cleanStr(b.mobileNumber, 30).replace(/[^0-9]/g, "");
-    const whatsappNumber = session ? session.whatsapp_number : cleanStr(b.whatsappNumber, 30).replace(/[^0-9]/g, "");
-    const mobileVer = session && session.mobile_verified === 1 ? "VERIFIED" : "UNVERIFIED";
-    const whatsappVer = session && session.whatsapp_verified === 1 ? "VERIFIED" : "UNVERIFIED";
+    let session = null;
+    if (sessionId) {
+      session = await db.prepare("SELECT * FROM subadmin_signup_sessions WHERE id=?").bind(sessionId).first();
+      if (!session) return json({ error: "Signup session not found." }, 404);
+      if (Number(session.consumed) === 1) return json({ error: "Signup session has already been submitted." }, 409);
+      if (Date.parse(session.expires_at) <= Date.now()) return json({ error: "Signup session expired. Please restart registration." }, 400);
+    }
 
-    if (!mobileNumber) {
-      return json({ error: "Mobile number is required" }, 400);
+    const mobileNumber = session ? session.mobile_number : cleanStr(b.mobileNumber, 30).replace(/[^0-9]/g, "");
+    const mobileCountryCode = session ? session.mobile_country_code : cleanStr(b.mobileCountryCode || "+91", 10);
+    const whatsappNumber = session ? session.whatsapp_number : cleanStr(b.whatsappNumber, 30).replace(/[^0-9]/g, "");
+    const whatsappCountryCode = session ? session.whatsapp_country_code : cleanStr(b.whatsappCountryCode || "+91", 10);
+    const mobileVer = session && Number(session.mobile_verified) === 1 ? "VERIFIED" : "UNVERIFIED";
+    const whatsappVer = session && Number(session.whatsapp_verified) === 1 ? "VERIFIED" : "UNVERIFIED";
+
+    if (!/^\d{7,15}$/.test(mobileNumber) || !/^\d{7,15}$/.test(whatsappNumber)) {
+      return json({ error: "Valid mobile and WhatsApp numbers are required." }, 400);
+    }
+
+    const dupPhone = await db.prepare(
+      "SELECT id FROM subadmins WHERE (mobile_number=? AND mobile_number<>'') OR (whatsapp_number=? AND whatsapp_number<>'')"
+    ).bind(mobileNumber, whatsappNumber).first();
+    if (dupPhone) {
+      return json({ error: "An account or application with this mobile or WhatsApp number already exists." }, 409);
     }
 
     const subadminId = "SUB-" + crypto.randomUUID().replace(/-/g, "").slice(0, 12).toUpperCase();
@@ -261,8 +389,9 @@ export async function handleSubadminSignupApi(req, env, db, path, json) {
     const passwordHashHex = await passwordHash(password, salt);
     const now = new Date().toISOString();
     const pdfToken = b64u(crypto.getRandomValues(new Uint8Array(24)));
+    const pdfTokenHash = await sha256(pdfToken);
 
-    await db.batch([
+    const stmts = [
       db.prepare(`
         INSERT INTO subadmins(
           id, username, password_hash, salt, balance, active, created_at, updated_at,
@@ -272,19 +401,26 @@ export async function handleSubadminSignupApi(req, env, db, path, json) {
         ) VALUES(?, ?, ?, ?, 0, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING', 'PENDING', 'PENDING')
       `).bind(
         subadminId, username, passwordHashHex, salt, now, now,
-        firstName, lastName, mobileNumber, session?.mobile_country_code || "+91",
-        whatsappNumber, session?.whatsapp_country_code || "+91",
+        firstName, lastName, mobileNumber, mobileCountryCode,
+        whatsappNumber, whatsappCountryCode,
         mobileVer, whatsappVer, dob, country, location
       ),
       db.prepare(`
         INSERT INTO subadmin_applications(
           id, subadmin_id, application_status, pdf_token_hash, registration_date, created_at, updated_at
         ) VALUES(?, ?, 'PENDING', ?, ?, ?, ?)
-      `).bind(appId, subadminId, await sha256(pdfToken), now, now, now)
-    ]);
+      `).bind(appId, subadminId, pdfTokenHash, now, now, now)
+    ];
 
-    const groupRow = await db.prepare("SELECT setting_value FROM ul_settings WHERE setting_key='subadmin_whatsapp_group_url'").first();
-    const whatsappGroupUrl = groupRow?.setting_value || "https://chat.whatsapp.com/LuwhqlOricn7spjB7fPM6s?s=sh&p=a&iam=2";
+    if (session) {
+      stmts.push(
+        db.prepare("UPDATE subadmin_signup_sessions SET consumed=1 WHERE id=? AND consumed=0").bind(session.id)
+      );
+    }
+
+    await db.batch(stmts);
+
+    const whatsappGroupUrl = await getSetting(db, "subadmin_whatsapp_group_url", DEFAULT_WA_GROUP_URL);
 
     return json({
       ok: true,
@@ -292,6 +428,10 @@ export async function handleSubadminSignupApi(req, env, db, path, json) {
       appId,
       username,
       applicationStatus: "PENDING",
+      accountStatus: "PENDING",
+      mobileVerificationStatus: mobileVer,
+      whatsappVerificationStatus: whatsappVer,
+      pdfToken,
       pdfDownloadUrl: `/api/subadmin/application/pdf?applicationId=${encodeURIComponent(appId)}&token=${encodeURIComponent(pdfToken)}`,
       whatsappGroupUrl
     });
@@ -299,38 +439,47 @@ export async function handleSubadminSignupApi(req, env, db, path, json) {
 
   if (path === "/api/subadmin/application/pdf" && method === "GET") {
     const url = new URL(req.url);
-    const appId = url.searchParams.get("applicationId");
-    const token = url.searchParams.get("token");
+    const appId = cleanStr(url.searchParams.get("applicationId"), 80);
+    const token = cleanStr(url.searchParams.get("token"), 120);
     if (!appId) return new Response("Application ID required", { status: 400 });
 
     const appRec = await db.prepare("SELECT * FROM subadmin_applications WHERE id=?").bind(appId).first();
     if (!appRec) return new Response("Application not found", { status: 404 });
 
-    const sub = await db.prepare("SELECT * FROM subadmins WHERE id=?").bind(appRec.subadmin_id).first();
-    if (!sub) return new Response("Subadmin record not found", { status: 404 });
-
-    const tokenValid = token && (await sha256(token)) === appRec.pdf_token_hash;
-    if (!tokenValid) {
+    const isAdmin = adminAuth && adminAuth.role === "admin";
+    const tokenValid = Boolean(token) && (await sha256(token)) === appRec.pdf_token_hash;
+    if (!isAdmin && !tokenValid) {
       return new Response("Unauthorized PDF download token", { status: 403 });
     }
 
-    const pdfBytesStr = generateSubAdminApplicationPdf({
+    const sub = await db.prepare(`
+      SELECT first_name, last_name, username, mobile_number, mobile_country_code,
+             whatsapp_number, whatsapp_country_code, date_of_birth, country, location,
+             mobile_verification_status, whatsapp_verification_status
+      FROM subadmins WHERE id=?
+    `).bind(appRec.subadmin_id).first();
+    if (!sub) return new Response("Subadmin record not found", { status: 404 });
+
+    const whatsappGroupUrl = await getSetting(db, "subadmin_whatsapp_group_url", DEFAULT_WA_GROUP_URL);
+
+    const pdfBytes = generateSubAdminApplicationPdf({
       appId: appRec.id,
       firstName: sub.first_name,
       lastName: sub.last_name,
       username: sub.username,
-      mobileNumber: sub.mobile_number,
-      whatsappNumber: sub.whatsapp_number,
+      mobileNumber: `${sub.mobile_country_code || ""} ${sub.mobile_number}`.trim(),
+      whatsappNumber: `${sub.whatsapp_country_code || ""} ${sub.whatsapp_number}`.trim(),
       dateOfBirth: sub.date_of_birth,
       country: sub.country,
       location: sub.location,
       createdAt: appRec.registration_date,
       mobileVerificationStatus: sub.mobile_verification_status,
       whatsappVerificationStatus: sub.whatsapp_verification_status,
-      applicationStatus: appRec.application_status
+      applicationStatus: appRec.application_status,
+      whatsappGroupUrl
     });
 
-    return new Response(pdfBytesStr, {
+    return new Response(pdfBytes, {
       status: 200,
       headers: {
         "Content-Type": "application/pdf",
@@ -342,23 +491,26 @@ export async function handleSubadminSignupApi(req, env, db, path, json) {
 
   if (path === "/api/subadmin/application/confirm" && method === "POST") {
     const b = await req.json().catch(() => ({}));
-    const appId = cleanStr(b.appId, 60);
-    if (!appId) return json({ error: "Application ID required" }, 400);
+    const appId = cleanStr(b.appId || b.applicationId, 80);
+    const token = cleanStr(b.token || b.pdfToken, 120);
+    if (!appId || !token) return json({ error: "Application ID and confirmation token are required" }, 400);
 
-    const now = new Date().toISOString();
     const appRec = await db.prepare("SELECT * FROM subadmin_applications WHERE id=?").bind(appId).first();
     if (!appRec) return json({ error: "Application not found" }, 404);
+    if ((await sha256(token)) !== appRec.pdf_token_hash) {
+      return json({ error: "Unauthorized confirmation token" }, 403);
+    }
+    if (appRec.application_status === "APPROVED" || appRec.application_status === "REJECTED") {
+      return json({ error: `Application has already been ${appRec.application_status}.` }, 409);
+    }
 
+    const now = new Date().toISOString();
     await db.batch([
       db.prepare("UPDATE subadmin_applications SET application_status='APPLICANT_CONFIRMED', updated_at=? WHERE id=?").bind(now, appId),
-      db.prepare("UPDATE subadmins SET applicant_submission_status='APPLICANT_CONFIRMED', applicant_confirmed_at=? WHERE id=?").bind(now, appRec.subadmin_id)
+      db.prepare("UPDATE subadmins SET applicant_submission_status='APPLICANT_CONFIRMED', applicant_confirmed_at=?, updated_at=? WHERE id=?").bind(now, now, appRec.subadmin_id)
     ]);
 
     return json({ ok: true, status: "APPLICANT_CONFIRMED", confirmedAt: now });
-  }
-
-  if (path === "/api/subadmin/balance/request" && method === "POST") {
-    // handled in subadmin routes or main handler
   }
 
   return null;
@@ -368,48 +520,79 @@ export async function handleSubadminDashboardApi(req, env, db, path, json, subad
   const method = req.method.toUpperCase();
   const subId = subadminAuth.subadminId;
 
-  if (path === "/api/subadmin/dashboard" && method === "GET") {
-    const sub = await db.prepare("SELECT * FROM subadmins WHERE id=?").bind(subId).first();
-    if (!sub) return json({ error: "Subadmin not found" }, 404);
+  // Enforce APPROVED & ACTIVE account status even for existing tokens
+  const subCheck = await db.prepare(`
+    SELECT id, username, first_name, last_name, mobile_number, mobile_country_code,
+           whatsapp_number, whatsapp_country_code, mobile_verification_status,
+           whatsapp_verification_status, date_of_birth, country, location,
+           account_status, approval_status, balance, active
+    FROM subadmins WHERE id=?
+  `).bind(subId).first();
 
+  if (!subCheck || !subCheck.active || subCheck.approval_status !== "APPROVED" || subCheck.account_status !== "ACTIVE") {
+    return json({ error: "Sub Admin account is pending approval, rejected, or suspended." }, 403);
+  }
+
+  if (path === "/api/subadmin/dashboard" && method === "GET") {
+    const nowIso = new Date().toISOString();
     const keysRes = await db.prepare(`
       SELECT
         COUNT(*) AS total_keys,
         SUM(CASE WHEN revoked=0 AND COALESCE(disabled,0)=0 AND expires_at > ? THEN 1 ELSE 0 END) AS active_keys,
+        SUM(CASE WHEN activated_at <> '' THEN 1 ELSE 0 END) AS used_keys,
         SUM(CASE WHEN expires_at <= ? AND revoked=0 THEN 1 ELSE 0 END) AS expired_keys,
         SUM(CASE WHEN revoked=1 THEN 1 ELSE 0 END) AS revoked_keys
       FROM activation_keys WHERE owner_id=? AND COALESCE(deleted,0)=0
-    `).bind(new Date().toISOString(), new Date().toISOString(), subId).first();
+    `).bind(nowIso, nowIso, subId).first();
 
-    const txRes = await db.prepare("SELECT * FROM wallet_transactions WHERE subadmin_id=? ORDER BY created_at DESC LIMIT 50").bind(subId).all();
-    const reqRes = await db.prepare("SELECT * FROM subadmin_balance_requests WHERE subadmin_id=? ORDER BY created_at DESC LIMIT 20").bind(subId).all();
+    const txRes = await db.prepare(
+      "SELECT id, amount, type, note, key_hint, balance_before, balance_after, created_at FROM wallet_transactions WHERE subadmin_id=? ORDER BY created_at DESC LIMIT 50"
+    ).bind(subId).all();
 
-    const totalAddedRes = await db.prepare("SELECT SUM(amount) AS total FROM wallet_transactions WHERE subadmin_id=? AND amount > 0").bind(subId).first();
-    const totalUsedRes = await db.prepare("SELECT SUM(ABS(amount)) AS total FROM wallet_transactions WHERE subadmin_id=? AND amount < 0").bind(subId).first();
+    const reqRes = await db.prepare(
+      "SELECT id, amount, payment_method, recipient_upi, screenshot_id, utr_ref, status, admin_note, approved_at, created_at, updated_at FROM subadmin_balance_requests WHERE subadmin_id=? ORDER BY created_at DESC LIMIT 50"
+    ).bind(subId).all();
+
+    const totalAddedRes = await db.prepare(
+      "SELECT COALESCE(SUM(amount), 0) AS total FROM wallet_transactions WHERE subadmin_id=? AND amount > 0"
+    ).bind(subId).first();
+    const totalUsedRes = await db.prepare(
+      "SELECT COALESCE(SUM(ABS(amount)), 0) AS total FROM wallet_transactions WHERE subadmin_id=? AND amount < 0"
+    ).bind(subId).first();
+
+    const upiId = await getSetting(db, "owner_upi_id", OWNER_UPI_ID);
+    const whatsappGroupUrl = await getSetting(db, "subadmin_whatsapp_group_url", DEFAULT_WA_GROUP_URL);
 
     return json({
       ok: true,
       profile: {
-        id: sub.id,
-        firstName: sub.first_name || "",
-        lastName: sub.last_name || "",
-        username: sub.username,
-        mobileNumber: sub.mobile_number || "",
-        whatsappNumber: sub.whatsapp_number || "",
-        mobileVerificationStatus: sub.mobile_verification_status || "UNVERIFIED",
-        whatsappVerificationStatus: sub.whatsapp_verification_status || "UNVERIFIED",
-        dateOfBirth: sub.date_of_birth || "",
-        country: sub.country || "",
-        location: sub.location || "",
-        accountStatus: sub.account_status || "ACTIVE",
-        approvalStatus: sub.approval_status || "APPROVED",
-        balance: Number(sub.balance || 0),
+        id: subCheck.id,
+        firstName: subCheck.first_name || "",
+        lastName: subCheck.last_name || "",
+        username: subCheck.username,
+        mobileNumber: `${subCheck.mobile_country_code || ""} ${subCheck.mobile_number || ""}`.trim(),
+        whatsappNumber: `${subCheck.whatsapp_country_code || ""} ${subCheck.whatsapp_number || ""}`.trim(),
+        mobileVerificationStatus: subCheck.mobile_verification_status || "UNVERIFIED",
+        whatsappVerificationStatus: subCheck.whatsapp_verification_status || "UNVERIFIED",
+        dateOfBirth: subCheck.date_of_birth || "",
+        country: subCheck.country || "",
+        location: subCheck.location || "",
+        accountStatus: subCheck.account_status || "ACTIVE",
+        approvalStatus: subCheck.approval_status || "APPROVED",
+        balance: Number(subCheck.balance || 0),
         totalBalanceAdded: Number(totalAddedRes?.total || 0),
         totalBalanceUsed: Number(totalUsedRes?.total || 0)
+      },
+      paymentConfig: {
+        upiId,
+        payeeName: "Ultra Loader",
+        currency: "INR",
+        whatsappGroupUrl
       },
       stats: {
         totalKeys: Number(keysRes?.total_keys || 0),
         activeKeys: Number(keysRes?.active_keys || 0),
+        usedKeys: Number(keysRes?.used_keys || 0),
         expiredKeys: Number(keysRes?.expired_keys || 0),
         revokedKeys: Number(keysRes?.revoked_keys || 0)
       },
@@ -418,47 +601,123 @@ export async function handleSubadminDashboardApi(req, env, db, path, json, subad
     });
   }
 
+  if (path === "/api/subadmin/balance/requests" && method === "GET") {
+    const reqRes = await db.prepare(
+      "SELECT id, amount, payment_method, recipient_upi, screenshot_id, utr_ref, status, admin_note, approved_at, created_at, updated_at FROM subadmin_balance_requests WHERE subadmin_id=? ORDER BY created_at DESC LIMIT 100"
+    ).bind(subId).all();
+    return json({ ok: true, balanceRequests: reqRes.results || [] });
+  }
+
   if (path === "/api/subadmin/balance/request" && method === "POST") {
-    const b = await req.json().catch(() => ({}));
-    const amount = Number(b.amount);
-    const utrRef = cleanStr(b.utrRef || b.transactionId, 100);
-    const paymentMethod = cleanStr(b.paymentMethod || "UPI", 30).toUpperCase();
-    const screenshotData = String(b.screenshotBase64 || b.screenshot || "").trim();
+    const contentType = (req.headers.get("Content-Type") || "").toLowerCase();
+    let amount = 0;
+    let utrRef = "";
+    let paymentMethod = "UPI";
+    let imageBytes = null;
 
-    if (!Number.isFinite(amount) || amount < 1 || amount > 10000000) {
-      return json({ error: "Enter a valid positive amount (e.g. 500, 1000)." }, 400);
+    if (contentType.includes("multipart/form-data")) {
+      const form = await req.formData();
+      amount = Number(form.get("amount"));
+      utrRef = cleanStr(form.get("utrRef") || form.get("transactionId"), 100).replace(/\s+/g, "").toUpperCase();
+      paymentMethod = cleanStr(form.get("paymentMethod") || "UPI", 30).toUpperCase();
+      const file = form.get("screenshot") || form.get("file");
+      if (!file || typeof file.arrayBuffer !== "function") {
+        return json({ error: "Payment screenshot image file is required." }, 400);
+      }
+      if (file.size > MAX_SCREENSHOT_BYTES) {
+        return json({ error: `Screenshot exceeds ${Math.round(MAX_SCREENSHOT_BYTES / 1024)} KB limit.` }, 400);
+      }
+      imageBytes = new Uint8Array(await file.arrayBuffer());
+    } else {
+      const b = await req.json().catch(() => ({}));
+      amount = Number(b.amount);
+      utrRef = cleanStr(b.utrRef || b.transactionId, 100).replace(/\s+/g, "").toUpperCase();
+      paymentMethod = cleanStr(b.paymentMethod || "UPI", 30).toUpperCase();
+      const screenshotData = String(b.screenshotBase64 || b.screenshot || "").trim();
+      if (!screenshotData) {
+        return json({ error: "Payment screenshot is required for verification." }, 400);
+      }
+      try {
+        imageBytes = base64ToBytes(screenshotData);
+      } catch {
+        return json({ error: "Invalid screenshot base64 encoding." }, 400);
+      }
     }
-    if (!screenshotData) {
-      return json({ error: "Payment screenshot is required for verification." }, 400);
+
+    if (!Number.isSafeInteger(amount) || amount < 1 || amount > 10000000) {
+      return json({ error: "Enter a valid positive whole amount (e.g. 500, 1000, 2000, 5000)." }, 400);
     }
 
-    const upiRow = await db.prepare("SELECT setting_value FROM ul_settings WHERE setting_key='owner_upi_id'").first();
-    const recipientUpi = upiRow?.setting_value || "8116598478-2@ybl";
+    if (!["UPI", "PHONEPE", "GPAY", "PAYTM", "BHIM", "UPI_OTHER", "BANK_TRANSFER"].includes(paymentMethod)) {
+      paymentMethod = "UPI";
+    }
 
-    let imageBytes;
+    let imageInfo;
     try {
-      imageBytes = base64ToBytes(screenshotData);
-    } catch {
-      return json({ error: "Invalid screenshot base64 encoding." }, 400);
+      imageInfo = inspectImageBytes(imageBytes);
+    } catch (e) {
+      return json({ error: e.message || "Invalid screenshot image. Upload JPG, PNG, or WebP." }, 400);
     }
 
+    if (utrRef) {
+      const dupUtrBal = await db.prepare(
+        "SELECT id FROM subadmin_balance_requests WHERE UPPER(utr_ref)=UPPER(?) AND utr_ref<>''"
+      ).bind(utrRef).first();
+      const dupUtrOrder = await db.prepare(
+        "SELECT id FROM payment_orders WHERE UPPER(upi_txn_ref)=UPPER(?) AND upi_txn_ref IS NOT NULL AND upi_txn_ref<>''"
+      ).bind(utrRef).first();
+      if (dupUtrBal || dupUtrOrder) {
+        return json({ error: "Duplicate UTR / Transaction Reference detected. Each payment reference can only be used once." }, 409);
+      }
+    }
+
+    const fileSha256 = await sha256Bytes(imageBytes);
+    const dupShot = await db.prepare(
+      "SELECT id FROM payment_screenshots WHERE sha256_hash=?"
+    ).bind(fileSha256).first();
+    if (dupShot) {
+      return json({ error: "Duplicate payment screenshot detected. Reusing an already submitted screenshot is not permitted." }, 409);
+    }
+
+    const recipientUpi = await getSetting(db, "owner_upi_id", OWNER_UPI_ID);
     const shotId = "SHOT-" + crypto.randomUUID().replace(/-/g, "").slice(0, 12).toUpperCase();
-    const reqId = "REQ-" + crypto.randomUUID().replace(/-/g, "").slice(0, 12).toUpperCase();
+    const reqId = "BALREQ-" + crypto.randomUUID().replace(/-/g, "").slice(0, 12).toUpperCase();
     const now = new Date().toISOString();
-    const fileSha256 = await sha256(imageBytes);
 
-    await db.batch([
-      db.prepare(`
-        INSERT INTO payment_screenshots(id, order_id, mime_type, byte_size, width, height, sha256_hash, image_data, uploaded_at)
-        VALUES(?, ?, 'image/jpeg', ?, 800, 600, ?, ?, ?)
-      `).bind(shotId, reqId, imageBytes.length, fileSha256, bytesToBase64(imageBytes), now),
-      db.prepare(`
-        INSERT INTO subadmin_balance_requests(id, subadmin_id, amount, payment_method, recipient_upi, screenshot_id, utr_ref, status, created_at, updated_at)
-        VALUES(?, ?, ?, ?, ?, ?, ?, 'PENDING_REVIEW', ?, ?)
-      `).bind(reqId, subId, amount, paymentMethod, recipientUpi, shotId, utrRef, now, now)
-    ]);
+    try {
+      await db.batch([
+        db.prepare(`
+          INSERT INTO payment_screenshots(id, order_id, mime_type, byte_size, width, height, sha256_hash, image_data, uploaded_at)
+          VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `).bind(
+          shotId, reqId, imageInfo.mimeType, imageBytes.length,
+          imageInfo.width, imageInfo.height, fileSha256, bytesToBase64(imageBytes), now
+        ),
+        db.prepare(`
+          INSERT INTO subadmin_balance_requests(
+            id, subadmin_id, amount, payment_method, recipient_upi, screenshot_id, utr_ref, status, created_at, updated_at
+          ) VALUES(?, ?, ?, ?, ?, ?, ?, 'PENDING', ?, ?)
+        `).bind(reqId, subId, amount, paymentMethod, recipientUpi, shotId, utrRef, now, now)
+      ]);
+    } catch (err) {
+      const msg = String(err?.message || err);
+      if (/unique|constraint/i.test(msg)) {
+        return json({ error: "Duplicate screenshot or UTR detected." }, 409);
+      }
+      throw err;
+    }
 
-    return json({ ok: true, balanceRequestId: reqId, status: "PENDING_REVIEW" });
+    return json({
+      ok: true,
+      balanceRequestId: reqId,
+      amount,
+      paymentMethod,
+      recipientUpi,
+      utrRef,
+      screenshotId: shotId,
+      status: "PENDING",
+      createdAt: now
+    });
   }
 
   return null;
@@ -473,9 +732,12 @@ export async function handleAdminSubadminExtensions(req, env, db, path, json) {
     const q = cleanStr(url.searchParams.get("q"), 80).toLowerCase();
 
     let sql = `
-      SELECT a.*, s.username, s.first_name, s.last_name, s.mobile_number, s.whatsapp_number,
-             s.date_of_birth, s.country, s.location, s.mobile_verification_status, s.whatsapp_verification_status,
-             s.applicant_submission_status, s.applicant_confirmed_at
+      SELECT a.id, a.subadmin_id, a.application_status, a.registration_date, a.review_date,
+             a.reviewed_by, a.rejection_reason, a.created_at, a.updated_at,
+             s.username, s.first_name, s.last_name, s.mobile_number, s.mobile_country_code,
+             s.whatsapp_number, s.whatsapp_country_code, s.date_of_birth, s.country, s.location,
+             s.mobile_verification_status, s.whatsapp_verification_status,
+             s.applicant_submission_status, s.applicant_confirmed_at, s.approval_status, s.account_status, s.active
       FROM subadmin_applications a
       JOIN subadmins s ON s.id = a.subadmin_id
     `;
@@ -483,18 +745,20 @@ export async function handleAdminSubadminExtensions(req, env, db, path, json) {
     const conditions = [];
 
     if (statusFilter && statusFilter !== "ALL") {
-      conditions.push("a.application_status = ?");
-      params.push(statusFilter);
+      if (statusFilter === "PENDING") {
+        conditions.push("a.application_status IN ('PENDING','APPLICANT_CONFIRMED')");
+      } else {
+        conditions.push("a.application_status = ?");
+        params.push(statusFilter);
+      }
     }
     if (q) {
-      conditions.push("(LOWER(s.username) LIKE ? OR LOWER(s.first_name) LIKE ? OR LOWER(s.last_name) LIKE ? OR s.mobile_number LIKE ? OR a.id LIKE ?)");
+      conditions.push("(LOWER(s.username) LIKE ? OR LOWER(s.first_name) LIKE ? OR LOWER(s.last_name) LIKE ? OR s.mobile_number LIKE ? OR LOWER(a.id) LIKE ?)");
       const lq = `%${q}%`;
       params.push(lq, lq, lq, lq, lq);
     }
 
-    if (conditions.length > 0) {
-      sql += " WHERE " + conditions.join(" AND ");
-    }
+    if (conditions.length > 0) sql += " WHERE " + conditions.join(" AND ");
     sql += " ORDER BY a.created_at DESC LIMIT 500";
 
     const r = await db.prepare(sql).bind(...params).all();
@@ -507,9 +771,13 @@ export async function handleAdminSubadminExtensions(req, env, db, path, json) {
     if (!id) return json({ error: "Application ID required" }, 400);
 
     const appRec = await db.prepare(`
-      SELECT a.*, s.username, s.first_name, s.last_name, s.mobile_number, s.whatsapp_number,
-             s.date_of_birth, s.country, s.location, s.mobile_verification_status, s.whatsapp_verification_status,
-             s.applicant_submission_status, s.applicant_confirmed_at, s.balance, s.active
+      SELECT a.id, a.subadmin_id, a.application_status, a.registration_date, a.review_date,
+             a.reviewed_by, a.rejection_reason, a.created_at, a.updated_at,
+             s.username, s.first_name, s.last_name, s.mobile_number, s.mobile_country_code,
+             s.whatsapp_number, s.whatsapp_country_code, s.date_of_birth, s.country, s.location,
+             s.mobile_verification_status, s.whatsapp_verification_status,
+             s.applicant_submission_status, s.applicant_confirmed_at, s.approval_status, s.account_status,
+             s.balance, s.active
       FROM subadmin_applications a
       JOIN subadmins s ON s.id = a.subadmin_id
       WHERE a.id = ?
@@ -517,6 +785,10 @@ export async function handleAdminSubadminExtensions(req, env, db, path, json) {
 
     if (!appRec) return json({ error: "Application not found" }, 404);
     return json({ ok: true, application: appRec });
+  }
+
+  if (path === "/api/admin/subadmins/applications/pdf" && method === "GET") {
+    return await handleSubadminSignupApi(req, env, db, "/api/subadmin/application/pdf", json, { role: "admin" });
   }
 
   if (path === "/api/admin/subadmins/applications/review" && method === "POST") {
@@ -538,13 +810,32 @@ export async function handleAdminSubadminExtensions(req, env, db, path, json) {
     const isActive = action === "APPROVE" ? 1 : 0;
 
     await db.batch([
-      db.prepare("UPDATE subadmin_applications SET application_status=?, review_date=?, reviewed_by='MAIN', rejection_reason=?, updated_at=? WHERE id=?")
-        .bind(nextAppStatus, now, action === "REJECT" ? reason : "", now, appId),
-      db.prepare("UPDATE subadmins SET approval_status=?, account_status=?, active=?, approved_at=CASE WHEN ?='APPROVE' THEN ? else approved_at END, rejected_at=CASE WHEN ?='REJECT' THEN ? else rejected_at END, rejection_reason=? WHERE id=?")
-        .bind(nextAppStatus, nextAccountStatus, isActive, action, now, action, now, action === "REJECT" ? reason : "", appRec.subadmin_id)
+      db.prepare(`
+        UPDATE subadmin_applications
+        SET application_status=?, review_date=?, reviewed_by='MAIN', rejection_reason=?, updated_at=?
+        WHERE id=?
+      `).bind(nextAppStatus, now, action === "REJECT" ? reason : "", now, appId),
+      db.prepare(`
+        UPDATE subadmins
+        SET approval_status=?, account_status=?, active=?,
+            approved_at=CASE WHEN ?='APPROVE' THEN ? ELSE approved_at END,
+            rejected_at=CASE WHEN ?='REJECT' THEN ? ELSE rejected_at END,
+            rejection_reason=?, updated_at=?
+        WHERE id=?
+      `).bind(nextAppStatus, nextAccountStatus, isActive, action, now, action, now, action === "REJECT" ? reason : "", now, appRec.subadmin_id),
+      writeAuditStmt(db, {
+        actor: "MAIN",
+        module: "SUBADMIN_APP",
+        action: nextAppStatus,
+        targetType: "APPLICATION",
+        targetId: appId,
+        summary: `${nextAppStatus} subadmin application ${appId}${reason ? " — " + reason : ""}`,
+        details: { subadminId: appRec.subadmin_id, reason },
+        createdAt: now
+      })
     ]);
 
-    return json({ ok: true, applicationId: appId, status: nextAppStatus });
+    return json({ ok: true, applicationId: appId, status: nextAppStatus, accountStatus: nextAccountStatus });
   }
 
   if (path === "/api/admin/subadmins/suspend" && method === "POST") {
@@ -553,14 +844,29 @@ export async function handleAdminSubadminExtensions(req, env, db, path, json) {
     const suspend = b.suspend === true;
     if (!subadminId) return json({ error: "subadminId required" }, 400);
 
+    const existing = await db.prepare("SELECT id, username FROM subadmins WHERE id=?").bind(subadminId).first();
+    if (!existing) return json({ error: "Subadmin not found" }, 404);
+
     const now = new Date().toISOString();
     const nextStatus = suspend ? "SUSPENDED" : "ACTIVE";
     const nextActive = suspend ? 0 : 1;
 
-    await db.prepare("UPDATE subadmins SET account_status=?, active=?, updated_at=? WHERE id=?")
-      .bind(nextStatus, nextActive, now, subadminId).run();
+    await db.batch([
+      db.prepare("UPDATE subadmins SET account_status=?, active=?, approval_status=CASE WHEN ?='ACTIVE' THEN 'APPROVED' ELSE approval_status END, updated_at=? WHERE id=?")
+        .bind(nextStatus, nextActive, nextStatus, now, subadminId),
+      writeAuditStmt(db, {
+        actor: "MAIN",
+        module: "SUBADMIN",
+        action: suspend ? "SUSPEND" : "REACTIVATE",
+        targetType: "SUBADMIN",
+        targetId: subadminId,
+        summary: `${suspend ? "Suspended" : "Reactivated"} subadmin ${existing.username}`,
+        details: { subadminId, accountStatus: nextStatus },
+        createdAt: now
+      })
+    ]);
 
-    return json({ ok: true, subadminId, accountStatus: nextStatus });
+    return json({ ok: true, subadminId, accountStatus: nextStatus, active: nextActive === 1 });
   }
 
   if (path === "/api/admin/subadmins/balance-requests" && method === "GET") {
@@ -568,19 +874,55 @@ export async function handleAdminSubadminExtensions(req, env, db, path, json) {
     const statusFilter = cleanStr(url.searchParams.get("status") || "ALL", 30).toUpperCase();
 
     let sql = `
-      SELECT r.*, s.username, s.first_name, s.last_name, s.balance AS current_balance
+      SELECT r.id, r.subadmin_id, r.amount, r.payment_method, r.recipient_upi, r.screenshot_id,
+             r.utr_ref, r.status, r.admin_note, r.approved_by, r.approved_at, r.created_at, r.updated_at,
+             s.username, s.first_name, s.last_name, s.balance AS current_balance
       FROM subadmin_balance_requests r
       JOIN subadmins s ON s.id = r.subadmin_id
     `;
     const params = [];
     if (statusFilter && statusFilter !== "ALL") {
-      sql += " WHERE r.status = ?";
-      params.push(statusFilter);
+      if (statusFilter === "PENDING") {
+        sql += " WHERE r.status IN ('PENDING','PENDING_REVIEW')";
+      } else {
+        sql += " WHERE r.status = ?";
+        params.push(statusFilter);
+      }
     }
     sql += " ORDER BY r.created_at DESC LIMIT 500";
 
     const r = await db.prepare(sql).bind(...params).all();
     return json({ ok: true, balanceRequests: r.results || [] });
+  }
+
+  if (path === "/api/admin/subadmins/balance-requests/screenshot" && method === "GET") {
+    const url = new URL(req.url);
+    const screenshotId = cleanStr(url.searchParams.get("screenshotId"), 80);
+    const requestId = cleanStr(url.searchParams.get("requestId"), 80);
+
+    const shot = screenshotId
+      ? await db.prepare("SELECT * FROM payment_screenshots WHERE id=?").bind(screenshotId).first()
+      : requestId
+        ? await db.prepare("SELECT * FROM payment_screenshots WHERE order_id=?").bind(requestId).first()
+        : null;
+
+    if (!shot) return json({ error: "Screenshot not found" }, 404);
+
+    return json({
+      ok: true,
+      screenshot: {
+        id: shot.id,
+        requestId: shot.order_id,
+        mimeType: shot.mime_type,
+        byteSize: Number(shot.byte_size || 0),
+        width: Number(shot.width || 0),
+        height: Number(shot.height || 0),
+        sha256Hash: shot.sha256_hash,
+        imageData: shot.image_data,
+        dataUrl: `data:${shot.mime_type};base64,${shot.image_data}`,
+        uploadedAt: shot.uploaded_at
+      }
+    });
   }
 
   if (path === "/api/admin/subadmins/balance-requests/review" && method === "POST") {
@@ -589,51 +931,162 @@ export async function handleAdminSubadminExtensions(req, env, db, path, json) {
     const action = cleanStr(b.action, 30).toUpperCase();
     const adminNote = cleanStr(b.adminNote || b.reason, 300);
 
-    if (!requestId || !["APPROVE", "REJECT"].includes(action)) {
-      return json({ error: "Valid requestId and action (APPROVE, REJECT) required" }, 400);
+    if (!requestId || !["APPROVE", "REJECT", "UNDER_REVIEW"].includes(action)) {
+      return json({ error: "Valid requestId and action (APPROVE, REJECT, UNDER_REVIEW) required" }, 400);
     }
 
     const reqRec = await db.prepare("SELECT * FROM subadmin_balance_requests WHERE id=?").bind(requestId).first();
     if (!reqRec) return json({ error: "Balance request not found" }, 404);
-    if (reqRec.status !== "PENDING_REVIEW") {
-      return json({ error: `Request already processed (current status: ${reqRec.status})` }, 409);
+
+    const allowedStates = ["PENDING", "PENDING_REVIEW", "UNDER_REVIEW"];
+    if (!allowedStates.includes(reqRec.status)) {
+      return json({ error: `Request already finalized (current status: ${reqRec.status})` }, 409);
     }
 
-    const sub = await db.prepare("SELECT * FROM subadmins WHERE id=?").bind(reqRec.subadmin_id).first();
+    const sub = await db.prepare("SELECT id, username, balance FROM subadmins WHERE id=?").bind(reqRec.subadmin_id).first();
     if (!sub) return json({ error: "Subadmin not found" }, 404);
 
     const now = new Date().toISOString();
+
+    if (action === "UNDER_REVIEW") {
+      const res = await db.batch([
+        db.prepare(`
+          UPDATE subadmin_balance_requests
+          SET status='UNDER_REVIEW', admin_note=?, updated_at=?
+          WHERE id=? AND status IN ('PENDING','PENDING_REVIEW','UNDER_REVIEW')
+        `).bind(adminNote, now, requestId),
+        writeAuditStmt(db, {
+          actor: "MAIN",
+          module: "BALANCE_REQUEST",
+          action: "UNDER_REVIEW",
+          targetType: "BALANCE_REQUEST",
+          targetId: requestId,
+          summary: `Marked balance request ${requestId} (${sub.username}, INR ${reqRec.amount}) as UNDER_REVIEW`,
+          details: { subadminId: sub.id, amount: reqRec.amount, adminNote },
+          createdAt: now
+        })
+      ]);
+      if (!(res[0]?.meta?.changes > 0)) {
+        return json({ error: "Request already finalized." }, 409);
+      }
+      return json({ ok: true, requestId, status: "UNDER_REVIEW" });
+    }
+
     if (action === "REJECT") {
-      await db.prepare("UPDATE subadmin_balance_requests SET status='REJECTED', admin_note=?, updated_at=? WHERE id=?")
-        .bind(adminNote, now, requestId).run();
+      const res = await db.batch([
+        db.prepare(`
+          UPDATE subadmin_balance_requests
+          SET status='REJECTED', admin_note=?, updated_at=?
+          WHERE id=? AND status IN ('PENDING','PENDING_REVIEW','UNDER_REVIEW')
+        `).bind(adminNote, now, requestId),
+        writeAuditStmt(db, {
+          actor: "MAIN",
+          module: "BALANCE_REQUEST",
+          action: "REJECT",
+          targetType: "BALANCE_REQUEST",
+          targetId: requestId,
+          summary: `Rejected balance request ${requestId} (${sub.username}, INR ${reqRec.amount})${adminNote ? " — " + adminNote : ""}`,
+          details: { subadminId: sub.id, amount: reqRec.amount, adminNote },
+          createdAt: now
+        })
+      ]);
+      if (!(res[0]?.meta?.changes > 0)) {
+        return json({ error: "Request already finalized." }, 409);
+      }
       return json({ ok: true, requestId, status: "REJECTED" });
     }
 
-    // APPROVE -> credit balance atomically
+    // APPROVE -> atomic guard prevents double approval / race-condition double credit
     const balanceBefore = Number(sub.balance || 0);
     const creditAmount = Number(reqRec.amount);
     const balanceAfter = balanceBefore + creditAmount;
 
-    await db.batch([
-      db.prepare("UPDATE subadmin_balance_requests SET status='APPROVED', admin_note=?, approved_by='MAIN', approved_at=?, updated_at=? WHERE id=?")
-        .bind(adminNote, now, now, requestId),
-      db.prepare("UPDATE subadmins SET balance=balance+?, updated_at=? WHERE id=?").bind(creditAmount, now, sub.id),
+    const results = await db.batch([
       db.prepare(`
-        INSERT INTO wallet_transactions(id, subadmin_id, amount, type, note, actor_id, request_id, username_snapshot, balance_before, balance_after, created_at)
-        VALUES(?, ?, ?, 'topup', ?, 'MAIN', ?, ?, ?, ?, ?)
+        UPDATE subadmin_balance_requests
+        SET status='APPROVED', admin_note=?, approved_by='MAIN', approved_at=?, updated_at=?
+        WHERE id=? AND status IN ('PENDING','PENDING_REVIEW','UNDER_REVIEW')
+      `).bind(adminNote, now, now, requestId),
+      db.prepare(`
+        UPDATE subadmins
+        SET balance=balance+?, updated_at=?
+        WHERE id=? AND changes()>0
+      `).bind(creditAmount, now, sub.id),
+      db.prepare(`
+        INSERT INTO wallet_transactions(
+          id, subadmin_id, amount, type, note, actor_id, request_id,
+          username_snapshot, key_hash, key_hint, balance_before, balance_after, created_at
+        )
+        SELECT ?, ?, ?, 'balance_request_approved', ?, 'MAIN', ?, ?, '', '', ?, ?, ?
+        WHERE changes()>0
       `).bind(
-        crypto.randomUUID(), sub.id, creditAmount,
-        `Balance request approved (${requestId})${adminNote ? ": " + adminNote : ""}`,
-        requestId, sub.username || "", balanceBefore, balanceAfter, now
-      )
+        crypto.randomUUID(),
+        sub.id,
+        creditAmount,
+        `Balance request approved (${requestId})${reqRec.utr_ref ? " UTR: " + reqRec.utr_ref : ""}${adminNote ? " — " + adminNote : ""}`,
+        requestId,
+        sub.username || "",
+        balanceBefore,
+        balanceAfter,
+        now
+      ),
+      writeAuditStmt(db, {
+        actor: "MAIN",
+        module: "BALANCE_REQUEST",
+        action: "APPROVE",
+        targetType: "BALANCE_REQUEST",
+        targetId: requestId,
+        summary: `Approved balance request ${requestId}: credited INR ${creditAmount} to ${sub.username}`,
+        details: { subadminId: sub.id, amount: creditAmount, balanceBefore, balanceAfter, utrRef: reqRec.utr_ref },
+        createdAt: now
+      })
     ]);
 
-    return json({ ok: true, requestId, status: "APPROVED", creditedAmount: creditAmount, newBalance: balanceAfter });
+    if (!(results[0]?.meta?.changes > 0)) {
+      return json({ error: "Balance request was already approved or rejected (duplicate approval blocked)." }, 409);
+    }
+
+    const updatedSub = await db.prepare("SELECT balance FROM subadmins WHERE id=?").bind(sub.id).first();
+
+    return json({
+      ok: true,
+      requestId,
+      status: "APPROVED",
+      creditedAmount: creditAmount,
+      newBalance: Number(updatedSub?.balance ?? balanceAfter)
+    });
+  }
+
+  if (path === "/api/admin/subadmins/keys" && method === "GET") {
+    const r = await db.prepare(`
+      SELECT k.key_hint, k.owner_id, COALESCE(s.username, k.owner_id) AS owner_username,
+             k.plan_name, k.paid_amount, k.status, k.revoked, COALESCE(k.disabled,0) AS disabled,
+             k.expires_at, k.activated_at, k.created_at,
+             (SELECT COUNT(*) FROM devices d WHERE d.key_hash = k.key_hash) AS device_count,
+             k.max_devices
+      FROM activation_keys k
+      LEFT JOIN subadmins s ON s.id = k.owner_id
+      WHERE k.owner_id <> 'MAIN' AND COALESCE(k.deleted, 0) = 0
+      ORDER BY k.created_at DESC LIMIT 500
+    `).all();
+    return json({ ok: true, keys: r.results || [] });
+  }
+
+  if (path === "/api/admin/subadmins/pricing-overrides" && method === "GET") {
+    const r = await db.prepare(`
+      SELECT o.subadmin_id, s.username AS subadmin_username, o.plan_id,
+             p.name AS plan_name, p.price AS default_price, o.price, o.active, o.updated_at
+      FROM subadmin_pricing_overrides o
+      LEFT JOIN subadmins s ON s.id = o.subadmin_id
+      LEFT JOIN pricing_plans p ON p.id = o.plan_id
+      ORDER BY o.updated_at DESC
+    `).all();
+    return json({ ok: true, overrides: r.results || [] });
   }
 
   if (path === "/api/admin/settings/whatsapp-group" && method === "GET") {
-    const row = await db.prepare("SELECT setting_value FROM ul_settings WHERE setting_key='subadmin_whatsapp_group_url'").first();
-    return json({ ok: true, whatsappGroupUrl: row?.setting_value || "https://chat.whatsapp.com/LuwhqlOricn7spjB7fPM6s?s=sh&p=a&iam=2" });
+    const whatsappGroupUrl = await getSetting(db, "subadmin_whatsapp_group_url", DEFAULT_WA_GROUP_URL);
+    return json({ ok: true, whatsappGroupUrl });
   }
 
   if (path === "/api/admin/settings/whatsapp-group" && method === "POST") {
@@ -642,11 +1095,75 @@ export async function handleAdminSubadminExtensions(req, env, db, path, json) {
     if (!url || !url.startsWith("https://chat.whatsapp.com/")) {
       return json({ error: "Valid https://chat.whatsapp.com/... invite link required" }, 400);
     }
-    await db.prepare(`
-      INSERT INTO ul_settings(setting_key, setting_value) VALUES('subadmin_whatsapp_group_url', ?)
-      ON CONFLICT(setting_key) DO UPDATE SET setting_value=excluded.setting_value
-    `).bind(url).run();
+    const now = new Date().toISOString();
+    await db.batch([
+      db.prepare(`
+        INSERT INTO ul_settings(setting_key, setting_value) VALUES('subadmin_whatsapp_group_url', ?)
+        ON CONFLICT(setting_key) DO UPDATE SET setting_value=excluded.setting_value
+      `).bind(url),
+      writeAuditStmt(db, {
+        actor: "MAIN",
+        module: "SETTINGS",
+        action: "UPDATE_WHATSAPP_GROUP",
+        targetType: "SETTING",
+        targetId: "subadmin_whatsapp_group_url",
+        summary: "Updated Sub Admin WhatsApp group invite URL",
+        details: { url },
+        createdAt: now
+      })
+    ]);
     return json({ ok: true, whatsappGroupUrl: url });
+  }
+
+  if (path === "/api/admin/settings/server-domain" && method === "GET") {
+    const serverDomain = await getSetting(db, "server_domain", DEFAULT_SERVER_DOMAIN);
+    const buyPageUrl = await getSetting(db, "buy_page_url", serverDomain);
+    const ownerUpiId = await getSetting(db, "owner_upi_id", OWNER_UPI_ID);
+    return json({ ok: true, serverDomain, buyPageUrl, ownerUpiId });
+  }
+
+  if (path === "/api/admin/settings/server-domain" && method === "POST") {
+    const b = await req.json().catch(() => ({}));
+    const serverDomain = cleanStr(b.serverDomain, 300).replace(/\/+$/, "");
+    const buyPageUrl = cleanStr(b.buyPageUrl || serverDomain, 300);
+    const ownerUpiId = cleanStr(b.ownerUpiId || OWNER_UPI_ID, 120);
+
+    if (!/^https:\/\/[a-z0-9.-]+(:\d+)?(\/.*)?$/i.test(serverDomain)) {
+      return json({ error: "Server Domain must be a valid https:// URL (e.g. https://ultra-loader.ultraloader.workers.dev)" }, 400);
+    }
+    if (!/^https:\/\/[a-z0-9.-]+(:\d+)?(\/.*)?$/i.test(buyPageUrl)) {
+      return json({ error: "Buy Activation Key URL must be a valid https:// URL" }, 400);
+    }
+    if (!/^[a-zA-Z0-9._-]+@[a-zA-Z0-9.-]+$/.test(ownerUpiId)) {
+      return json({ error: "Owner UPI ID must look like name@bank (e.g. 8116598478-2@ybl)" }, 400);
+    }
+
+    const now = new Date().toISOString();
+    await db.batch([
+      db.prepare(`
+        INSERT INTO ul_settings(setting_key, setting_value) VALUES('server_domain', ?)
+        ON CONFLICT(setting_key) DO UPDATE SET setting_value=excluded.setting_value
+      `).bind(serverDomain),
+      db.prepare(`
+        INSERT INTO ul_settings(setting_key, setting_value) VALUES('buy_page_url', ?)
+        ON CONFLICT(setting_key) DO UPDATE SET setting_value=excluded.setting_value
+      `).bind(buyPageUrl),
+      db.prepare(`
+        INSERT INTO ul_settings(setting_key, setting_value) VALUES('owner_upi_id', ?)
+        ON CONFLICT(setting_key) DO UPDATE SET setting_value=excluded.setting_value
+      `).bind(ownerUpiId),
+      writeAuditStmt(db, {
+        actor: "MAIN",
+        module: "SETTINGS",
+        action: "UPDATE_SERVER_DOMAIN",
+        targetType: "SETTING",
+        targetId: "server_domain",
+        summary: `Updated server domain (${serverDomain}) and UPI ID (${ownerUpiId})`,
+        details: { serverDomain, buyPageUrl, ownerUpiId },
+        createdAt: now
+      })
+    ]);
+    return json({ ok: true, serverDomain, buyPageUrl, ownerUpiId });
   }
 
   if (path === "/api/admin/subadmins/login-history" && method === "GET") {

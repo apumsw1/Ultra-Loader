@@ -1,128 +1,120 @@
 import { cleanStr } from "./forensics.js";
 
-export function generateSubAdminApplicationPdf(appData) {
-  const appId = cleanStr(appData.appId || "APP-000000", 60);
-  const firstName = cleanStr(appData.firstName, 80);
-  const lastName = cleanStr(appData.lastName, 80);
-  const username = cleanStr(appData.username, 80);
-  const mobile = cleanStr(appData.mobileNumber, 40);
-  const whatsapp = cleanStr(appData.whatsappNumber, 40);
-  const dob = cleanStr(appData.dateOfBirth, 30);
-  const country = cleanStr(appData.country, 60);
-  const location = cleanStr(appData.location || "Not Provided", 120);
-  const regDate = cleanStr(appData.createdAt || new Date().toISOString(), 40);
-  const mobileVer = cleanStr(appData.mobileVerificationStatus || "UNVERIFIED", 30);
-  const whatsappVer = cleanStr(appData.whatsappVerificationStatus || "UNVERIFIED", 30);
-  const status = cleanStr(appData.applicationStatus || "PENDING", 30);
+function pdfEscape(input) {
+  return String(input ?? "")
+    .replace(/[^\x20-\x7E]/g, " ")
+    .replace(/\\/g, "\\\\")
+    .replace(/\(/g, "\\(")
+    .replace(/\)/g, "\\)")
+    .trim();
+}
 
-  // We build a clean, valid PDF 1.4 document stream containing text and tables
-  const lines = [
-    "%PDF-1.4",
-    "1 0 obj",
-    "<< /Type /Catalog /Pages 2 0 R >>",
-    "endobj",
-    "2 0 obj",
-    "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
-    "endobj",
-    "3 0 obj",
-    "<< /Type /Page /Parent 2 0 R /Resources 4 0 R /MediaBox [0 0 595 842] /Contents 5 0 R >>",
-    "endobj",
-    "4 0 obj",
-    "<< /Font << /F1 6 0 R /F2 7 0 R >> >>",
-    "endobj",
-    "6 0 obj",
-    "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
-    "endobj",
-    "7 0 obj",
-    "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>",
-    "endobj",
-    "5 0 obj",
-    "<< /Length 2650 >>",
-    "stream",
-    "BT",
-    "/F2 16 Tf",
-    "50 800 Td",
-    "(ULTRA LOADER -- SUB ADMIN APPLICATION FORM) Tj",
-    "0 -22 Td",
-    "/F1 10 Tf",
-    `(Application ID: ${appId} | Status: ${status}) Tj`,
-    "0 -25 Td",
-    "/F2 12 Tf",
-    "(=== 1. BENGALI INSTRUCTIONS ===) Tj",
-    "0 -16 Td",
-    "/F1 9 Tf",
-    "(Apnar Sub Admin Registration somponno hoyeche. Nirdeshguli folon korun:) Tj",
-    "0 -14 Td",
-    "(1. Ei Application Form PDF download korun.) Tj",
-    "0 -14 Td",
-    "(2. Nicher WhatsApp Group button-e click kore amader WhatsApp Group-e প্রবেশ korun.) Tj",
-    "0 -14 Td",
-    "(3. Group-e giye download kora PDF file-ti upload korun.) Tj",
-    "0 -14 Td",
-    "(4. Main Admin apnar application jayach kore Approve ba Reject korben.) Tj",
-    "0 -22 Td",
-    "/F2 12 Tf",
-    "(=== 2. HINDI INSTRUCTIONS ===) Tj",
-    "0 -16 Td",
-    "/F1 9 Tf",
-    "(Aapka Sub Admin Registration safaltapoorvak pura ho gaya hai. Nirdeshon ka palan karein:) Tj",
-    "0 -14 Td",
-    "(1. Apna Application Form PDF download karein.) Tj",
-    "0 -14 Td",
-    "(2. WhatsApp Group me download ki gayi PDF file upload karein aur send karein.) Tj",
-    "0 -14 Td",
-    "(3. Main Admin aapke application ki jaanch karke Approve ya Reject karenge.) Tj",
-    "0 -22 Td",
-    "/F2 12 Tf",
-    "(=== 3. ENGLISH INSTRUCTIONS ===) Tj",
-    "0 -16 Td",
-    "/F1 9 Tf",
-    "(Your Sub Admin Registration has been completed successfully. Please follow:) Tj",
-    "0 -14 Td",
-    "(1. Download your Application Form PDF.) Tj",
-    "0 -14 Td",
-    "(2. Open the official WhatsApp Group and upload/send this PDF file.) Tj",
-    "0 -14 Td",
-    "(3. Main Admin will review your application and Approve or Reject it.) Tj",
-    "0 -28 Td",
-    "/F2 13 Tf",
-    "(=== 4. APPLICANT DETAILS ===) Tj",
-    "0 -18 Td",
-    "/F1 10 Tf",
-    `First Name: ${firstName}   Last Name: ${lastName} Tj`,
-    "0 -16 Td",
-    `Username / Advisor Name: ${username} Tj`,
-    "0 -16 Td",
-    `Mobile Number: ${mobile} [${mobileVer}] Tj`,
-    "0 -16 Td",
-    `WhatsApp Number: ${whatsapp} [${whatsappVer}] Tj`,
-    "0 -16 Td",
-    `Date of Birth: ${dob}   Country: ${country} Tj`,
-    "0 -16 Td",
-    `Location / Address: ${location} Tj`,
-    "0 -16 Td",
-    `Registration Date & Time: ${regDate} Tj`,
-    "0 -16 Td",
-    `Application Status: ${status} Tj`,
-    "ET",
-    "endstream",
-    "endobj",
-    "xref",
-    "0 8",
-    "0000000000 65535 f ",
-    "0000000009 00000 n ",
-    "0000000058 00000 n ",
-    "0000000115 00000 n ",
-    "0000000215 00000 n ",
-    "0000000300 00000 n ",
-    "0000003050 00000 n ",
-    "0000003120 00000 n ",
-    "trailer",
-    "<< /Size 8 /Root 1 0 R >>",
-    "startxref",
-    "3200",
-    "%%EOF"
+export function generateSubAdminApplicationPdf(appData) {
+  const appId = pdfEscape(cleanStr(appData.appId || "APP-000000", 60));
+  const firstName = pdfEscape(cleanStr(appData.firstName, 80));
+  const lastName = pdfEscape(cleanStr(appData.lastName, 80));
+  const username = pdfEscape(cleanStr(appData.username, 80));
+  const mobile = pdfEscape(cleanStr(appData.mobileNumber, 40));
+  const whatsapp = pdfEscape(cleanStr(appData.whatsappNumber, 40));
+  const dob = pdfEscape(cleanStr(appData.dateOfBirth, 30));
+  const country = pdfEscape(cleanStr(appData.country, 60));
+  const location = pdfEscape(cleanStr(appData.location || "Not Provided", 120));
+  const regDate = pdfEscape(cleanStr(appData.createdAt || new Date().toISOString(), 40));
+  const mobileVer = pdfEscape(cleanStr(appData.mobileVerificationStatus || "UNVERIFIED", 30));
+  const whatsappVer = pdfEscape(cleanStr(appData.whatsappVerificationStatus || "UNVERIFIED", 30));
+  const status = pdfEscape(cleanStr(appData.applicationStatus || "PENDING", 30));
+  const groupUrl = pdfEscape(
+    cleanStr(
+      appData.whatsappGroupUrl || "https://chat.whatsapp.com/LuwhqlOricn7spjB7fPM6s?s=sh&p=a&iam=2",
+      240
+    )
+  );
+
+  // Content stream strictly excludes passwords, password hashes, OTPs, API keys, and secrets.
+  const streamLines = [
+    "q",
+    "0.05 0.09 0.16 rg 0 760 595 82 re f",
+    "0.76 0.22 0.29 rg 0 755 595 5 re f",
+    "BT /F2 20 Tf 1 1 1 rg 45 805 Td (ULTRA LOADER) Tj ET",
+    "BT /F1 11 Tf 0.85 0.90 0.96 rg 45 782 Td (SUB ADMIN REGISTRATION APPLICATION FORM) Tj ET",
+    "BT /F2 10 Tf 1 0.80 0.45 rg 370 805 Td (STATUS: " + status + ") Tj ET",
+    "BT /F1 9 Tf 0.85 0.90 0.96 rg 370 785 Td (App ID: " + appId + ") Tj ET",
+
+    "0.95 0.97 0.99 rg 40 480 515 245 re f",
+    "0.78 0.84 0.91 RG 1 w 40 480 515 245 re S",
+    "0.08 0.13 0.22 rg",
+    "BT /F2 12 Tf 55 702 Td (APPLICANT DETAILS) Tj ET",
+    "0.78 0.84 0.91 RG 0.7 w 55 693 m 540 693 l S",
+    "0.12 0.16 0.24 rg",
+    "BT /F2 10 Tf 55 672 Td (Application ID:) Tj /F1 10 Tf 145 0 Td (" + appId + ") Tj ET",
+    "BT /F2 10 Tf 55 650 Td (First Name:) Tj /F1 10 Tf 145 0 Td (" + firstName + ") Tj ET",
+    "BT /F2 10 Tf 55 628 Td (Last Name:) Tj /F1 10 Tf 145 0 Td (" + lastName + ") Tj ET",
+    "BT /F2 10 Tf 55 606 Td (Username / Advisor:) Tj /F1 10 Tf 145 0 Td (" + username + ") Tj ET",
+    "BT /F2 10 Tf 55 584 Td (Mobile Number:) Tj /F1 10 Tf 145 0 Td (" + mobile + "  [" + mobileVer + "]) Tj ET",
+    "BT /F2 10 Tf 55 562 Td (WhatsApp Number:) Tj /F1 10 Tf 145 0 Td (" + whatsapp + "  [" + whatsappVer + "]) Tj ET",
+    "BT /F2 10 Tf 55 540 Td (Date of Birth:) Tj /F1 10 Tf 145 0 Td (" + dob + ") Tj ET",
+    "BT /F2 10 Tf 55 518 Td (Country:) Tj /F1 10 Tf 145 0 Td (" + country + ") Tj ET",
+    "BT /F2 10 Tf 55 496 Td (Location:) Tj /F1 10 Tf 145 0 Td (" + location + ") Tj ET",
+
+    "0.95 0.97 0.99 rg 40 390 515 72 re f",
+    "0.78 0.84 0.91 RG 1 w 40 390 515 72 re S",
+    "0.12 0.16 0.24 rg",
+    "BT /F2 10 Tf 55 440 Td (Registration Date/Time:) Tj /F1 10 Tf 145 0 Td (" + regDate + ") Tj ET",
+    "BT /F2 10 Tf 55 418 Td (Verification Status:) Tj /F1 10 Tf 145 0 Td (Mobile: " + mobileVer + " | WhatsApp: " + whatsappVer + ") Tj ET",
+    "BT /F2 10 Tf 55 398 Td (Application Status:) Tj /F1 10 Tf 145 0 Td (" + status + " (Main Admin approval required)) Tj ET",
+
+    "0.99 0.96 0.92 rg 40 165 515 205 re f",
+    "0.86 0.65 0.25 RG 1 w 40 165 515 205 re S",
+    "0.45 0.25 0.04 rg",
+    "BT /F2 11 Tf 55 347 Td (SUBMISSION INSTRUCTIONS (MANUAL UPLOAD REQUIRED)) Tj ET",
+    "0.18 0.22 0.28 rg",
+    "BT /F2 10 Tf 55 322 Td (ENGLISH:) Tj ET",
+    "BT /F1 9.5 Tf 55 307 Td (1. Download this Application Form PDF.) Tj ET",
+    "BT /F1 9.5 Tf 55 292 Td (2. Open the official WhatsApp group, upload this PDF file and send it.) Tj ET",
+    "BT /F1 9.5 Tf 55 277 Td (3. Wait for Main Admin review and approval before Sub Admin login.) Tj ET",
+
+    "BT /F2 10 Tf 55 252 Td (BENGALI (Transliterated for PDF compatibility):) Tj ET",
+    "BT /F1 9.5 Tf 55 237 Td (PDF download kore WhatsApp group-e jan ebong file-ti upload kore pathan.) Tj ET",
+
+    "BT /F2 10 Tf 55 212 Td (HINDI (Transliterated for PDF compatibility):) Tj ET",
+    "BT /F1 9.5 Tf 55 197 Td (PDF download karein, WhatsApp group me jaakar file upload karke bhejein.) Tj ET",
+
+    "BT /F2 9 Tf 55 177 Td (WhatsApp Group:) Tj /F1 8.5 Tf 82 0 Td (" + groupUrl + ") Tj ET",
+
+    "0.42 0.48 0.56 rg",
+    "BT /F1 8.5 Tf 45 65 Td (Security Notice: This PDF never contains passwords, hashes, OTPs, API keys, or secrets.) Tj ET",
+    "BT /F1 8.5 Tf 45 50 Td (Generated by ULTRA LOADER Official Web Portal.) Tj ET",
+    "Q"
   ];
 
-  return lines.join("\n");
+  const streamContent = streamLines.join("\n") + "\n";
+  const enc = new TextEncoder();
+  const streamByteLength = enc.encode(streamContent).length;
+
+  const objects = [
+    "1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n",
+    "2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n",
+    "3 0 obj\n<< /Type /Page /Parent 2 0 R /Resources 4 0 R /MediaBox [0 0 595 842] /Contents 5 0 R >>\nendobj\n",
+    "4 0 obj\n<< /Font << /F1 6 0 R /F2 7 0 R >> >>\nendobj\n",
+    `5 0 obj\n<< /Length ${streamByteLength} >>\nstream\n${streamContent}endstream\nendobj\n`,
+    "6 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n",
+    "7 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>\nendobj\n"
+  ];
+
+  let pdf = "%PDF-1.4\n";
+  const offsets = [0];
+  for (const obj of objects) {
+    offsets.push(enc.encode(pdf).length);
+    pdf += obj;
+  }
+
+  const xrefOffset = enc.encode(pdf).length;
+  pdf += `xref\n0 ${objects.length + 1}\n`;
+  pdf += "0000000000 65535 f \n";
+  for (let i = 1; i < offsets.length; i++) {
+    pdf += String(offsets[i]).padStart(10, "0") + " 00000 n \n";
+  }
+  pdf += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xrefOffset}\n%%EOF\n`;
+
+  return enc.encode(pdf);
 }

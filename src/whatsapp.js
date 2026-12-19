@@ -1,7 +1,7 @@
-import { cleanStr, sha256 } from "./forensics.js";
+import { cleanStr } from "./forensics.js";
 
 export async function sendWhatsAppOtp({ env, toNumber, otpCode }) {
-  const accessToken = cleanStr(env?.WHATSAPP_ACCESS_TOKEN, 300);
+  const accessToken = cleanStr(env?.WHATSAPP_ACCESS_TOKEN, 500);
   const phoneNumberId = cleanStr(env?.WHATSAPP_PHONE_NUMBER_ID, 100);
   const templateName = cleanStr(env?.WHATSAPP_OTP_TEMPLATE_NAME || "subadmin_auth_otp", 80);
   const templateLang = cleanStr(env?.WHATSAPP_TEMPLATE_LANG || "en", 20);
@@ -10,6 +10,7 @@ export async function sendWhatsAppOtp({ env, toNumber, otpCode }) {
     return {
       success: false,
       delivered: false,
+      configured: false,
       error: "Meta WhatsApp Cloud API credentials (WHATSAPP_ACCESS_TOKEN and WHATSAPP_PHONE_NUMBER_ID) are not configured."
     };
   }

@@ -7,7 +7,7 @@
     "dev": "node scripts/dev-server.mjs",
     "start": "node scripts/dev-server.mjs",
     "test": "node --test tests/worker.test.mjs",
-    "lint": "node --check src/index.js && node --check src/ui.js && node --check src/forensics.js && node --check scripts/dev-server.mjs && node --check tests/worker.test.mjs",
-    "build": "node --check src/index.js && node --check src/ui.js && node --check src/forensics.js && node --check scripts/dev-server.mjs"
+    "lint": "node --check src/index.js && node --check src/ui.js && node --check src/forensics.js && node --check src/subadmin.js && node --check src/pdf.js && node --check src/whatsapp.js && node --check src/countries.js && node --check scripts/dev-server.mjs && node --check tests/worker.test.mjs",
+    "build": "node --check src/index.js && node --check src/ui.js && node --check src/forensics.js && node --check src/subadmin.js && node --check src/pdf.js && node --check src/whatsapp.js && node --check src/countries.js && node --check scripts/dev-server.mjs"
   }
 }
