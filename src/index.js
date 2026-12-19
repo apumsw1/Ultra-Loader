@@ -17,6 +17,7 @@ import {
   bytesToBase64,
   base64ToBytes,
   inspectImageBytes,
+  getAiVisionStatus,
   analyzeScreenshotEvidence,
   evaluateVerificationChecks,
   inspectApkBytes,
@@ -1046,6 +1047,19 @@ async function getSystemSettings(db) {
     ai_confidence_threshold: Math.max(40, Math.min(99, Number(map.get("ai_confidence_threshold") ?? DEFAULT_AI_CONFIDENCE_THRESHOLD))),
     payment_time_tolerance_sec: Math.max(30, Math.min(900, Number(map.get("payment_time_tolerance_sec") ?? DEFAULT_TIME_TOLERANCE_SEC)))
   };
+}
+
+async function getOwnerUpiId(db) {
+  try {
+    const row = await db.prepare(
+      "SELECT setting_value FROM ul_settings WHERE setting_key='owner_upi_id'"
+    ).first();
+    const val = str(row?.setting_value || "", 120);
+    if (val && /^[a-zA-Z0-9._-]+@[a-zA-Z0-9.-]+$/.test(val)) {
+      return val;
+    }
+  } catch {}
+  return OWNER_UPI_ID;
 }
 
 function recordPurchaseAuditStmt(db, {
@@ -3850,6 +3864,243 @@ async function adminRoutes(req, env, db, path) {
     return json({ ok: true, purchase: formatPaymentOrder(updated, false) });
   }
 
+  if (path === "/api/admin/purchases/reverify" && method === "POST") {
+    const orderId = str(b.orderId, 100);
+    if (!orderId) return json({ error: "orderId is required" }, 400);
+
+    const order = await db.prepare(`
+      SELECT po.*, k.status AS key_status, k.revoked AS key_revoked, k.expires_at AS key_expires_at
+      FROM payment_orders po
+      LEFT JOIN activation_keys k ON k.key_hash = po.generated_key_hash
+      WHERE po.id=?
+    `).bind(orderId).first();
+    if (!order) return json({ error: "Purchase order not found" }, 404);
+    if (order.generated_key_hash && order.generated_key_hint) {
+      return json({
+        ok: true,
+        idempotentReplay: true,
+        activationKey: order.generated_key_hint,
+        purchase: formatPaymentOrder(order, true)
+      });
+    }
+    if (order.payment_status === "Cancelled" || order.payment_status === "Successful") {
+      return json({ error: `Order is already ${order.payment_status}` }, 409);
+    }
+
+    const shot = await db.prepare("SELECT * FROM payment_screenshots WHERE order_id=?").bind(orderId).first();
+    if (!shot || !shot.image_data) {
+      return json({ error: "No saved screenshot found for this order" }, 404);
+    }
+
+    let imageBytes;
+    let imageInfo;
+    try {
+      imageBytes = base64ToBytes(shot.image_data);
+      imageInfo = inspectImageBytes(imageBytes);
+    } catch (e) {
+      return json({ error: e.message || "Stored screenshot image is invalid" }, 400);
+    }
+
+    const nowMs = Date.now();
+    const now = new Date(nowMs).toISOString();
+    const sysCfg = await getSystemSettings(db);
+    const { analyzerSource, analyzerDiagnostic, parsed, forensics } = await analyzeScreenshotEvidence({
+      env,
+      order,
+      bytes: imageBytes,
+      imageInfo,
+      clientOcrText: ""
+    });
+
+    if (parsed.txnRef) {
+      const dupUtr = await db.prepare(
+        "SELECT id FROM payment_orders WHERE LOWER(REPLACE(COALESCE(upi_txn_ref,''),' ',''))=LOWER(?) AND id<>?"
+      ).bind(parsed.txnRef, orderId).first();
+      if (dupUtr) {
+        const reasonMsg = `Duplicate Transaction ID / UTR (${parsed.txnRef}) already used in order ${dupUtr.id}.`;
+        await db.batch([
+          db.prepare(`
+            UPDATE payment_orders
+            SET payment_status='Rejected',
+                verification_result='REJECTED',
+                verification_reasons=?,
+                updated_at=?
+            WHERE id=? AND generated_key_hash=''
+          `).bind(JSON.stringify([reasonMsg]), now, orderId),
+          recordPurchaseAuditStmt(db, {
+            orderId,
+            actor: "MAIN",
+            action: "ADMIN_REVERIFY_DUPLICATE_UTR_REJECTED",
+            reason: reasonMsg,
+            details: { txnRef: parsed.txnRef, matchedOrderId: dupUtr.id },
+            createdAt: now
+          })
+        ]);
+        const updatedDup = await db.prepare("SELECT * FROM payment_orders WHERE id=?").bind(orderId).first();
+        return json({ ok: false, error: reasonMsg, purchase: formatPaymentOrder(updatedDup, false) }, 409);
+      }
+    }
+
+    const evalRes = evaluateVerificationChecks({
+      order,
+      parsed,
+      forensics,
+      nowMs,
+      analyzerSource,
+      analyzerDiagnostic,
+      confidenceThreshold: sysCfg.ai_confidence_threshold,
+      pastToleranceSec: sysCfg.payment_time_tolerance_sec
+    });
+
+    const extractedSummary = {
+      analyzerSource,
+      analyzerDiagnostic,
+      status: parsed.status,
+      detectedAmount: parsed.detectedAmount,
+      receiverUpi: parsed.receiverUpi,
+      payerInfo: parsed.payerInfo,
+      txnRef: parsed.txnRef,
+      parsedTime: parsed.parsedTime,
+      forensics,
+      timestampComparison: evalRes.timestampComparison,
+      verificationConfidence: evalRes.verificationConfidence,
+      manipulationScore: evalRes.manipulationScore
+    };
+
+    if (!evalRes.approved) {
+      const nextPayStatus = evalRes.hardRejection ? "Rejected" : "Pending Review";
+      await db.batch([
+        db.prepare("UPDATE payment_screenshots SET ocr_text=?, extracted_json=? WHERE id=?").bind(
+          parsed.rawText || "",
+          JSON.stringify(extractedSummary),
+          shot.id
+        ),
+        db.prepare(`
+          UPDATE payment_orders
+          SET payment_status=?,
+              verification_mode='AI_SCREENSHOT_CHECK',
+              verification_result=?,
+              verification_reasons=?,
+              verification_confidence=?,
+              manipulation_score=?,
+              ai_analysis_json=?,
+              payer_info=?,
+              upi_txn_ref=CASE WHEN ?<>'' THEN ? ELSE upi_txn_ref END,
+              payment_date=?,
+              payment_time=?,
+              payment_timestamp=?,
+              updated_at=?
+          WHERE id=? AND generated_key_hash=''
+        `).bind(
+          nextPayStatus,
+          evalRes.resultCode,
+          JSON.stringify(evalRes.reasons),
+          evalRes.verificationConfidence,
+          evalRes.manipulationScore,
+          JSON.stringify(evalRes.aiAnalysis || extractedSummary),
+          parsed.payerInfo || "",
+          parsed.txnRef || "", parsed.txnRef || "",
+          parsed.parsedTime?.dateLabel || "",
+          parsed.parsedTime?.timeLabel || "",
+          parsed.parsedTime?.iso || "",
+          now,
+          orderId
+        ),
+        recordPurchaseAuditStmt(db, {
+          orderId,
+          actor: "MAIN",
+          action: "ADMIN_REVERIFY_INCONCLUSIVE",
+          reason: evalRes.reasons.join(" "),
+          details: extractedSummary,
+          createdAt: now
+        })
+      ]);
+      const updatedFail = await db.prepare("SELECT * FROM payment_orders WHERE id=?").bind(orderId).first();
+      return json({
+        ok: false,
+        error: evalRes.reasons[0] || "Verification requires manual review",
+        purchase: formatPaymentOrder(updatedFail, false)
+      }, 422);
+    }
+
+    const keyData = await prepareOrderActivationKey(order, nowMs, 1);
+    const txRequestId = `order_ai_verified_${orderId}`;
+    const orderForKey = { ...order, upi_txn_ref: parsed.txnRef };
+    await db.batch([
+      db.prepare("UPDATE payment_screenshots SET ocr_text=?, extracted_json=? WHERE id=?").bind(
+        parsed.rawText || "",
+        JSON.stringify(extractedSummary),
+        shot.id
+      ),
+      db.prepare(`
+        UPDATE payment_orders
+        SET payment_status='Successful',
+            verification_mode='AI_SCREENSHOT_AUTO',
+            verification_result='SCREENSHOT_VERIFIED',
+            verification_reasons=?,
+            verification_confidence=?,
+            manipulation_score=?,
+            ai_analysis_json=?,
+            payer_info=?,
+            upi_txn_ref=?,
+            payment_date=?,
+            payment_time=?,
+            payment_timestamp=?,
+            generated_key_hash=?,
+            generated_key_hint=?,
+            paid_at=?,
+            key_generated_at=?,
+            updated_at=?
+        WHERE id=? AND generated_key_hash=''
+      `).bind(
+        JSON.stringify(evalRes.reasons),
+        evalRes.verificationConfidence,
+        evalRes.manipulationScore,
+        JSON.stringify(evalRes.aiAnalysis || extractedSummary),
+        parsed.payerInfo || "",
+        parsed.txnRef,
+        parsed.parsedTime?.dateLabel || now.slice(0, 10),
+        parsed.parsedTime?.timeLabel || now.slice(11, 16),
+        parsed.parsedTime?.iso || now,
+        keyData.keyHash,
+        keyData.key,
+        now,
+        now,
+        now,
+        orderId
+      ),
+      ...buildOrderKeyIssueStmts(db, {
+        order: orderForKey,
+        keyData,
+        now,
+        actorType: "SYSTEM",
+        actorId: "AI_SCREENSHOT_VERIFIER",
+        actionType: "CUSTOMER_AI_SCREENSHOT_PURCHASE",
+        txRequestId,
+        note: `AI-Verified UPI Purchase (${order.payment_method}, Order ${orderId}, UTR: ${parsed.txnRef})`
+      }),
+      recordPurchaseAuditStmt(db, {
+        orderId,
+        keyHash: keyData.keyHash,
+        keyHint: keyData.key,
+        actor: "MAIN",
+        action: "ADMIN_REVERIFY_AI_APPROVED",
+        reason: evalRes.reasons[0],
+        details: extractedSummary,
+        createdAt: now
+      })
+    ]);
+    const updatedOk = await db.prepare(`
+      SELECT po.*, k.status AS key_status, k.revoked AS key_revoked, k.expires_at AS key_expires_at
+      FROM payment_orders po LEFT JOIN activation_keys k ON k.key_hash=po.generated_key_hash WHERE po.id=?
+    `).bind(orderId).first();
+    return json({
+      ok: true,
+      activationKey: keyData.key,
+      purchase: formatPaymentOrder(updatedOk, true)
+    });
+  }
+
   if (path === "/api/admin/pricing/subadmin" && method === "POST") {
     const subadminId = str(b.subadminId, 80);
     const planId = str(b.planId, 60);
@@ -4693,7 +4944,11 @@ async function adminRoutes(req, env, db, path) {
   }
 
   if (path === "/api/admin/settings/system" && method === "GET") {
-    return json({ ok: true, settings: await getSystemSettings(db) });
+    return json({
+      ok: true,
+      settings: await getSystemSettings(db),
+      aiVision: getAiVisionStatus(env)
+    });
   }
 
   if (path === "/api/admin/settings/system" && method === "POST") {
@@ -4726,7 +4981,11 @@ async function adminRoutes(req, env, db, path) {
       })
     ]);
 
-    return json({ ok: true, settings: await getSystemSettings(db) });
+    return json({
+      ok: true,
+      settings: await getSystemSettings(db),
+      aiVision: getAiVisionStatus(env)
+    });
   }
 
   if (path === "/api/admin/bulk" && method === "POST") {
@@ -5390,7 +5649,8 @@ export default {
     if (path === "/api/health" && request.method === "GET") {
       return json({
         ok: true,
-        service: "ULTRA LOADER API"
+        service: "ULTRA LOADER API",
+        aiVision: getAiVisionStatus(env)
       });
     }
 
@@ -5497,12 +5757,13 @@ export default {
         }
         const meta = await getPackagesVersionMeta(db);
         const packages = await listEffectivePlans(db, null, false);
+        const activeUpiId = await getOwnerUpiId(db);
         return json(
           {
             ok: true,
             version: meta.version,
             updatedAt: meta.updatedAt,
-            upiId: OWNER_UPI_ID,
+            upiId: activeUpiId,
             packages
           },
           200,
@@ -5699,8 +5960,9 @@ export default {
         const now = new Date(nowMs).toISOString();
         const expiresAt = new Date(nowMs + ORDER_WINDOW_MS).toISOString();
         const currency = normalizeCurrency(plan.currency);
+        const activeUpiId = await getOwnerUpiId(db);
         const upiUri = buildUpiIntentUri({
-          upiId: OWNER_UPI_ID,
+          upiId: activeUpiId,
           orderId,
           packageName: plan.planName,
           amount: plan.price,
@@ -5730,7 +5992,7 @@ export default {
             plan.price,
             currency,
             paymentMethod,
-            OWNER_UPI_ID,
+            activeUpiId,
             "UPI_ADMIN_CONFIRM",
             "Pending",
             "Pending",
@@ -5866,6 +6128,13 @@ export default {
           }, 409);
         }
 
+        if (order.payment_status === "Cancelled") {
+          return json({
+            error: "This order was cancelled. Please start a new order.",
+            ...formatPaymentOrder(order, false)
+          }, 409);
+        }
+
         // Strictly enforce server-side payment window
         const nowMs = Date.now();
         const now = new Date(nowMs).toISOString();
@@ -5948,7 +6217,7 @@ export default {
         // Duplicate Transaction ID / UTR check against all previous orders
         if (parsed.txnRef) {
           const dupUtr = await db.prepare(
-            "SELECT id FROM payment_orders WHERE upi_txn_ref=? AND id<>?"
+            "SELECT id FROM payment_orders WHERE LOWER(REPLACE(COALESCE(upi_txn_ref,''),' ',''))=LOWER(?) AND id<>?"
           ).bind(parsed.txnRef, orderId).first();
           if (dupUtr) {
             const shotId = "SHOT-" + crypto.randomUUID().replace(/-/g, "").slice(0, 12).toUpperCase();

@@ -1895,6 +1895,7 @@ async function openAiPaymentInspector(orderId){
     + (p.generatedKeyHint ? " <button type='button' class='secondary' onclick=\\"copyKey('" + esc(p.generatedKeyHint) + "')\\">Copy</button>" : "")
     + "</div></div>"
     + "<div style='margin:8px 0;display:flex;flex-wrap:wrap;gap:6px'>"
+    + (p.hasScreenshot && p.paymentStatus !== "Successful" && p.paymentStatus !== "Cancelled" ? "<button type='button' class='secondary' onclick=\\"reverifyOrderScreenshot('" + esc(p.orderId) + "')\\">Re-run AI Verification</button>" : "")
     + (p.paymentStatus !== "Successful" ? "<button type='button' class='green' onclick=\\"adminOrderAction('" + esc(p.orderId) + "','APPROVE')\\">Approve Manually</button>" : (!p.bankVerified ? "<button type='button' class='secondary' onclick=\\"adminOrderAction('" + esc(p.orderId) + "','APPROVE')\\">Mark Bank Confirmed</button>" : ""))
     + (p.generatedKeyHint && p.keyStatus !== "REVOKED" ? "<button type='button' class='warn' onclick=\\"adminOrderAction('" + esc(p.orderId) + "','REVOKE')\\">Revoke Key</button>" : "")
     + (p.generatedKeyHint && p.keyStatus === "REVOKED" ? "<button type='button' class='green' onclick=\\"adminOrderAction('" + esc(p.orderId) + "','ENABLE')\\">Enable Key</button>" : "")
@@ -1924,6 +1925,26 @@ async function adminOrderAction(orderId, action){
   closeRecordModal();
   showToast("Order " + orderId + " updated (" + action + ")");
   renderAdminPage();
+}
+
+async function reverifyOrderScreenshot(orderId){
+  try{
+    const res = await fetch(API + "/admin/purchases/reverify", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "Authorization": "Bearer " + token },
+      body: JSON.stringify({ orderId: orderId })
+    });
+    const d = await res.json();
+    if(res.ok && d.ok){
+      showToast("AI Verification passed! Key: " + (d.activationKey || ""));
+    }else{
+      showToast(d.error || "Verification requires manual review");
+    }
+    await openAiPaymentInspector(orderId);
+    renderAdminPage();
+  }catch(e){
+    showToast(e.message || "AI re-verification failed");
+  }
 }
 
 let uploadTargetSlot = "ULTRA_LOADER";
@@ -2818,8 +2839,17 @@ async function renderUpdatesPage(target){
 async function renderSystemSettingsPage(target){
   const s = await request("/admin/settings/system");
   const cfg = s.settings || {};
+  const ai = s.aiVision || {};
+  const aiBadge = ai.active
+    ? "<span class='badge badge-ok'>ACTIVE (" + esc(ai.primaryProvider || "VISION") + ")</span>"
+    : "<span class='badge badge-err'>INACTIVE</span>";
+  const aiDetail = ai.active
+    ? ("Gemini: " + (ai.geminiConfigured ? ("Configured (" + esc(ai.geminiModel || "gemini-2.5-flash") + ")") : "Not set")
+      + " | Workers AI: " + (ai.workersAiBound ? ("Bound (" + esc(ai.workersAiModel || "") + ")") : "Not bound"))
+    : "Configure GEMINI_API_KEY secret or Cloudflare Workers [ai] binding to activate automatic screenshot verification.";
   target.innerHTML = ""
     + "<div class='panel'>" + renderModuleHeader("System Settings & App Config", "config", "Configure AI verification rules and global key pricing.")
+    + "<div class='item' style='margin-bottom:12px'><b>AI Screenshot Vision Service:</b> " + aiBadge + "<div class='muted' style='margin-top:4px'>" + aiDetail + "</div></div>"
     + "<h3>AI Verification &amp; Key Pricing</h3>"
     + "<div class='grid'>"
     + "<div><label>AI Verification Confidence Threshold (%)</label><input id='setConf' type='number' min='40' max='99' value='" + esc(cfg.ai_confidence_threshold || 75) + "'></div>"

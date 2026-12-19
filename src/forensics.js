@@ -256,12 +256,38 @@ export function parsePaymentTimestampFromStrings(text, explicitDate = "", explic
     }
   }
 
+  const isoAmPmMatch = combined.match(/\b(20\d{2}-\d{2}-\d{2})[T\s]+(\d{1,2}):(\d{2})(?::(\d{2}))?\s*(AM|PM)\b/i);
+  if (isoAmPmMatch) {
+    const [y, m, d] = isoAmPmMatch[1].split("-").map(Number);
+    let hour = Number(isoAmPmMatch[2]);
+    const min = Number(isoAmPmMatch[3]);
+    const sec = Number(isoAmPmMatch[4] || 0);
+    const ampm = isoAmPmMatch[5].toUpperCase();
+    if (ampm === "PM" && hour < 12) hour += 12;
+    if (ampm === "AM" && hour === 12) hour = 0;
+    const utcMs = Date.UTC(y, m - 1, d, hour, min, sec);
+    return {
+      ms: utcMs,
+      altIstMs: utcMs - 330 * 60000,
+      iso: new Date(utcMs).toISOString(),
+      dateLabel: isoAmPmMatch[1],
+      timeLabel: `${String(isoAmPmMatch[2]).padStart(2, "0")}:${isoAmPmMatch[3]} ${ampm}`
+    };
+  }
+
   const isoMatch = combined.match(/\b(20\d{2}-\d{2}-\d{2})[T\s](\d{2}:\d{2}(?::\d{2})?(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?)\b/i);
   if (isoMatch) {
-    const candidate = isoMatch[0].includes("T") ? isoMatch[0] : `${isoMatch[1]}T${isoMatch[2]}${/(?:Z|[+-]\d)/i.test(isoMatch[2]) ? "" : "Z"}`;
+    const hasExplicitTz = /(?:Z|[+-]\d)/i.test(isoMatch[2]);
+    const candidate = isoMatch[0].includes("T") ? isoMatch[0] : `${isoMatch[1]}T${isoMatch[2]}${hasExplicitTz ? "" : "Z"}`;
     const ms = Date.parse(candidate);
     if (Number.isFinite(ms)) {
-      return { ms, iso: new Date(ms).toISOString(), dateLabel: isoMatch[1], timeLabel: isoMatch[2] };
+      return {
+        ms,
+        altIstMs: hasExplicitTz ? undefined : (ms - 330 * 60000),
+        iso: new Date(ms).toISOString(),
+        dateLabel: isoMatch[1],
+        timeLabel: isoMatch[2]
+      };
     }
   }
 
@@ -369,8 +395,10 @@ function parseNumericAmount(val) {
   return NaN;
 }
 
-export function parseUpiReceiptText(rawText, structured = {}, orderId = "") {
+export function parseUpiReceiptText(rawText, structured = {}, orderId = "", expectedUpi = OWNER_UPI_ID) {
   const text = String(rawText || "");
+  const expectedUpiLower = cleanStr(expectedUpi || OWNER_UPI_ID, 120).toLowerCase();
+  const expectedPhonePrefix = expectedUpiLower.split("@")[0].replace(/[^a-z0-9]/gi, "");
 
   let status = cleanStr(structured.status || "", 40).toUpperCase();
   if (status) {
@@ -410,19 +438,32 @@ export function parseUpiReceiptText(rawText, structured = {}, orderId = "") {
   const extractedReceiverMatch = rawStructuredReceiver.match(/[a-zA-Z0-9._-]{2,}@[a-zA-Z0-9.-]{2,}/);
   const receiverUpi = extractedReceiverMatch
     ? extractedReceiverMatch[0].toLowerCase()
-    : (normalizedUpis.includes(OWNER_UPI_ID.toLowerCase()) ? OWNER_UPI_ID.toLowerCase() : (normalizedUpis[0] || ""));
+    : (normalizedUpis.includes(expectedUpiLower) ? expectedUpiLower : (normalizedUpis[0] || ""));
+  const receiverName = cleanStr(
+    structured.receiverName || (!extractedReceiverMatch ? (structured.receiverUpi || structured.receiver || "") : ""),
+    160
+  );
 
   const payerInfo = cleanStr(structured.payerInfo || structured.payer || "", 160);
 
   let txnRef = cleanStr(structured.txnRef || structured.upiTxnRef || structured.utr || structured.transactionId || "", 80)
     .replace(/\s+/g, "");
-  if (txnRef === orderId) txnRef = "";
+  if (txnRef === orderId || (expectedPhonePrefix && txnRef.toLowerCase() === expectedPhonePrefix)) txnRef = "";
   if (!txnRef) {
-    const utrMatch = text.match(/(?:utr|upi\s*(?:transaction\s*)?(?:ref(?:erence)?|id)|transaction\s*id|txn\s*(?:id|ref)|ref(?:erence)?\s*(?:no\.?|id|#))\s*[:\-]?\s*([A-Za-z0-9]{8,35})/i)
-      || text.match(/\b([T][0-9]{12,28})\b/)
-      || text.match(/\b([0-9]{12})\b/);
-    if (utrMatch && utrMatch[1] && utrMatch[1] !== orderId) {
-      txnRef = utrMatch[1].replace(/\s+/g, "");
+    const labeledSpacedUtr = text.match(/(?:utr|upi\s*(?:transaction\s*)?(?:ref(?:erence)?|id)|transaction\s*id|txn\s*(?:id|ref)|ref(?:erence)?\s*(?:no\.?|id|#))\s*[:\-]?\s*([A-Za-z0-9](?:[A-Za-z0-9 ]{6,34}[A-Za-z0-9]))/i);
+    const spacedDigitsUtr = text.match(/\b([0-9]{4}\s+[0-9]{4}\s+[0-9]{4})\b/);
+    const phonePeTxn = text.match(/\b([T][0-9]{12,28})\b/);
+    const plainDigitsUtr = text.match(/\b([0-9]{12})\b/);
+    const candidate = [
+      labeledSpacedUtr?.[1],
+      spacedDigitsUtr?.[1],
+      phonePeTxn?.[1],
+      plainDigitsUtr?.[1]
+    ]
+      .map(v => String(v || "").replace(/\s+/g, "").trim())
+      .find(v => v.length >= 8 && v !== orderId && (!expectedPhonePrefix || v.toLowerCase() !== expectedPhonePrefix));
+    if (candidate) {
+      txnRef = candidate;
     }
   }
 
@@ -450,6 +491,7 @@ export function parseUpiReceiptText(rawText, structured = {}, orderId = "") {
     detectedAmount,
     amountCandidates,
     receiverUpi,
+    receiverName,
     normalizedUpis,
     payerInfo,
     txnRef,
@@ -511,12 +553,117 @@ function extractInteractionText(gData) {
   ).trim();
 }
 
+function parseVisionResponseText(responseText) {
+  let rawText = String(responseText || "").trim();
+  let structured = {};
+  if (!rawText) return { rawText: "", structured };
+  const jsonMatch = rawText.match(/\{[\s\S]*\}/);
+  if (jsonMatch) {
+    try {
+      const parsed = JSON.parse(jsonMatch[0]);
+      if (parsed && typeof parsed === "object") {
+        structured = parsed;
+        if (parsed.rawText) rawText = String(parsed.rawText);
+      }
+    } catch {}
+  }
+  return { rawText, structured };
+}
+
+export function getAiVisionStatus(env) {
+  const hasCustom = typeof env?.SCREENSHOT_ANALYZER === "function";
+  const hasGemini = Boolean(cleanStr(env?.GEMINI_API_KEY || "", 300));
+  const hasWorkersAi = Boolean(env?.AI && typeof env.AI.run === "function");
+  const configuredModel = cleanStr(env?.GEMINI_VISION_MODEL || "", 80);
+  const primaryProvider = hasCustom
+    ? "CUSTOM_ANALYZER"
+    : hasGemini
+      ? "GEMINI_VISION"
+      : hasWorkersAi
+        ? "WORKERS_AI"
+        : "NONE";
+  return {
+    active: hasCustom || hasGemini || hasWorkersAi,
+    primaryProvider,
+    geminiConfigured: hasGemini,
+    geminiModel: configuredModel || "gemini-2.5-flash",
+    workersAiBound: hasWorkersAi,
+    workersAiModel: hasWorkersAi ? "@cf/meta/llama-3.2-11b-vision-instruct" : ""
+  };
+}
+
+async function runWorkersAiVision(ai, { bytes, imageInfo, prompt, imgB64 }) {
+  const extractWorkersRes = (aiRes) => {
+    const raw = aiRes?.response ?? aiRes?.description ?? aiRes?.result?.response ?? "";
+    if (raw && typeof raw === "object") {
+      return {
+        rawText: String(raw.rawText || JSON.stringify(raw)),
+        structured: raw
+      };
+    }
+    return parseVisionResponseText(String(raw || ""));
+  };
+
+  const modelsToTry = [
+    async () => {
+      try {
+        return await ai.run("@cf/meta/llama-3.2-11b-vision-instruct", {
+          prompt,
+          image: [...bytes],
+          max_tokens: 700
+        });
+      } catch (err) {
+        if (/agree/i.test(String(err?.message || ""))) {
+          await ai.run("@cf/meta/llama-3.2-11b-vision-instruct", { prompt: "agree" });
+          return await ai.run("@cf/meta/llama-3.2-11b-vision-instruct", {
+            prompt,
+            image: [...bytes],
+            max_tokens: 700
+          });
+        }
+        throw err;
+      }
+    },
+    async () => await ai.run("@cf/meta/llama-3.2-11b-vision-instruct", {
+      messages: [{
+        role: "user",
+        content: [
+          { type: "text", text: prompt },
+          { type: "image_url", image_url: { url: `data:${imageInfo.mimeType};base64,${imgB64}` } }
+        ]
+      }],
+      max_tokens: 700
+    }),
+    async () => await ai.run("@cf/llava-hf/llava-1.5-7b-hf", {
+      prompt,
+      image: [...bytes],
+      max_tokens: 700
+    })
+  ];
+
+  let lastErr = null;
+  for (const runner of modelsToTry) {
+    try {
+      const aiRes = await runner();
+      const parsedOut = extractWorkersRes(aiRes);
+      if (parsedOut.rawText || Object.keys(parsedOut.structured).length > 0) {
+        return parsedOut;
+      }
+    } catch (e) {
+      lastErr = e;
+    }
+  }
+  if (lastErr) throw lastErr;
+  return { rawText: "", structured: {} };
+}
+
 export async function analyzeScreenshotEvidence({ env, order, bytes, imageInfo, clientOcrText }) {
   let analyzerSource = "NONE";
   let analyzerDiagnostic = "";
   let rawText = "";
   let structured = {};
   const forensics = analyzeImageForensics(bytes, imageInfo);
+  const expectedUpi = cleanStr(order?.recipient_upi || OWNER_UPI_ID, 120) || OWNER_UPI_ID;
 
   if (typeof env?.SCREENSHOT_ANALYZER === "function") {
     analyzerSource = "CUSTOM_ANALYZER";
@@ -527,61 +674,66 @@ export async function analyzeScreenshotEvidence({ env, order, bytes, imageInfo, 
       rawText = String(res.rawText || res.text || "");
       structured = res;
     }
-  } else if (env?.GEMINI_API_KEY) {
-    const model = cleanStr(env.GEMINI_VISION_MODEL || "gemini-helium", 80);
+  } else {
+    const geminiApiKey = cleanStr(env?.GEMINI_API_KEY || "", 300);
+    const hasWorkersAi = Boolean(env?.AI && typeof env.AI.run === "function");
     const prompt = [
       "Analyze this UPI payment screenshot strictly for OCR extraction and authenticity forensics.",
-      `Expected receiver UPI ID is ${OWNER_UPI_ID}; expected order amount is ${order.currency} ${order.amount}.`,
-      "Extract exact status, numeric amount, receiver UPI ID, payer info, UTR/transaction ID, date, time, confidence (0-100), and verbatim rawText.",
-      "Flag aiGenerated, edited, fontAnomaly, misalignedText, or blurry truthfully if pixels look forged, blurry, or reconstructed."
+      `Expected receiver UPI ID is ${expectedUpi}; expected order amount is ${order.currency} ${order.amount}.`,
+      "Extract exact status (SUCCESS, FAILED, PENDING, or UNKNOWN), numeric amount, receiverUpi, payerInfo, txnRef (UPI transaction ID or 12-digit UTR), paymentDate, paymentTime, confidence (0-100), and verbatim rawText.",
+      "Flag aiGenerated, edited, fontAnomaly, misalignedText, or blurry truthfully if pixels look forged, blurry, or reconstructed.",
+      "Return ONLY valid JSON matching: {status, amount, receiverUpi, payerInfo, txnRef, paymentDate, paymentTime, confidence, aiGenerated, edited, fontAnomaly, misalignedText, blurry, indicators, rawText}."
     ].join("\n");
-    const imgB64 = bytesToBase64(bytes);
+    const imgB64 = (geminiApiKey || hasWorkersAi) ? bytesToBase64(bytes) : "";
 
-    try {
-      analyzerSource = "GEMINI_VISION";
-      const resp = await fetch("https://generativelanguage.googleapis.com/v1beta/interactions", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "x-goog-api-key": env.GEMINI_API_KEY,
-          "User-Agent": "aistudio-build"
-        },
-        body: JSON.stringify({
-          model,
-          input: [
-            { type: "image", mime_type: imageInfo.mimeType, data: imgB64 },
-            { type: "text", text: prompt }
-          ],
-          store: false,
-          response_format: {
-            type: "text",
-            mime_type: "application/json",
-            schema: GEMINI_RECEIPT_SCHEMA
-          }
-        })
-      });
-      if (resp.ok) {
-        const gData = await resp.json();
-        const responseText = extractInteractionText(gData);
-        rawText = responseText;
-        const jsonMatch = responseText.match(/\{[\s\S]*\}/);
-        if (jsonMatch) {
-          structured = JSON.parse(jsonMatch[0]);
-          if (structured.rawText) rawText = String(structured.rawText);
+    if (geminiApiKey) {
+      const configuredModel = cleanStr(env?.GEMINI_VISION_MODEL || "", 80);
+      const interactionModel = configuredModel || "gemini-helium";
+      try {
+        analyzerSource = "GEMINI_VISION";
+        const resp = await fetch("https://generativelanguage.googleapis.com/v1beta/interactions", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "x-goog-api-key": geminiApiKey,
+            "User-Agent": "aistudio-build"
+          },
+          body: JSON.stringify({
+            model: interactionModel,
+            input: [
+              { type: "image", mime_type: imageInfo.mimeType, data: imgB64 },
+              { type: "text", text: prompt }
+            ],
+            store: false,
+            response_format: {
+              type: "text",
+              mime_type: "application/json",
+              schema: GEMINI_RECEIPT_SCHEMA
+            }
+          })
+        });
+        if (resp.ok) {
+          const gData = await resp.json().catch(() => null);
+          const parsedOut = parseVisionResponseText(extractInteractionText(gData));
+          rawText = parsedOut.rawText;
+          structured = parsedOut.structured;
+        } else {
+          analyzerDiagnostic = `INTERACTIONS_HTTP_${resp.status}`;
         }
-      } else {
-        analyzerDiagnostic = `INTERACTIONS_HTTP_${resp.status}`;
-        // Optional fallback to generateContent only when a custom model rejects /interactions
-        const gcResp = await fetch(
-          `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`,
-          {
-            method: "POST",
-            headers: {
-              "Content-Type": "application/json",
-              "x-goog-api-key": env.GEMINI_API_KEY,
-              "User-Agent": "aistudio-build"
-            },
-            body: JSON.stringify({
+      } catch (e) {
+        analyzerDiagnostic = cleanStr(e?.message || "INTERACTIONS_NETWORK_ERROR", 120);
+      }
+
+      if (!rawText) {
+        const candidateModels = [...new Set(
+          configuredModel && configuredModel !== "gemini-helium"
+            ? [configuredModel, "gemini-2.5-flash", "gemini-2.0-flash"]
+            : ["gemini-2.5-flash", "gemini-2.0-flash", "gemini-1.5-flash"]
+        )];
+        for (const candModel of candidateModels) {
+          try {
+            const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(candModel)}:generateContent`;
+            const makeGcBody = (withSchema) => JSON.stringify({
               contents: [{
                 role: "user",
                 parts: [
@@ -589,48 +741,76 @@ export async function analyzeScreenshotEvidence({ env, order, bytes, imageInfo, 
                   { inline_data: { mime_type: imageInfo.mimeType, data: imgB64 } }
                 ]
               }],
-              generationConfig: { responseMimeType: "application/json" }
-            })
+              generationConfig: withSchema
+                ? { temperature: 0, responseMimeType: "application/json", responseSchema: GEMINI_RECEIPT_SCHEMA }
+                : { temperature: 0, responseMimeType: "application/json" }
+            });
+            let gcResp = await fetch(url, {
+              method: "POST",
+              headers: {
+                "Content-Type": "application/json",
+                "x-goog-api-key": geminiApiKey,
+                "User-Agent": "aistudio-build"
+              },
+              body: makeGcBody(true)
+            });
+            if (gcResp.status === 400) {
+              gcResp = await fetch(url, {
+                method: "POST",
+                headers: {
+                  "Content-Type": "application/json",
+                  "x-goog-api-key": geminiApiKey,
+                  "User-Agent": "aistudio-build"
+                },
+                body: makeGcBody(false)
+              });
+            }
+            if (gcResp.ok) {
+              const gcData = await gcResp.json().catch(() => null);
+              const parsedOut = parseVisionResponseText(extractInteractionText(gcData));
+              if (parsedOut.rawText || Object.keys(parsedOut.structured).length > 0) {
+                rawText = parsedOut.rawText;
+                structured = parsedOut.structured;
+                analyzerSource = "GEMINI_VISION";
+                analyzerDiagnostic = "";
+                break;
+              }
+            } else {
+              analyzerDiagnostic = `${analyzerDiagnostic ? analyzerDiagnostic + "_" : ""}GC_${candModel}_${gcResp.status}`.slice(0, 120);
+            }
+          } catch (e) {
+            analyzerDiagnostic = cleanStr(e?.message || "GEMINI_NETWORK_ERROR", 120);
           }
-        );
-        if (gcResp.ok) {
-          const gcData = await gcResp.json();
-          const responseText = extractInteractionText(gcData);
-          rawText = responseText;
-          const jsonMatch = responseText.match(/\{[\s\S]*\}/);
-          if (jsonMatch) {
-            structured = JSON.parse(jsonMatch[0]);
-            if (structured.rawText) rawText = String(structured.rawText);
-          }
-          analyzerDiagnostic = "";
-        } else {
+        }
+        if (!rawText) {
           analyzerSource = "GEMINI_VISION_ERROR";
-          analyzerDiagnostic = `HTTP_${resp.status}_FALLBACK_${gcResp.status}`;
         }
       }
-    } catch (e) {
-      analyzerSource = "GEMINI_VISION_ERROR";
-      analyzerDiagnostic = cleanStr(e?.message || "NETWORK_ERROR", 120);
     }
-  } else if (env?.AI && typeof env.AI.run === "function") {
-    try {
-      analyzerSource = "WORKERS_AI";
-      const aiRes = await env.AI.run("@cf/meta/llama-3.2-11b-vision-instruct", {
-        prompt: "Analyze this UPI payment screenshot strictly for OCR + authenticity forensics. Return ONLY JSON: {status, amount, receiverUpi, payerInfo, txnRef, paymentDate, paymentTime, confidence, aiGenerated, edited, fontAnomaly, misalignedText, blurry, indicators, rawText}.",
-        image: [...bytes]
-      });
-      const responseText = String(aiRes?.response || aiRes?.description || "");
-      rawText = responseText;
+
+    if (!rawText && hasWorkersAi) {
       try {
-        const jsonMatch = responseText.match(/\{[\s\S]*\}/);
-        if (jsonMatch) structured = JSON.parse(jsonMatch[0]);
-      } catch {}
-    } catch (e) {
-      analyzerSource = "WORKERS_AI_ERROR";
-      analyzerDiagnostic = cleanStr(e?.message || "WORKERS_AI_FAILED", 120);
+        const workersOut = await runWorkersAiVision(env.AI, { bytes, imageInfo, prompt, imgB64 });
+        if (workersOut.rawText || Object.keys(workersOut.structured).length > 0) {
+          analyzerSource = "WORKERS_AI";
+          analyzerDiagnostic = "";
+          rawText = workersOut.rawText;
+          structured = workersOut.structured;
+        } else if (analyzerSource === "NONE") {
+          analyzerSource = "WORKERS_AI";
+        }
+      } catch (e) {
+        if (analyzerSource === "NONE") analyzerSource = "WORKERS_AI_ERROR";
+        analyzerDiagnostic = cleanStr(
+          `${analyzerDiagnostic ? analyzerDiagnostic + " | " : ""}${e?.message || "WORKERS_AI_FAILED"}`,
+          160
+        );
+      }
     }
-  } else {
-    analyzerDiagnostic = "NO_VISION_PROVIDER_CONFIGURED";
+
+    if (analyzerSource === "NONE" && !analyzerDiagnostic) {
+      analyzerDiagnostic = "NO_VISION_PROVIDER_CONFIGURED";
+    }
   }
 
   if (!rawText && env?.ALLOW_PNG_TEXT_CHUNKS === "true" && imageInfo.mimeType === "image/png") {
@@ -648,7 +828,7 @@ export async function analyzeScreenshotEvidence({ env, order, bytes, imageInfo, 
     rawText = String(clientOcrText);
   }
 
-  const parsed = parseUpiReceiptText(rawText, structured, order.id);
+  const parsed = parseUpiReceiptText(rawText, structured, order.id, expectedUpi);
   return { analyzerSource, analyzerDiagnostic, parsed, forensics };
 }
 
@@ -728,12 +908,23 @@ export function evaluateVerificationChecks({
     reasons.push(`Amount mismatch: expected ${order.currency} ${expectedAmount}, detected ${Number.isFinite(parsed.detectedAmount) ? parsed.detectedAmount : "NONE"}.`);
   }
 
-  // 3. Receiver UPI check (when visible on receipt)
-  const ownerLower = OWNER_UPI_ID.toLowerCase();
+  // 3. Receiver UPI / recipient details check
+  const expectedUpi = cleanStr(order?.recipient_upi || OWNER_UPI_ID, 120) || OWNER_UPI_ID;
+  const ownerLower = expectedUpi.toLowerCase();
+  const ownerLocal = ownerLower.split("@")[0].replace(/[^a-z0-9]/gi, "");
+  const ownerTail = ownerLocal.slice(-4);
   const conflictingUpi = parsed.receiverUpi && parsed.receiverUpi !== ownerLower;
   if (conflictingUpi) {
     hardRejection = true;
-    reasons.push(`Receiver UPI mismatch: expected ${OWNER_UPI_ID}, detected ${parsed.receiverUpi}.`);
+    reasons.push(`Receiver UPI mismatch: expected ${expectedUpi}, detected ${parsed.receiverUpi}.`);
+  } else if (!parsed.receiverUpi) {
+    const recCorpus = `${parsed.receiverName || ""} ${parsed.rawText || ""}`.toLowerCase();
+    const hasExpectedRecipientCue = recCorpus.includes("ultra loader")
+      || (ownerLocal.length >= 4 && recCorpus.includes(ownerLocal))
+      || (ownerTail.length === 4 && new RegExp(`(?:x{2,}|\\*{2,}|•{2,})${ownerTail}\\b`, "i").test(recCorpus));
+    if (!hasExpectedRecipientCue) {
+      reasons.push(`Receiver UPI ID / recipient details could not be verified on screenshot (expected ${expectedUpi}).`);
+    }
   }
 
   // 4. Transaction ID / UTR check

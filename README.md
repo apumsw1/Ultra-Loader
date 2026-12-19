@@ -35,6 +35,9 @@ A random secret with at least 32 characters.
 MASTER_KEY
 Your permanent activation key.
 
+GEMINI_API_KEY (recommended for AI Screenshot Verification)
+Your Google Gemini API key. Also set GEMINI_VISION_MODEL (defaults to gemini-2.5-flash). Cloudflare Workers AI (`[ai]` binding in `wrangler.toml`) is also enabled automatically as a fallback/primary Workers provider.
+
 Never publish these secrets in GitHub or inside the Android APK.
 
 ### 4. Deploy

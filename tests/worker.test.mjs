@@ -2335,3 +2335,200 @@ test("28. Complete Sub Admin Signup, PDF, WhatsApp OTP Diagnostics, Approval, Ba
   assert.ok(statuses.includes("BLOCKED_SUSPENDED"));
 });
 
+test("29. AI Vision Service (Gemini generateContent fallback, Workers AI fallback, Re-verify Queued Screenshot, & Full Payment-to-Key E2E)", async () => {
+  const sqlite = new DatabaseSync(":memory:");
+  const env = makeEnv(sqlite);
+  const admToken = (await api(env, "/api/admin/login", {
+    method: "POST",
+    body: { password: env.ADMIN_PASSWORD }
+  })).data.token;
+
+  // 1. Health & System settings initially show aiVision.active === false when no provider is configured
+  const h0 = await api(env, "/api/health");
+  assert.equal(h0.status, 200);
+  assert.equal(h0.data.aiVision.active, false);
+  assert.equal(h0.data.aiVision.primaryProvider, "NONE");
+
+  // 2. Upload while AI Vision is inactive -> retained in manual review queue (REVIEW REQUIRED, Pending Review, ZERO key)
+  const queuedOrder = await api(env, "/api/payments/create", {
+    method: "POST",
+    body: { packageId: "plan_7d", deviceId: "DEV-REVERIFY-1", customerRef: "QueuedUser", paymentMethod: "GPAY", requestId: "rev-q-1" }
+  });
+  const qUpload = await uploadMultipart(env, {
+    orderId: queuedOrder.data.orderId,
+    deviceId: "DEV-REVERIFY-1",
+    screenshot: { bytes: makeMinimalPng(800, 1400, 101), name: "queued.png", type: "image/png" }
+  });
+  assert.equal(qUpload.status, 422);
+  assert.equal(qUpload.data.verificationResult, "REVIEW REQUIRED");
+  assert.equal(qUpload.data.paymentStatus, "Pending Review");
+  assert.equal(qUpload.data.activationKey, null);
+
+  // 3. Activate Workers AI binding -> health reports active, and Admin re-verifies the queued screenshot -> auto-approves & generates key
+  const nowIso = new Date().toISOString();
+  env.AI = {
+    async run(model, input) {
+      assert.ok(String(model).includes("llama-3.2-11b-vision-instruct"));
+      assert.ok(String(input.prompt || "").includes("8116598478-2@ybl"));
+      return {
+        response: JSON.stringify({
+          status: "SUCCESS",
+          amount: 200,
+          receiverUpi: "8116598478-2@ybl",
+          payerInfo: "Queued User",
+          txnRef: "419900112233",
+          paymentDate: nowIso.slice(0, 10),
+          paymentTime: nowIso.slice(11, 19) + "Z",
+          confidence: 95,
+          aiGenerated: false,
+          edited: false,
+          fontAnomaly: false,
+          misalignedText: false,
+          blurry: false,
+          indicators: [],
+          rawText: `Google Pay Payment Successful\nPaid ₹200.00 to 8116598478-2@ybl\nUPI transaction ID: 419900112233\n${nowIso}`
+        })
+      };
+    }
+  };
+
+  const hWorkers = await api(env, "/api/health");
+  assert.equal(hWorkers.data.aiVision.active, true);
+  assert.equal(hWorkers.data.aiVision.primaryProvider, "WORKERS_AI");
+
+  const reverifyRes = await api(env, "/api/admin/purchases/reverify", {
+    method: "POST",
+    token: admToken,
+    body: { orderId: queuedOrder.data.orderId }
+  });
+  assert.equal(reverifyRes.status, 200);
+  assert.equal(reverifyRes.data.ok, true);
+  assert.ok(reverifyRes.data.activationKey.startsWith("UL-"));
+  assert.equal(reverifyRes.data.purchase.paymentStatus, "Successful");
+  assert.equal(reverifyRes.data.purchase.verificationResult, "SCREENSHOT_VERIFIED");
+
+  // 4. Gemini API with /interactions returning 404 cleanly falls back to gemini-2.5-flash:generateContent and auto-issues key
+  const origFetch = globalThis.fetch;
+  const calledUrls = [];
+  globalThis.fetch = async (url) => {
+    const u = String(url);
+    calledUrls.push(u);
+    if (u.includes("/interactions")) {
+      return new Response(JSON.stringify({ error: { code: 404, message: "Not found" } }), { status: 404 });
+    }
+    return new Response(JSON.stringify({
+      candidates: [{
+        content: {
+          parts: [{
+            text: JSON.stringify({
+              status: "SUCCESS",
+              amount: 50,
+              receiverUpi: "8116598478-2@ybl",
+              payerInfo: "Ananya Sen",
+              txnRef: "528877665544",
+              paymentDate: nowIso.slice(0, 10),
+              paymentTime: nowIso.slice(11, 19) + "Z",
+              confidence: 96,
+              aiGenerated: false,
+              edited: false,
+              fontAnomaly: false,
+              misalignedText: false,
+              blurry: false,
+              indicators: [],
+              rawText: `PhonePe Payment Successful\nPaid ₹50.00 to Ultra Loader (8116598478-2@ybl)\nUTR: 528877665544\n${nowIso}`
+            })
+          }]
+        }
+      }]
+    }), { status: 200, headers: { "Content-Type": "application/json" } });
+  };
+
+  try {
+    env.GEMINI_API_KEY = "test-gemini-key";
+    const sysCfg = await api(env, "/api/admin/settings/system", { token: admToken });
+    assert.equal(sysCfg.status, 200);
+    assert.equal(sysCfg.data.aiVision.active, true);
+    assert.equal(sysCfg.data.aiVision.primaryProvider, "GEMINI_VISION");
+
+    const ordGem = await api(env, "/api/payments/create", {
+      method: "POST",
+      body: { packageId: "plan_1d", deviceId: "DEV-GC-FALLBACK-1", paymentMethod: "PHONEPE", requestId: "gc-fb-1" }
+    });
+    const upGem = await uploadMultipart(env, {
+      orderId: ordGem.data.orderId,
+      deviceId: "DEV-GC-FALLBACK-1",
+      screenshot: { bytes: makeMinimalPng(800, 1400, 102), name: "gcfb.png", type: "image/png" }
+    });
+    assert.equal(upGem.status, 200);
+    assert.equal(upGem.data.paymentStatus, "Successful");
+    assert.equal(upGem.data.verificationResult, "SCREENSHOT_VERIFIED");
+    assert.equal(upGem.data.upiTxnRef, "528877665544");
+    assert.ok(upGem.data.activationKey.startsWith("UL-"));
+    assert.ok(calledUrls.some(u => u.includes("models/gemini-2.5-flash:generateContent")));
+
+    // Activate generated key immediately in /api/activate
+    const actGem = await api(env, "/api/activate", {
+      method: "POST",
+      body: { key: upGem.data.activationKey, deviceId: "DEV-GC-FALLBACK-1", deviceName: "Pixel 9" }
+    });
+    assert.equal(actGem.status, 200);
+    assert.equal(actGem.data.status, "VALID");
+
+    // 5. Duplicate UTR reuse with different image is rejected (409) and issues ZERO key
+    const ordDupUtr = await api(env, "/api/payments/create", {
+      method: "POST",
+      body: { packageId: "plan_1d", deviceId: "DEV-GC-FALLBACK-2", paymentMethod: "GPAY", requestId: "gc-dup-1" }
+    });
+    const dupUtrRes = await uploadMultipart(env, {
+      orderId: ordDupUtr.data.orderId,
+      deviceId: "DEV-GC-FALLBACK-2",
+      screenshot: { bytes: makeMinimalPng(800, 1400, 103), name: "dup_utr.png", type: "image/png" }
+    });
+    assert.equal(dupUtrRes.status, 409);
+    assert.equal(dupUtrRes.data.paymentStatus, "Rejected");
+    assert.equal(dupUtrRes.data.activationKey, null);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+
+  // 6. When Gemini returns HTTP 500 on all models, worker seamlessly falls back to Workers AI (env.AI) and succeeds
+  globalThis.fetch = async () => new Response("Service error", { status: 500 });
+  try {
+    env.AI = {
+      async run() {
+        return {
+          response: {
+            status: "SUCCESS",
+            amount: 50,
+            receiverUpi: "8116598478-2@ybl",
+            payerInfo: "Fallback User",
+            txnRef: "639988776655",
+            paymentDate: nowIso.slice(0, 10),
+            paymentTime: nowIso.slice(11, 19) + "Z",
+            confidence: 93,
+            aiGenerated: false,
+            edited: false,
+            blurry: false,
+            rawText: `Payment Successful ₹50.00 to 8116598478-2@ybl UTR: 639988776655 ${nowIso}`
+          }
+        };
+      }
+    };
+    const ordWaiFb = await api(env, "/api/payments/create", {
+      method: "POST",
+      body: { packageId: "plan_1d", deviceId: "DEV-WAI-FB-1", paymentMethod: "PAYTM", requestId: "wai-fb-1" }
+    });
+    const upWaiFb = await uploadMultipart(env, {
+      orderId: ordWaiFb.data.orderId,
+      deviceId: "DEV-WAI-FB-1",
+      screenshot: { bytes: makeMinimalPng(800, 1400, 104), name: "waifb.png", type: "image/png" }
+    });
+    assert.equal(upWaiFb.status, 200);
+    assert.equal(upWaiFb.data.paymentStatus, "Successful");
+    assert.equal(upWaiFb.data.verificationResult, "SCREENSHOT_VERIFIED");
+    assert.ok(upWaiFb.data.activationKey.startsWith("UL-"));
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
