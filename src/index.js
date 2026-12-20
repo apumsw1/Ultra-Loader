@@ -10,6 +10,8 @@ import {
   ORDER_WINDOW_MS,
   DEFAULT_TIME_TOLERANCE_SEC,
   DEFAULT_AI_CONFIDENCE_THRESHOLD,
+  DEFAULT_WORKERS_AI_VISION_MODEL,
+  SUPPORTED_WORKERS_AI_VISION_MODELS,
   MAX_APK_BYTES,
   APK_CHUNK_BYTES,
   cleanStr,
@@ -19,6 +21,8 @@ import {
   bytesToBase64,
   base64ToBytes,
   inspectImageBytes,
+  resolveWorkersAiVisionModel,
+  checkWorkersAiModelAvailability,
   getAiVisionStatus,
   analyzeScreenshotEvidence,
   evaluateVerificationChecks,
@@ -1130,13 +1134,18 @@ async function getPrice(db) {
 
 async function getSystemSettings(db) {
   const rows = await db.prepare(
-    "SELECT setting_key, setting_value FROM ul_settings WHERE setting_key IN ('key_price','ai_confidence_threshold','payment_time_tolerance_sec')"
+    "SELECT setting_key, setting_value FROM ul_settings WHERE setting_key IN ('key_price','ai_confidence_threshold','payment_time_tolerance_sec','workers_ai_vision_model')"
   ).all();
   const map = new Map((rows.results || []).map(r => [r.setting_key, r.setting_value]));
+  const rawWorkersModel = str(map.get("workers_ai_vision_model") || "", 120);
+  const resolvedModel = rawWorkersModel && SUPPORTED_WORKERS_AI_VISION_MODELS.includes(rawWorkersModel)
+    ? rawWorkersModel
+    : "";
   return {
     key_price: Math.max(0, Number(map.get("key_price") ?? 200)),
     ai_confidence_threshold: Math.max(40, Math.min(99, Number(map.get("ai_confidence_threshold") ?? DEFAULT_AI_CONFIDENCE_THRESHOLD))),
-    payment_time_tolerance_sec: Math.max(30, Math.min(900, Number(map.get("payment_time_tolerance_sec") ?? DEFAULT_TIME_TOLERANCE_SEC)))
+    payment_time_tolerance_sec: Math.max(30, Math.min(900, Number(map.get("payment_time_tolerance_sec") ?? DEFAULT_TIME_TOLERANCE_SEC))),
+    workers_ai_vision_model: resolvedModel || DEFAULT_WORKERS_AI_VISION_MODEL
   };
 }
 
@@ -4028,12 +4037,13 @@ async function adminRoutes(req, env, db, path) {
     const nowMs = Date.now();
     const now = new Date(nowMs).toISOString();
     const sysCfg = await getSystemSettings(db);
-    const { analyzerSource, analyzerDiagnostic, parsed, forensics } = await analyzeScreenshotEvidence({
+    const { analyzerSource, analyzerDiagnostic, analyzerError, modelUsed, parsed, forensics } = await analyzeScreenshotEvidence({
       env,
       order,
       bytes: imageBytes,
       imageInfo,
-      clientOcrText: ""
+      clientOcrText: "",
+      workersAiModel: sysCfg.workers_ai_vision_model
     });
 
     const normTxnRef = normalizeUtr(parsed.txnRef);
@@ -4106,6 +4116,8 @@ async function adminRoutes(req, env, db, path) {
     const extractedSummary = {
       analyzerSource,
       analyzerDiagnostic,
+      analyzerError,
+      modelUsed,
       status: parsed.status,
       detectedAmount: parsed.detectedAmount,
       receiverUpi: parsed.receiverUpi,
@@ -4122,7 +4134,7 @@ async function adminRoutes(req, env, db, path) {
 
     if (!effectiveApproved) {
       const nextPayStatus = evalRes.hardRejection ? "Rejected" : "Pending Review";
-      await db.batch([
+      const reverifyStmts = [
         db.prepare("UPDATE payment_screenshots SET ocr_text=?, extracted_json=? WHERE id=?").bind(
           parsed.rawText || "",
           JSON.stringify(extractedSummary),
@@ -4166,12 +4178,30 @@ async function adminRoutes(req, env, db, path) {
         recordPurchaseAuditStmt(db, {
           orderId,
           actor: "MAIN",
-          action: hasDupShotWarning ? "ADMIN_REVERIFY_DUPLICATE_IMAGE_WARNING" : "ADMIN_REVERIFY_INCONCLUSIVE",
+          action: hasDupShotWarning
+            ? "ADMIN_REVERIFY_DUPLICATE_IMAGE_WARNING"
+            : analyzerSource.endsWith("_ERROR")
+              ? "ADMIN_REVERIFY_AI_ERROR_MANUAL_REVIEW"
+              : "ADMIN_REVERIFY_INCONCLUSIVE",
           reason: effectiveReasons.join(" "),
           details: extractedSummary,
           createdAt: now
         })
-      ]);
+      ];
+      if (analyzerSource.endsWith("_ERROR") || analyzerError) {
+        reverifyStmts.push(
+          recordAdminActivityStmt(db, {
+            module: "PAYMENTS",
+            action: analyzerError?.code || "AI_VISION_SERVICE_ERROR",
+            targetType: "ORDER",
+            targetId: orderId,
+            summary: `AI screenshot re-verify error on ${orderId}: ${analyzerDiagnostic || analyzerSource}`,
+            details: { modelUsed, analyzerSource, analyzerError },
+            createdAt: now
+          })
+        );
+      }
+      await db.batch(reverifyStmts);
       const updatedFail = await db.prepare("SELECT * FROM payment_orders WHERE id=?").bind(orderId).first();
       return json({
         ok: false,
@@ -5101,17 +5131,39 @@ async function adminRoutes(req, env, db, path) {
   }
 
   if (path === "/api/admin/settings/system" && method === "GET") {
+    const sysCfg = await getSystemSettings(db);
     return json({
       ok: true,
-      settings: await getSystemSettings(db),
-      aiVision: getAiVisionStatus(env)
+      settings: sysCfg,
+      aiVision: getAiVisionStatus(env, sysCfg.workers_ai_vision_model)
     });
+  }
+
+  if (path === "/api/admin/settings/ai-check" && method === "POST") {
+    const sysCfg = await getSystemSettings(db);
+    const requestedModel = str(b.workersAiModel || b.model || sysCfg.workers_ai_vision_model, 120);
+    const checkRes = await checkWorkersAiModelAvailability(env, requestedModel);
+    if (!checkRes.ok) {
+      await db.batch([
+        recordAdminActivityStmt(db, {
+          module: "SYSTEM",
+          action: checkRes.code || "WORKERS_AI_CATALOG_CHECK_FAILED",
+          targetType: "AI_VISION",
+          targetId: checkRes.model || requestedModel,
+          summary: checkRes.message || `Workers AI model check failed for ${requestedModel}`,
+          details: checkRes,
+          createdAt: nowISO()
+        })
+      ]);
+    }
+    return json(checkRes, checkRes.ok ? 200 : 422);
   }
 
   if (path === "/api/admin/settings/system" && method === "POST") {
     const conf = Number(b.aiConfidenceThreshold ?? b.ai_confidence_threshold);
     const tol = Number(b.paymentTimeToleranceSec ?? b.payment_time_tolerance_sec);
     const kp = Number(b.keyPrice ?? b.key_price);
+    const requestedWorkersModel = str(b.workersAiModel ?? b.workers_ai_vision_model ?? "", 120);
 
     if (!Number.isFinite(conf) || conf < 40 || conf > 99) {
       return json({ error: "AI confidence threshold must be between 40 and 99" }, 400);
@@ -5123,25 +5175,43 @@ async function adminRoutes(req, env, db, path) {
       return json({ error: "Key price must be 0–10000000" }, 400);
     }
 
+    let finalWorkersModel = "";
+    if (requestedWorkersModel) {
+      const resolved = resolveWorkersAiVisionModel(env, requestedWorkersModel);
+      if (resolved.isDeprecated || !resolved.isSupported) {
+        return json({
+          error: resolved.isDeprecated
+            ? `${resolved.reason} Use ${DEFAULT_WORKERS_AI_VISION_MODEL} instead.`
+            : `${resolved.reason} Refusing to switch to a text-only or unsupported model.`
+        }, 400);
+      }
+      finalWorkersModel = resolved.model;
+    } else {
+      const existingCfg = await getSystemSettings(db);
+      finalWorkersModel = existingCfg.workers_ai_vision_model;
+    }
+
     const now = nowISO();
     await db.batch([
       db.prepare("INSERT INTO ul_settings(setting_key,setting_value) VALUES('ai_confidence_threshold',?) ON CONFLICT(setting_key) DO UPDATE SET setting_value=excluded.setting_value").bind(String(Math.round(conf))),
       db.prepare("INSERT INTO ul_settings(setting_key,setting_value) VALUES('payment_time_tolerance_sec',?) ON CONFLICT(setting_key) DO UPDATE SET setting_value=excluded.setting_value").bind(String(Math.round(tol))),
       db.prepare("INSERT INTO ul_settings(setting_key,setting_value) VALUES('key_price',?) ON CONFLICT(setting_key) DO UPDATE SET setting_value=excluded.setting_value").bind(String(Math.round(kp))),
+      db.prepare("INSERT INTO ul_settings(setting_key,setting_value) VALUES('workers_ai_vision_model',?) ON CONFLICT(setting_key) DO UPDATE SET setting_value=excluded.setting_value").bind(finalWorkersModel),
       recordAdminActivityStmt(db, {
         module: "SYSTEM",
         action: "UPDATE_SETTINGS",
         targetType: "SETTINGS",
         targetId: "system",
-        summary: `Updated system settings (AI confidence ${Math.round(conf)}%, tolerance ${Math.round(tol)}s, price ${Math.round(kp)})`,
+        summary: `Updated system settings (AI confidence ${Math.round(conf)}%, tolerance ${Math.round(tol)}s, price ${Math.round(kp)}, Workers AI model ${finalWorkersModel})`,
         createdAt: now
       })
     ]);
 
+    const updatedCfg = await getSystemSettings(db);
     return json({
       ok: true,
-      settings: await getSystemSettings(db),
-      aiVision: getAiVisionStatus(env)
+      settings: updatedCfg,
+      aiVision: getAiVisionStatus(env, updatedCfg.workers_ai_vision_model)
     });
   }
 
@@ -5804,10 +5874,19 @@ export default {
     }
 
     if (path === "/api/health" && request.method === "GET") {
+      let overrideWorkersModel = "";
+      try {
+        if (env?.ULTRA_LOADER) {
+          const r = await env.ULTRA_LOADER.prepare(
+            "SELECT setting_value FROM ul_settings WHERE setting_key='workers_ai_vision_model'"
+          ).first();
+          overrideWorkersModel = r?.setting_value || "";
+        }
+      } catch {}
       return json({
         ok: true,
         service: "ULTRA LOADER API",
-        aiVision: getAiVisionStatus(env)
+        aiVision: getAiVisionStatus(env, overrideWorkersModel)
       });
     }
 
@@ -6338,12 +6417,13 @@ export default {
         const hasDupShotWarning = matchedScreenshotOrderIds.length > 0;
 
         const sysCfg = await getSystemSettings(db);
-        const { analyzerSource, analyzerDiagnostic, parsed, forensics } = await analyzeScreenshotEvidence({
+        const { analyzerSource, analyzerDiagnostic, analyzerError, modelUsed, parsed, forensics } = await analyzeScreenshotEvidence({
           env,
           order,
           bytes: imageBytes,
           imageInfo,
-          clientOcrText: env?.ALLOW_CLIENT_OCR === "true" ? clientOcrText : ""
+          clientOcrText: env?.ALLOW_CLIENT_OCR === "true" ? clientOcrText : "",
+          workersAiModel: sysCfg.workers_ai_vision_model
         });
 
         const normTxnRef = normalizeUtr(parsed.txnRef);
@@ -6436,6 +6516,8 @@ export default {
         const extractedSummary = {
           analyzerSource,
           analyzerDiagnostic,
+          analyzerError,
+          modelUsed,
           status: parsed.status,
           detectedAmount: parsed.detectedAmount,
           receiverUpi: parsed.receiverUpi,
@@ -6507,7 +6589,9 @@ export default {
                 ? "SCREENSHOT_REJECTED"
                 : hasDupShotWarning
                   ? "DUPLICATE_SCREENSHOT_WARNING"
-                  : "SCREENSHOT_PENDING_REVIEW",
+                  : analyzerSource.endsWith("_ERROR")
+                    ? "AI_VISION_ERROR_QUEUED_MANUAL_REVIEW"
+                    : "SCREENSHOT_PENDING_REVIEW",
               reason: effectiveReasons.join(" "),
               details: extractedSummary,
               createdAt: now
@@ -6522,6 +6606,19 @@ export default {
                 targetId: orderId,
                 summary: `Duplicate image warning on order ${orderId} (matches ${matchedScreenshotOrderIds.join(", ")}); queued for manual review`,
                 details: { matchedScreenshotOrderIds, txnRef: normTxnRef },
+                createdAt: now
+              })
+            );
+          }
+          if (analyzerSource.endsWith("_ERROR") || analyzerError) {
+            stmts.push(
+              recordAdminActivityStmt(db, {
+                module: "PAYMENTS",
+                action: analyzerError?.code || "AI_VISION_SERVICE_ERROR",
+                targetType: "ORDER",
+                targetId: orderId,
+                summary: `AI screenshot verification error on order ${orderId}: ${analyzerDiagnostic || analyzerSource}`,
+                details: { modelUsed, analyzerSource, analyzerError },
                 createdAt: now
               })
             );

@@ -6,6 +6,15 @@ export const MAX_SCREENSHOT_DIM = 6000;
 export const ORDER_WINDOW_MS = 10 * 60 * 1000; // 10 min configurable window
 export const DEFAULT_TIME_TOLERANCE_SEC = 120; // 2 min past clock skew tolerance
 export const DEFAULT_AI_CONFIDENCE_THRESHOLD = 75;
+export const DEFAULT_WORKERS_AI_VISION_MODEL = "@cf/moondream/moondream3.1-9B-A2B";
+export const DEPRECATED_WORKERS_AI_VISION_MODELS = new Set([
+  "@cf/llava-hf/llava-1.5-7b-hf"
+]);
+export const SUPPORTED_WORKERS_AI_VISION_MODELS = [
+  "@cf/moondream/moondream3.1-9B-A2B",
+  "@cf/meta/llama-3.2-11b-vision-instruct"
+];
+export const DEFAULT_WORKERS_AI_TIMEOUT_MS = 25000;
 export const MAX_APK_BYTES = 25 * 1024 * 1024; // 25 MB per APK upload
 export const APK_CHUNK_BYTES = 450 * 1024; // 450 KB raw chunk (~600 KB base64) for D1
 
@@ -432,13 +441,16 @@ export function parseUpiReceiptText(rawText, structured = {}, orderId = "", expe
   }
 
   let detectedAmount = parseNumericAmount(structured.amount);
+  if (Number.isFinite(detectedAmount) && detectedAmount <= 0) {
+    detectedAmount = NaN;
+  }
   const amountCandidates = [];
   if (Number.isFinite(detectedAmount)) amountCandidates.push(detectedAmount);
   const amtRegex = /(?:₹|rs\.?|inr|\$|usd|amount\s*[:\-]?\s*(?:₹|rs\.?|inr|\$)?)\s*([0-9][0-9,]*(?:\.[0-9]{1,2})?)/gi;
   let m;
   while ((m = amtRegex.exec(text)) !== null) {
     const val = Number(m[1].replace(/,/g, ""));
-    if (Number.isFinite(val)) amountCandidates.push(val);
+    if (Number.isFinite(val) && val > 0) amountCandidates.push(val);
   }
   if (!Number.isFinite(detectedAmount) && amountCandidates.length > 0) {
     detectedAmount = amountCandidates[0];
@@ -490,9 +502,15 @@ export function parseUpiReceiptText(rawText, structured = {}, orderId = "", expe
     cleanStr(structured.paymentTimestamp || "", 80)
   );
 
+  const assessment = cleanStr(structured.assessment || structured.verdict || "", 40).toUpperCase();
+  const genuineExplicitFalse = structured.genuine === false || String(structured.genuine || "").trim().toLowerCase() === "false";
   const aiGenerated = toStrictBool(structured.aiGenerated) || AI_GEN_REGEX.test(text);
-  const edited = toStrictBool(structured.edited) || toStrictBool(structured.manipulated) || toStrictBool(structured.fontAnomaly) || toStrictBool(structured.misalignedText);
-  const uncertain = toStrictBool(structured.blurry) || toStrictBool(structured.uncertain);
+  const edited = toStrictBool(structured.edited) || toStrictBool(structured.manipulated) || toStrictBool(structured.fontAnomaly) || toStrictBool(structured.misalignedText) || ["FORGED", "EDITED", "FAKE", "MANIPULATED"].includes(assessment);
+  const suspicious = toStrictBool(structured.suspicious) || genuineExplicitFalse || assessment === "SUSPICIOUS";
+  const incomplete = toStrictBool(structured.incomplete) || assessment === "INCOMPLETE";
+  const unreadable = toStrictBool(structured.unreadable) || toStrictBool(structured.blurry) || assessment === "UNREADABLE";
+  const unrelated = toStrictBool(structured.unrelated) || assessment === "UNRELATED";
+  const uncertain = toStrictBool(structured.uncertain) || unreadable || incomplete || suspicious;
 
   let rawConf = Number(structured.confidence);
   if (Number.isFinite(rawConf) && rawConf > 0 && rawConf <= 1) {
@@ -500,7 +518,7 @@ export function parseUpiReceiptText(rawText, structured = {}, orderId = "", expe
   }
   const ocrConfidence = Number.isFinite(rawConf) && rawConf >= 0
     ? Math.max(0, Math.min(100, rawConf))
-    : (status === "SUCCESS" && txnRef && Number.isFinite(detectedAmount) ? 92 : 0);
+    : (status === "SUCCESS" && txnRef && Number.isFinite(detectedAmount) && !uncertain && !unrelated ? 92 : 0);
 
   return {
     status,
@@ -512,6 +530,12 @@ export function parseUpiReceiptText(rawText, structured = {}, orderId = "", expe
     payerInfo,
     txnRef,
     parsedTime,
+    assessment,
+    genuine: !genuineExplicitFalse && !aiGenerated && !edited && !suspicious && !unrelated,
+    suspicious,
+    incomplete,
+    unreadable,
+    unrelated,
     aiGenerated,
     edited,
     fontAnomaly: toStrictBool(structured.fontAnomaly),
@@ -572,25 +596,203 @@ function extractInteractionText(gData) {
 function parseVisionResponseText(responseText) {
   let rawText = String(responseText || "").trim();
   let structured = {};
-  if (!rawText) return { rawText: "", structured };
-  const jsonMatch = rawText.match(/\{[\s\S]*\}/);
+  let jsonParseFailed = false;
+  if (!rawText) return { rawText: "", structured, jsonParseFailed };
+
+  const unfenced = rawText
+    .replace(/^```(?:json)?\s*/i, "")
+    .replace(/\s*```\s*$/i, "")
+    .trim();
+  const jsonMatch = unfenced.match(/\{[\s\S]*\}/);
   if (jsonMatch) {
     try {
       const parsed = JSON.parse(jsonMatch[0]);
-      if (parsed && typeof parsed === "object") {
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
         structured = parsed;
         if (parsed.rawText) rawText = String(parsed.rawText);
+      } else {
+        jsonParseFailed = true;
       }
-    } catch {}
+    } catch {
+      jsonParseFailed = true;
+    }
   }
-  return { rawText, structured };
+  return { rawText, structured, jsonParseFailed };
 }
 
-export function getAiVisionStatus(env) {
+export function sanitizeAiDiagnostic(text) {
+  return cleanStr(
+    String(text || "")
+      .replace(/AIza[0-9A-Za-z\-_]{10,}/g, "[REDACTED_KEY]")
+      .replace(/Bearer\s+[0-9A-Za-z._\-+/=]+/gi, "Bearer [REDACTED]")
+      .replace(/x-goog-api-key\s*[:=]\s*\S+/gi, "x-goog-api-key=[REDACTED]")
+      .replace(/api[_-]?key\s*[:=]\s*\S+/gi, "api_key=[REDACTED]"),
+    240
+  );
+}
+
+export function resolveWorkersAiVisionModel(env, overrideModel = "") {
+  const requested = cleanStr(
+    overrideModel || env?.WORKERS_AI_VISION_MODEL || DEFAULT_WORKERS_AI_VISION_MODEL,
+    120
+  );
+  const candidate = requested || DEFAULT_WORKERS_AI_VISION_MODEL;
+  const isDeprecated = DEPRECATED_WORKERS_AI_VISION_MODELS.has(candidate) || /llava-1\.5-7b-hf/i.test(candidate);
+  const isSupported = !isDeprecated && SUPPORTED_WORKERS_AI_VISION_MODELS.includes(candidate);
+  return {
+    model: candidate,
+    effectiveModel: isSupported ? candidate : DEFAULT_WORKERS_AI_VISION_MODEL,
+    isDeprecated,
+    isSupported,
+    reason: isDeprecated
+      ? `Deprecated Workers AI model (${candidate}) has been retired and is blocked.`
+      : !isSupported
+        ? `Model (${candidate}) is not in the supported Workers AI vision model list.`
+        : ""
+  };
+}
+
+export function classifyWorkersAiError(errOrRes, model = DEFAULT_WORKERS_AI_VISION_MODEL) {
+  const cfErrObj = Array.isArray(errOrRes?.errors) && errOrRes.errors.length ? errOrRes.errors[0] : null;
+  const rawCode = Number(errOrRes?.cfCode ?? errOrRes?.code ?? cfErrObj?.code ?? 0);
+  const httpStatus = Number(errOrRes?.httpStatus ?? errOrRes?.status ?? errOrRes?.statusCode ?? 0);
+  const rawMessage = sanitizeAiDiagnostic(
+    cfErrObj?.message || errOrRes?.message || errOrRes?.error || String(errOrRes || "")
+  );
+
+  const codeFromMsgMatch = rawMessage.match(/\b(5028|50\d{2})\b/);
+  const extractedCode = Number.isFinite(rawCode) && rawCode > 0
+    ? rawCode
+    : (codeFromMsgMatch ? Number(codeFromMsgMatch[1]) : 0);
+
+  if (
+    extractedCode === 5028 ||
+    httpStatus === 410 ||
+    errOrRes?.code === "WORKERS_AI_MODEL_5028_UNAVAILABLE" ||
+    /\b5028\b|model.*deprecated|deprecated.*model|no longer available|not found in.*catalog|no such model/i.test(rawMessage)
+  ) {
+    return {
+      code: "WORKERS_AI_MODEL_5028_UNAVAILABLE",
+      cfCode: 5028,
+      httpStatus: 410,
+      model,
+      retryable: false,
+      message: sanitizeAiDiagnostic(
+        `Cloudflare Workers AI error 5028: model ${model} is deprecated or unavailable in the account's Workers AI catalog.`
+      )
+    };
+  }
+
+  if (
+    errOrRes?.code === "WORKERS_AI_UNSUPPORTED_MODEL" ||
+    /not a supported vision model/i.test(rawMessage)
+  ) {
+    return {
+      code: "WORKERS_AI_UNSUPPORTED_MODEL",
+      cfCode: extractedCode || 400,
+      httpStatus: 400,
+      model,
+      retryable: false,
+      message: rawMessage || `Workers AI model ${model} is not a supported vision model.`
+    };
+  }
+
+  if (
+    errOrRes?.name === "AbortError" ||
+    errOrRes?.code === "WORKERS_AI_TIMEOUT" ||
+    httpStatus === 504 ||
+    httpStatus === 408 ||
+    /timeout|timed?\s*out|aborted|deadline exceeded/i.test(rawMessage)
+  ) {
+    return {
+      code: "WORKERS_AI_TIMEOUT",
+      cfCode: extractedCode || 408,
+      httpStatus: 504,
+      model,
+      retryable: true,
+      message: sanitizeAiDiagnostic(
+        `Cloudflare Workers AI request timed out for ${model}${rawMessage ? `: ${rawMessage}` : "."}`
+      )
+    };
+  }
+
+  if (
+    errOrRes?.code === "WORKERS_AI_INVALID_IMAGE" ||
+    /invalid image|unsupported image|corrupt.*image|decode.*image|invalid base64|data uri|image payload/i.test(rawMessage)
+  ) {
+    return {
+      code: "WORKERS_AI_INVALID_IMAGE",
+      cfCode: extractedCode || 400,
+      httpStatus: 400,
+      model,
+      retryable: false,
+      message: sanitizeAiDiagnostic(
+        `Cloudflare Workers AI rejected invalid image payload for ${model}${rawMessage ? `: ${rawMessage}` : "."}`
+      )
+    };
+  }
+
+  if (
+    errOrRes?.code === "WORKERS_AI_MALFORMED_RESPONSE" ||
+    /empty or malformed|malformed ai response|empty response payload/i.test(rawMessage)
+  ) {
+    return {
+      code: "WORKERS_AI_MALFORMED_RESPONSE",
+      cfCode: extractedCode || 502,
+      httpStatus: 502,
+      model,
+      retryable: false,
+      message: sanitizeAiDiagnostic(
+        `Cloudflare Workers AI returned an empty or malformed response from ${model}${rawMessage ? `: ${rawMessage}` : "."}`
+      )
+    };
+  }
+
+  if (
+    (extractedCode >= 5000 && extractedCode < 6000) ||
+    (httpStatus >= 500 && httpStatus < 600) ||
+    /service unavailable|internal error|workers ai.*failed|upstream error/i.test(rawMessage)
+  ) {
+    return {
+      code: "WORKERS_AI_SERVICE_5XXX",
+      cfCode: extractedCode || httpStatus || 5000,
+      httpStatus: httpStatus >= 500 ? httpStatus : 500,
+      model,
+      retryable: true,
+      message: sanitizeAiDiagnostic(
+        `Cloudflare Workers AI service error (${extractedCode || httpStatus || "5000-series"}) on ${model}${rawMessage ? `: ${rawMessage}` : "."}`
+      )
+    };
+  }
+
+  return {
+    code: "WORKERS_AI_ERROR",
+    cfCode: extractedCode || 0,
+    httpStatus: httpStatus || 500,
+    model,
+    retryable: false,
+    message: sanitizeAiDiagnostic(
+      `Cloudflare Workers AI error on ${model}: ${rawMessage || "WORKERS_AI_FAILED"}`
+    )
+  };
+}
+
+function makeClassifiedWorkersAiError(classified) {
+  const err = new Error(classified.message);
+  err.code = classified.code;
+  err.cfCode = classified.cfCode;
+  err.httpStatus = classified.httpStatus;
+  err.model = classified.model;
+  err.classified = classified;
+  return err;
+}
+
+export function getAiVisionStatus(env, overrideWorkersAiModel = "") {
   const hasCustom = typeof env?.SCREENSHOT_ANALYZER === "function";
   const hasGemini = Boolean(cleanStr(env?.GEMINI_API_KEY || "", 300));
   const hasWorkersAi = Boolean(env?.AI && typeof env.AI.run === "function");
   const configuredModel = cleanStr(env?.GEMINI_VISION_MODEL || "", 80);
+  const resolvedWorkers = resolveWorkersAiVisionModel(env, overrideWorkersAiModel);
   const primaryProvider = hasCustom
     ? "CUSTOM_ANALYZER"
     : hasGemini
@@ -604,78 +806,286 @@ export function getAiVisionStatus(env) {
     geminiConfigured: hasGemini,
     geminiModel: configuredModel || "gemini-2.5-flash",
     workersAiBound: hasWorkersAi,
-    workersAiModel: hasWorkersAi ? "@cf/meta/llama-3.2-11b-vision-instruct" : ""
+    workersAiModel: hasWorkersAi ? resolvedWorkers.model : "",
+    workersAiModelSupported: resolvedWorkers.isSupported,
+    workersAiModelDeprecated: resolvedWorkers.isDeprecated,
+    supportedWorkersAiModels: [...SUPPORTED_WORKERS_AI_VISION_MODELS],
+    deprecatedModelsRemoved: true
   };
 }
 
-async function runWorkersAiVision(ai, { bytes, imageInfo, prompt, imgB64 }) {
-  const extractWorkersRes = (aiRes) => {
-    const raw = aiRes?.response ?? aiRes?.description ?? aiRes?.result?.response ?? "";
-    if (raw && typeof raw === "object") {
-      return {
-        rawText: String(raw.rawText || JSON.stringify(raw)),
-        structured: raw
-      };
-    }
-    return parseVisionResponseText(String(raw || ""));
-  };
+export async function checkWorkersAiModelAvailability(env, overrideWorkersAiModel = "") {
+  const resolved = resolveWorkersAiVisionModel(env, overrideWorkersAiModel);
+  if (resolved.isDeprecated) {
+    return {
+      ok: false,
+      available: false,
+      model: resolved.model,
+      code: "WORKERS_AI_MODEL_5028_UNAVAILABLE",
+      cfCode: 5028,
+      message: resolved.reason
+    };
+  }
+  if (!resolved.isSupported) {
+    return {
+      ok: false,
+      available: false,
+      model: resolved.model,
+      code: "WORKERS_AI_UNSUPPORTED_MODEL",
+      cfCode: 400,
+      message: `${resolved.reason} Refusing to fall back to a text-only model.`
+    };
+  }
 
-  const modelsToTry = [
-    async () => {
-      try {
-        return await ai.run("@cf/meta/llama-3.2-11b-vision-instruct", {
-          prompt,
-          image: [...bytes],
-          max_tokens: 700
-        });
-      } catch (err) {
-        if (/agree/i.test(String(err?.message || ""))) {
-          await ai.run("@cf/meta/llama-3.2-11b-vision-instruct", { prompt: "agree" });
-          return await ai.run("@cf/meta/llama-3.2-11b-vision-instruct", {
-            prompt,
-            image: [...bytes],
-            max_tokens: 700
-          });
-        }
-        throw err;
-      }
-    },
-    async () => await ai.run("@cf/meta/llama-3.2-11b-vision-instruct", {
-      messages: [{
-        role: "user",
-        content: [
-          { type: "text", text: prompt },
-          { type: "image_url", image_url: { url: `data:${imageInfo.mimeType};base64,${imgB64}` } }
-        ]
-      }],
-      max_tokens: 700
-    }),
-    async () => await ai.run("@cf/llava-hf/llava-1.5-7b-hf", {
-      prompt,
-      image: [...bytes],
-      max_tokens: 700
-    })
-  ];
-
-  let lastErr = null;
-  for (const runner of modelsToTry) {
+  const accountId = cleanStr(env?.CLOUDFLARE_ACCOUNT_ID || "", 100);
+  const apiToken = cleanStr(env?.CLOUDFLARE_API_TOKEN || "", 200);
+  if (accountId && apiToken) {
     try {
-      const aiRes = await runner();
-      const parsedOut = extractWorkersRes(aiRes);
-      if (parsedOut.rawText || Object.keys(parsedOut.structured).length > 0) {
-        return parsedOut;
+      const resp = await fetch(
+        `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(accountId)}/ai/models/search?search=${encodeURIComponent(resolved.model)}`,
+        {
+          method: "GET",
+          headers: { Authorization: `Bearer ${apiToken}` }
+        }
+      );
+      const data = await resp.json().catch(() => null);
+      if (resp.ok && data?.success) {
+        const found = (data.result || []).some(m => String(m?.name || "").toLowerCase() === resolved.model.toLowerCase());
+        if (!found) {
+          return {
+            ok: false,
+            available: false,
+            model: resolved.model,
+            code: "WORKERS_AI_MODEL_5028_UNAVAILABLE",
+            cfCode: 5028,
+            message: `Model ${resolved.model} was not found in the account's Workers AI catalog.`
+          };
+        }
+        return {
+          ok: true,
+          available: true,
+          model: resolved.model,
+          code: "AVAILABLE_IN_CATALOG",
+          message: `Verified ${resolved.model} in Cloudflare account catalog.`
+        };
       }
     } catch (e) {
-      lastErr = e;
+      return {
+        ok: false,
+        available: false,
+        model: resolved.model,
+        code: "WORKERS_AI_CATALOG_CHECK_FAILED",
+        message: sanitizeAiDiagnostic(e?.message || "Failed to query Workers AI catalog.")
+      };
     }
   }
-  if (lastErr) throw lastErr;
-  return { rawText: "", structured: {} };
+
+  if (!env?.AI || typeof env.AI.run !== "function") {
+    return {
+      ok: false,
+      available: false,
+      model: resolved.model,
+      code: "WORKERS_AI_NOT_BOUND",
+      message: "Cloudflare Workers [ai] binding (env.AI) is not attached."
+    };
+  }
+
+  // Minimal 1x1 PNG probe via official binding schema to catch 5028 / 5000 account errors cleanly
+  const probePngB64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+  try {
+    const res = await env.AI.run(resolved.model, {
+      task: "query",
+      image: `data:image/png;base64,${probePngB64}`,
+      question: "Reply with OK.",
+      reasoning: false,
+      temperature: 0,
+      max_tokens: 16,
+      stream: false
+    });
+    if (res?.success === false || (Array.isArray(res?.errors) && res.errors.length > 0)) {
+      const classified = classifyWorkersAiError(res, resolved.model);
+      return { ok: false, available: false, ...classified };
+    }
+    return {
+      ok: true,
+      available: true,
+      model: resolved.model,
+      code: "AVAILABLE_VIA_BINDING",
+      message: `Workers AI binding responded for ${resolved.model}.`
+    };
+  } catch (e) {
+    const classified = classifyWorkersAiError(e, resolved.model);
+    return { ok: false, available: false, ...classified };
+  }
 }
 
-export async function analyzeScreenshotEvidence({ env, order, bytes, imageInfo, clientOcrText }) {
+async function runWorkersAiVision(ai, { bytes, imageInfo, prompt, imgB64, model = DEFAULT_WORKERS_AI_VISION_MODEL, timeoutMs = DEFAULT_WORKERS_AI_TIMEOUT_MS }) {
+  const targetModel = cleanStr(model || DEFAULT_WORKERS_AI_VISION_MODEL, 120) || DEFAULT_WORKERS_AI_VISION_MODEL;
+  if (DEPRECATED_WORKERS_AI_VISION_MODELS.has(targetModel) || /llava-1\.5-7b-hf/i.test(targetModel)) {
+    throw makeClassifiedWorkersAiError(
+      classifyWorkersAiError({ code: 5028, httpStatus: 410, message: `Model ${targetModel} is deprecated (5028).` }, targetModel)
+    );
+  }
+  if (!SUPPORTED_WORKERS_AI_VISION_MODELS.includes(targetModel)) {
+    throw makeClassifiedWorkersAiError(
+      classifyWorkersAiError({
+        code: "WORKERS_AI_UNSUPPORTED_MODEL",
+        message: `Configured model ${targetModel} is not a supported vision model.`
+      }, targetModel)
+    );
+  }
+
+  const allowedMimes = new Set(["image/png", "image/jpeg", "image/webp"]);
+  if (!(bytes instanceof Uint8Array) || bytes.length < MIN_SCREENSHOT_BYTES || !allowedMimes.has(String(imageInfo?.mimeType || "")) || !imgB64 || !/^[A-Za-z0-9+/=]+$/.test(imgB64)) {
+    throw makeClassifiedWorkersAiError(
+      classifyWorkersAiError({
+        code: "WORKERS_AI_INVALID_IMAGE",
+        message: "Invalid or corrupted image payload / data URI for Workers AI vision."
+      }, targetModel)
+    );
+  }
+
+  const imageDataUri = `data:${imageInfo.mimeType};base64,${imgB64}`;
+  const isMoondream = targetModel.startsWith("@cf/moondream/");
+  const payload = isMoondream
+    ? {
+        task: "query",
+        image: imageDataUri,
+        question: prompt,
+        reasoning: false,
+        temperature: 0,
+        max_tokens: 1024,
+        stream: false
+      }
+    : {
+        messages: [{
+          role: "user",
+          content: [
+            { type: "text", text: prompt },
+            { type: "image_url", image_url: { url: imageDataUri } }
+          ]
+        }],
+        temperature: 0,
+        max_tokens: 1024
+      };
+
+  const effectiveTimeoutMs = Math.max(50, Number(timeoutMs) || DEFAULT_WORKERS_AI_TIMEOUT_MS);
+  const callModelWithTimeout = async () => {
+    let timerId = null;
+    try {
+      const timeoutPromise = new Promise((_, reject) => {
+        timerId = setTimeout(() => {
+          const err = new Error(`Timed out after ${effectiveTimeoutMs}ms`);
+          err.code = "WORKERS_AI_TIMEOUT";
+          err.httpStatus = 504;
+          reject(err);
+        }, effectiveTimeoutMs);
+      });
+      return await Promise.race([ai.run(targetModel, payload), timeoutPromise]);
+    } finally {
+      if (timerId !== null) clearTimeout(timerId);
+    }
+  };
+
+  let aiRes;
+  try {
+    aiRes = await callModelWithTimeout();
+  } catch (err) {
+    if (!isMoondream && /agree/i.test(String(err?.message || ""))) {
+      try {
+        await ai.run(targetModel, { prompt: "agree" });
+        aiRes = await callModelWithTimeout();
+      } catch (retryErr) {
+        throw makeClassifiedWorkersAiError(classifyWorkersAiError(retryErr, targetModel));
+      }
+    } else {
+      throw makeClassifiedWorkersAiError(classifyWorkersAiError(err, targetModel));
+    }
+  }
+
+  if (aiRes === null || aiRes === undefined || typeof aiRes === "number" || typeof aiRes === "boolean") {
+    throw makeClassifiedWorkersAiError(
+      classifyWorkersAiError({
+        code: "WORKERS_AI_MALFORMED_RESPONSE",
+        message: "Empty or non-object response returned from Workers AI."
+      }, targetModel)
+    );
+  }
+
+  if (aiRes?.success === false || (Array.isArray(aiRes?.errors) && aiRes.errors.length > 0)) {
+    throw makeClassifiedWorkersAiError(classifyWorkersAiError(aiRes, targetModel));
+  }
+
+  const rawCandidate = typeof aiRes === "string"
+    ? aiRes
+    : (aiRes?.result?.answer ??
+      aiRes?.answer ??
+      aiRes?.result?.response ??
+      aiRes?.response ??
+      aiRes?.description ??
+      aiRes?.caption ??
+      aiRes?.result?.caption ??
+      null);
+
+  if (rawCandidate === null || rawCandidate === undefined) {
+    throw makeClassifiedWorkersAiError(
+      classifyWorkersAiError({
+        code: "WORKERS_AI_MALFORMED_RESPONSE",
+        message: "Response object missing answer/response text from Workers AI."
+      }, targetModel)
+    );
+  }
+
+  if (typeof rawCandidate === "object") {
+    if (Object.keys(rawCandidate).length === 0) {
+      throw makeClassifiedWorkersAiError(
+        classifyWorkersAiError({
+          code: "WORKERS_AI_MALFORMED_RESPONSE",
+          message: "Empty structured object returned from Workers AI."
+        }, targetModel)
+      );
+    }
+    return {
+      rawText: String(rawCandidate.rawText || JSON.stringify(rawCandidate)),
+      structured: rawCandidate,
+      modelUsed: targetModel
+    };
+  }
+
+  const rawStr = String(rawCandidate).trim();
+  if (!rawStr) {
+    throw makeClassifiedWorkersAiError(
+      classifyWorkersAiError({
+        code: "WORKERS_AI_MALFORMED_RESPONSE",
+        message: "Empty text answer returned from Workers AI."
+      }, targetModel)
+    );
+  }
+
+  const parsedOut = parseVisionResponseText(rawStr);
+  const looksLikeBrokenJson = parsedOut.jsonParseFailed && Object.keys(parsedOut.structured).length === 0;
+  const looksLikeHtmlError = /^\s*<(?:!doctype|html|head|body)\b/i.test(rawStr);
+  if (looksLikeBrokenJson || looksLikeHtmlError) {
+    throw makeClassifiedWorkersAiError(
+      classifyWorkersAiError({
+        code: "WORKERS_AI_MALFORMED_RESPONSE",
+        message: looksLikeHtmlError ? "Unexpected HTML error page returned instead of AI JSON." : "Malformed JSON response returned from Workers AI."
+      }, targetModel)
+    );
+  }
+
+  return {
+    rawText: parsedOut.rawText,
+    structured: parsedOut.structured,
+    modelUsed: targetModel
+  };
+}
+
+export async function analyzeScreenshotEvidence({ env, order, bytes, imageInfo, clientOcrText, workersAiModel = "" }) {
   let analyzerSource = "NONE";
   let analyzerDiagnostic = "";
+  let analyzerError = null;
+  let modelUsed = "";
   let rawText = "";
   let structured = {};
   const forensics = analyzeImageForensics(bytes, imageInfo);
@@ -693,12 +1103,20 @@ export async function analyzeScreenshotEvidence({ env, order, bytes, imageInfo, 
   } else {
     const geminiApiKey = cleanStr(env?.GEMINI_API_KEY || "", 300);
     const hasWorkersAi = Boolean(env?.AI && typeof env.AI.run === "function");
+    const resolvedWorkers = resolveWorkersAiVisionModel(env, workersAiModel);
     const prompt = [
-      "Analyze this UPI payment screenshot strictly for OCR extraction and authenticity forensics.",
+      "Analyze this UPI payment screenshot strictly for OCR extraction and authenticity verification.",
       `Expected receiver UPI ID is ${expectedUpi}; expected order amount is ${order.currency} ${order.amount}.`,
-      "Extract exact status (SUCCESS, FAILED, PENDING, or UNKNOWN), numeric amount, receiverUpi, payerInfo, txnRef (UPI transaction ID or 12-digit UTR), paymentDate, paymentTime, confidence (0-100), and verbatim rawText.",
-      "Flag aiGenerated, edited, fontAnomaly, misalignedText, or blurry truthfully if pixels look forged, blurry, or reconstructed.",
-      "Return ONLY valid JSON matching: {status, amount, receiverUpi, payerInfo, txnRef, paymentDate, paymentTime, confidence, aiGenerated, edited, fontAnomaly, misalignedText, blurry, indicators, rawText}."
+      "Inspect and extract:",
+      "- status: SUCCESS, FAILED, PENDING, or UNKNOWN",
+      "- amount: numeric payment amount paid (or 0 if unreadable/unrelated)",
+      "- txnRef: UPI transaction reference / 12-digit UTR number",
+      "- paymentDate and paymentTime: exact transaction date and time when visible",
+      "- payerInfo (sender name/UPI/bank when visible), receiverUpi, receiverName",
+      "- assessment: GENUINE, SUSPICIOUS, INCOMPLETE, UNREADABLE, UNRELATED, or FORGED",
+      "- genuine (boolean), suspicious (boolean), incomplete (boolean), unreadable (boolean), unrelated (boolean)",
+      "- aiGenerated, edited, fontAnomaly, misalignedText, blurry (booleans), confidence (0-100), indicators (array of short reasons), rawText (verbatim text).",
+      "Return ONLY valid JSON with keys: {status, amount, receiverUpi, receiverName, payerInfo, txnRef, paymentDate, paymentTime, assessment, genuine, suspicious, incomplete, unreadable, unrelated, confidence, aiGenerated, edited, fontAnomaly, misalignedText, blurry, indicators, rawText}."
     ].join("\n");
     const imgB64 = (geminiApiKey || hasWorkersAi) ? bytesToBase64(bytes) : "";
 
@@ -733,11 +1151,12 @@ export async function analyzeScreenshotEvidence({ env, order, bytes, imageInfo, 
           const parsedOut = parseVisionResponseText(extractInteractionText(gData));
           rawText = parsedOut.rawText;
           structured = parsedOut.structured;
+          modelUsed = interactionModel;
         } else {
           analyzerDiagnostic = `INTERACTIONS_HTTP_${resp.status}`;
         }
       } catch (e) {
-        analyzerDiagnostic = cleanStr(e?.message || "INTERACTIONS_NETWORK_ERROR", 120);
+        analyzerDiagnostic = sanitizeAiDiagnostic(e?.message || "INTERACTIONS_NETWORK_ERROR");
       }
 
       if (!rawText) {
@@ -788,14 +1207,15 @@ export async function analyzeScreenshotEvidence({ env, order, bytes, imageInfo, 
                 rawText = parsedOut.rawText;
                 structured = parsedOut.structured;
                 analyzerSource = "GEMINI_VISION";
+                modelUsed = candModel;
                 analyzerDiagnostic = "";
                 break;
               }
             } else {
-              analyzerDiagnostic = `${analyzerDiagnostic ? analyzerDiagnostic + "_" : ""}GC_${candModel}_${gcResp.status}`.slice(0, 120);
+              analyzerDiagnostic = sanitizeAiDiagnostic(`${analyzerDiagnostic ? analyzerDiagnostic + "_" : ""}GC_${candModel}_${gcResp.status}`);
             }
           } catch (e) {
-            analyzerDiagnostic = cleanStr(e?.message || "GEMINI_NETWORK_ERROR", 120);
+            analyzerDiagnostic = sanitizeAiDiagnostic(e?.message || "GEMINI_NETWORK_ERROR");
           }
         }
         if (!rawText) {
@@ -805,21 +1225,29 @@ export async function analyzeScreenshotEvidence({ env, order, bytes, imageInfo, 
     }
 
     if (!rawText && hasWorkersAi) {
+      const timeoutMs = Number(env?.WORKERS_AI_TIMEOUT_MS) || DEFAULT_WORKERS_AI_TIMEOUT_MS;
       try {
-        const workersOut = await runWorkersAiVision(env.AI, { bytes, imageInfo, prompt, imgB64 });
-        if (workersOut.rawText || Object.keys(workersOut.structured).length > 0) {
-          analyzerSource = "WORKERS_AI";
-          analyzerDiagnostic = "";
-          rawText = workersOut.rawText;
-          structured = workersOut.structured;
-        } else if (analyzerSource === "NONE") {
-          analyzerSource = "WORKERS_AI";
-        }
+        const workersOut = await runWorkersAiVision(env.AI, {
+          bytes,
+          imageInfo,
+          prompt,
+          imgB64,
+          model: resolvedWorkers.model,
+          timeoutMs
+        });
+        analyzerSource = "WORKERS_AI";
+        modelUsed = workersOut.modelUsed || resolvedWorkers.model;
+        analyzerDiagnostic = "";
+        analyzerError = null;
+        rawText = workersOut.rawText;
+        structured = workersOut.structured;
       } catch (e) {
-        if (analyzerSource === "NONE") analyzerSource = "WORKERS_AI_ERROR";
-        analyzerDiagnostic = cleanStr(
-          `${analyzerDiagnostic ? analyzerDiagnostic + " | " : ""}${e?.message || "WORKERS_AI_FAILED"}`,
-          160
+        const classified = e?.classified || classifyWorkersAiError(e, resolvedWorkers.model);
+        analyzerError = classified;
+        analyzerSource = "WORKERS_AI_ERROR";
+        modelUsed = resolvedWorkers.model;
+        analyzerDiagnostic = sanitizeAiDiagnostic(
+          `${analyzerDiagnostic ? analyzerDiagnostic + " | " : ""}${classified.message}`
         );
       }
     }
@@ -834,6 +1262,7 @@ export async function analyzeScreenshotEvidence({ env, order, bytes, imageInfo, 
     if (chunkText) {
       analyzerSource = "PNG_TEXT_CHUNK";
       analyzerDiagnostic = "";
+      analyzerError = null;
       rawText = chunkText;
     }
   }
@@ -841,11 +1270,12 @@ export async function analyzeScreenshotEvidence({ env, order, bytes, imageInfo, 
   if (!rawText && clientOcrText) {
     analyzerSource = "CLIENT_OCR";
     analyzerDiagnostic = "";
+    analyzerError = null;
     rawText = String(clientOcrText);
   }
 
   const parsed = parseUpiReceiptText(rawText, structured, order.id, expectedUpi);
-  return { analyzerSource, analyzerDiagnostic, parsed, forensics };
+  return { analyzerSource, analyzerDiagnostic, analyzerError, modelUsed, parsed, forensics };
 }
 
 export function evaluateVerificationChecks({
@@ -887,8 +1317,14 @@ export function evaluateVerificationChecks({
     reasons.push(...(manipIndicators.length ? manipIndicators : ["Image manipulation or synthetic screenshot indicators detected."]));
   }
 
-  // Unreadable / blurry / missing OCR extraction (without manipulation flags) -> REVIEW REQUIRED
-  if (!hardRejection && !parsed.rawText && !parsed.status && !parsed.txnRef && !Number.isFinite(parsed.detectedAmount)) {
+  if (parsed.unrelated) {
+    hardRejection = true;
+    manipIndicators.push("Uploaded image is unrelated to a UPI payment transaction receipt.");
+    reasons.push("Uploaded image does not appear to be a valid UPI payment receipt screenshot.");
+  }
+
+  // Unreadable / blurry / AI error / missing OCR extraction (without manipulation or unrelated flags) -> REVIEW REQUIRED
+  if (!hardRejection && !parsed.rawText && (!parsed.status || parsed.status === "UNKNOWN") && !parsed.txnRef && !Number.isFinite(parsed.detectedAmount)) {
     const unavailableReason = analyzerDiagnostic === "NO_VISION_PROVIDER_CONFIGURED" || analyzerSource === "NONE"
       ? "Automatic AI screenshot verification is currently unavailable because the server AI vision service is not active. Your screenshot has been saved and queued for manual review."
       : analyzerSource.endsWith("_ERROR")
@@ -904,6 +1340,13 @@ export function evaluateVerificationChecks({
       aiAnalysis: { analyzerSource, analyzerDiagnostic, forensics, manipIndicators, extracted: parsed },
       reasons: [unavailableReason]
     };
+  }
+
+  if (parsed.unreadable || parsed.incomplete) {
+    reasons.push("Screenshot payment details are incomplete, blurry, or partially unreadable. Queued for manual admin review.");
+  }
+  if (parsed.suspicious && !hardRejection) {
+    reasons.push("AI vision marked this screenshot as suspicious or unconfirmed. Manual admin verification required.");
   }
 
   // 1. Payment status
@@ -1004,7 +1447,7 @@ export function evaluateVerificationChecks({
     }
   }
 
-  if (reasons.length === 0 && !hardRejection && confidence >= confidenceThreshold) {
+  if (reasons.length === 0 && !hardRejection && !parsed.uncertain && confidence >= confidenceThreshold) {
     return {
       approved: true,
       hardRejection: false,
@@ -1012,7 +1455,7 @@ export function evaluateVerificationChecks({
       verificationConfidence: Math.round(confidence),
       manipulationScore,
       timestampComparison,
-      aiAnalysis: { forensics, manipIndicators, extracted: parsed, confidence: Math.round(confidence) },
+      aiAnalysis: { analyzerSource, analyzerDiagnostic, forensics, manipIndicators, extracted: parsed, confidence: Math.round(confidence) },
       reasons: [
         `AI screenshot verification passed (${Math.round(confidence)}% confidence; Status, Amount, UTR, Timestamp & Image Forensics). Note: Screenshot verification is not independent bank confirmation.`
       ]
@@ -1026,7 +1469,7 @@ export function evaluateVerificationChecks({
     verificationConfidence: Math.round(confidence),
     manipulationScore,
     timestampComparison,
-    aiAnalysis: { forensics, manipIndicators, extracted: parsed, confidence: Math.round(confidence) },
+    aiAnalysis: { analyzerSource, analyzerDiagnostic, forensics, manipIndicators, extracted: parsed, confidence: Math.round(confidence) },
     reasons
   };
 }

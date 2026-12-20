@@ -2888,12 +2888,19 @@ async function renderSystemSettingsPage(target){
   const s = await request("/admin/settings/system");
   const cfg = s.settings || {};
   const ai = s.aiVision || {};
+  const supportedModels = Array.isArray(ai.supportedWorkersAiModels) && ai.supportedWorkersAiModels.length
+    ? ai.supportedWorkersAiModels
+    : ["@cf/moondream/moondream3.1-9B-A2B", "@cf/meta/llama-3.2-11b-vision-instruct"];
+  const activeWorkersModel = cfg.workers_ai_vision_model || ai.workersAiModel || "@cf/moondream/moondream3.1-9B-A2B";
+  const modelOptions = supportedModels.map(function(m){
+    return "<option value='" + esc(m) + "'" + (m === activeWorkersModel ? " selected" : "") + ">" + esc(m) + "</option>";
+  }).join("");
   const aiBadge = ai.active
     ? "<span class='badge badge-ok'>ACTIVE (" + esc(ai.primaryProvider || "VISION") + ")</span>"
     : "<span class='badge badge-err'>INACTIVE</span>";
   const aiDetail = ai.active
     ? ("Gemini: " + (ai.geminiConfigured ? ("Configured (" + esc(ai.geminiModel || "gemini-2.5-flash") + ")") : "Not set")
-      + " | Workers AI: " + (ai.workersAiBound ? ("Bound (" + esc(ai.workersAiModel || "") + ")") : "Not bound"))
+      + " | Workers AI: " + (ai.workersAiBound ? ("Bound (" + esc(activeWorkersModel) + ")") : ("Not bound (Default: " + esc(activeWorkersModel) + ")")))
     : "Configure GEMINI_API_KEY secret or Cloudflare Workers [ai] binding to activate automatic screenshot verification.";
   target.innerHTML = ""
     + "<div class='panel'>" + renderModuleHeader("System Settings & App Config", "config", "Configure AI verification rules and global key pricing.")
@@ -2903,8 +2910,12 @@ async function renderSystemSettingsPage(target){
     + "<div><label>AI Verification Confidence Threshold (%)</label><input id='setConf' type='number' min='40' max='99' value='" + esc(cfg.ai_confidence_threshold || 75) + "'></div>"
     + "<div><label>Payment Timestamp Tolerance (seconds)</label><input id='setTol' type='number' min='30' max='900' value='" + esc(cfg.payment_time_tolerance_sec || 120) + "'></div>"
     + "<div><label>Legacy Global Key Price</label><input id='setKeyPrice' type='number' min='0' value='" + esc(cfg.key_price || 200) + "'></div>"
+    + "<div><label>Workers AI Vision Model</label><select id='setWorkersAiModel'>" + modelOptions + "</select></div>"
     + "</div>"
+    + "<div class='btn-row' style='margin-top:8px'>"
     + "<button type='button' class='green' onclick='saveSystemSettings()'>Save System Settings</button>"
+    + "<button type='button' class='blue' onclick='checkWorkersAiModelCatalog()'>Check Workers AI Catalog</button>"
+    + "</div>"
     + "<p id='sysSetMsg' class='msg'></p></div>";
 }
 
@@ -2913,11 +2924,25 @@ async function saveSystemSettings(){
     await request("/admin/settings/system", "POST", {
       aiConfidenceThreshold: Number($("setConf").value),
       paymentTimeToleranceSec: Number($("setTol").value),
-      keyPrice: Number($("setKeyPrice").value)
+      keyPrice: Number($("setKeyPrice").value),
+      workersAiModel: $("setWorkersAiModel") ? $("setWorkersAiModel").value : "@cf/moondream/moondream3.1-9B-A2B"
     });
     showToast("System settings saved");
     if($("sysSetMsg")) $("sysSetMsg").textContent = "Saved successfully.";
   }catch(e){ if($("sysSetMsg")) $("sysSetMsg").textContent = e.message; }
+}
+
+async function checkWorkersAiModelCatalog(){
+  const msgEl = $("sysSetMsg");
+  if(msgEl) msgEl.textContent = "Checking Workers AI model catalog availability...";
+  try{
+    const selected = $("setWorkersAiModel") ? $("setWorkersAiModel").value : "@cf/moondream/moondream3.1-9B-A2B";
+    const res = await request("/admin/settings/ai-check", "POST", { workersAiModel: selected });
+    if(msgEl) msgEl.textContent = (res.message || "Model available.") + " (" + (res.code || "OK") + ")";
+    showToast("Workers AI model verified");
+  }catch(e){
+    if(msgEl) msgEl.textContent = e.message || "Workers AI model check failed";
+  }
 }
 
 async function saveAppUpdateConfig(){

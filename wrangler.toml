@@ -13,6 +13,7 @@ binding = "AI"
 
 [vars]
 GEMINI_VISION_MODEL = "gemini-2.5-flash"
+WORKERS_AI_VISION_MODEL = "@cf/moondream/moondream3.1-9B-A2B"
 
 [triggers]
 crons = ["*/15 * * * *"]

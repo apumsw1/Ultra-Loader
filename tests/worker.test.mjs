@@ -2403,30 +2403,43 @@ test("29. AI Vision Service (Gemini generateContent fallback, Workers AI fallbac
   assert.equal(qUpload.data.paymentStatus, "Pending Review");
   assert.equal(qUpload.data.activationKey, null);
 
-  // 3. Activate Workers AI binding -> health reports active, and Admin re-verifies the queued screenshot -> auto-approves & generates key
+  // 3. Activate Workers AI binding -> health reports active (@cf/moondream/moondream3.1-9B-A2B), and Admin re-verifies the queued screenshot -> auto-approves & generates key
   const nowIso = new Date().toISOString();
   env.AI = {
     async run(model, input) {
-      assert.ok(String(model).includes("llama-3.2-11b-vision-instruct"));
-      assert.ok(String(input.prompt || "").includes("8116598478-2@ybl"));
+      assert.equal(model, "@cf/moondream/moondream3.1-9B-A2B");
+      assert.equal(input.task, "query");
+      assert.ok(String(input.image || "").startsWith("data:image/png;base64,"));
+      assert.ok(String(input.question || "").includes("8116598478-2@ybl"));
+      assert.equal(input.reasoning, false);
       return {
-        response: JSON.stringify({
-          status: "SUCCESS",
-          amount: 200,
-          receiverUpi: "8116598478-2@ybl",
-          payerInfo: "Queued User",
-          txnRef: "419900112233",
-          paymentDate: nowIso.slice(0, 10),
-          paymentTime: nowIso.slice(11, 19) + "Z",
-          confidence: 95,
-          aiGenerated: false,
-          edited: false,
-          fontAnomaly: false,
-          misalignedText: false,
-          blurry: false,
-          indicators: [],
-          rawText: `Google Pay Payment Successful\nPaid ₹200.00 to 8116598478-2@ybl\nUPI transaction ID: 419900112233\n${nowIso}`
-        })
+        success: true,
+        errors: [],
+        result: {
+          answer: JSON.stringify({
+            status: "SUCCESS",
+            amount: 200,
+            receiverUpi: "8116598478-2@ybl",
+            payerInfo: "Queued User",
+            txnRef: "419900112233",
+            paymentDate: nowIso.slice(0, 10),
+            paymentTime: nowIso.slice(11, 19) + "Z",
+            assessment: "GENUINE",
+            genuine: true,
+            suspicious: false,
+            incomplete: false,
+            unreadable: false,
+            unrelated: false,
+            confidence: 95,
+            aiGenerated: false,
+            edited: false,
+            fontAnomaly: false,
+            misalignedText: false,
+            blurry: false,
+            indicators: [],
+            rawText: `Google Pay Payment Successful\nPaid ₹200.00 to 8116598478-2@ybl\nUPI transaction ID: 419900112233\n${nowIso}`
+          })
+        }
       };
     }
   };
@@ -2434,6 +2447,7 @@ test("29. AI Vision Service (Gemini generateContent fallback, Workers AI fallbac
   const hWorkers = await api(env, "/api/health");
   assert.equal(hWorkers.data.aiVision.active, true);
   assert.equal(hWorkers.data.aiVision.primaryProvider, "WORKERS_AI");
+  assert.equal(hWorkers.data.aiVision.workersAiModel, "@cf/moondream/moondream3.1-9B-A2B");
 
   const reverifyRes = await api(env, "/api/admin/purchases/reverify", {
     method: "POST",
@@ -2677,5 +2691,312 @@ test("31. Public HTML, WhatsApp Group Configurable Setting, & Support Links Veri
   assert.equal(cfgAfter.status, 200);
   assert.equal(cfgAfter.data.whatsappGroupUrl, customWaUrl);
 });
+
+test("32. Cloudflare Workers AI (@cf/moondream/moondream3.1-9B-A2B): All Verification, Security, Error Handling & Review Queue Flows", async () => {
+  const sqlite = new DatabaseSync(":memory:");
+  const env = makeEnv(sqlite);
+  env.WORKERS_AI_TIMEOUT_MS = "80";
+
+  const admToken = (await api(env, "/api/admin/login", {
+    method: "POST",
+    body: { password: env.ADMIN_PASSWORD }
+  })).data.token;
+
+  const calledModels = [];
+  let aiBehavior = null;
+  env.AI = {
+    async run(model, input) {
+      calledModels.push(model);
+      return await aiBehavior(model, input);
+    }
+  };
+
+  // Helper to create an order + upload a PNG screenshot
+  const submitShot = async (suffix, pkgId = "plan_1d") => {
+    const ord = await api(env, "/api/payments/create", {
+      method: "POST",
+      body: {
+        packageId: pkgId,
+        deviceId: `DEV-MD-${suffix}`,
+        customerRef: `User ${suffix}`,
+        paymentMethod: "PHONEPE",
+        requestId: `req-md-${suffix}`
+      }
+    });
+    assert.equal(ord.status, 200);
+    const up = await uploadMultipart(env, {
+      orderId: ord.data.orderId,
+      deviceId: `DEV-MD-${suffix}`,
+      screenshot: { bytes: makeMinimalPng(800, 1400, suffix.charCodeAt(0) + suffix.length), name: `shot_${suffix}.png`, type: "image/png" }
+    });
+    return { ord: ord.data, up };
+  };
+
+  const nowIso = new Date().toISOString();
+
+  // 1. Valid payment screenshot via Moondream direct { answer } output -> verifies & generates ACTIVE key
+  aiBehavior = async (model, input) => {
+    assert.equal(model, "@cf/moondream/moondream3.1-9B-A2B");
+    assert.equal(input.task, "query");
+    assert.ok(input.image.startsWith("data:image/png;base64,"));
+    assert.equal(input.stream, false);
+    return {
+      answer: JSON.stringify({
+        status: "SUCCESS",
+        amount: 50,
+        receiverUpi: "8116598478-2@ybl",
+        receiverName: "Ultra Loader",
+        payerInfo: "Rahul Kumar / rahul@okaxis",
+        txnRef: "711122223331",
+        paymentDate: nowIso.slice(0, 10),
+        paymentTime: nowIso.slice(11, 19) + "Z",
+        assessment: "GENUINE",
+        genuine: true,
+        suspicious: false,
+        incomplete: false,
+        unreadable: false,
+        unrelated: false,
+        confidence: 96,
+        aiGenerated: false,
+        edited: false,
+        fontAnomaly: false,
+        misalignedText: false,
+        blurry: false,
+        indicators: [],
+        rawText: `PhonePe Paid ₹50.00 to Ultra Loader (8116598478-2@ybl) from Rahul Kumar UTR 711122223331 ${nowIso}`
+      })
+    };
+  };
+
+  const case1 = await submitShot("VALID1");
+  assert.equal(case1.up.status, 200);
+  assert.equal(case1.up.data.paymentStatus, "Successful");
+  assert.equal(case1.up.data.verificationResult, "SCREENSHOT_VERIFIED");
+  assert.ok(case1.up.data.activationKey.startsWith("UL-"));
+
+  // 2a. Invalid / unrelated screenshot (even if someone tries genuine/status tricks) -> Rejected, ZERO key
+  aiBehavior = async () => ({
+    result: {
+      answer: JSON.stringify({
+        status: "UNKNOWN",
+        amount: 0,
+        receiverUpi: "",
+        payerInfo: "",
+        txnRef: "",
+        paymentDate: "",
+        paymentTime: "",
+        assessment: "UNRELATED",
+        genuine: false,
+        suspicious: false,
+        incomplete: false,
+        unreadable: false,
+        unrelated: true,
+        confidence: 90,
+        aiGenerated: false,
+        edited: false,
+        blurry: false,
+        indicators: ["Not a UPI payment screenshot"],
+        rawText: "Landscape mountain wallpaper photo"
+      })
+    }
+  });
+  const case2 = await submitShot("UNREL2");
+  assert.equal(case2.up.status, 422);
+  assert.equal(case2.up.data.paymentStatus, "Rejected");
+  assert.equal(case2.up.data.verificationResult, "REJECTED");
+  assert.equal(case2.up.data.activationKey, null);
+
+  // 2b. Positive AI status ("SUCCESS", genuine: true) with WRONG amount / WRONG UPI MUST NOT auto-approve!
+  aiBehavior = async () => ({
+    answer: JSON.stringify({
+      status: "SUCCESS",
+      amount: 10, // mismatch for plan_1d (50)
+      receiverUpi: "8116598478-2@ybl",
+      payerInfo: "Fake Amount User",
+      txnRef: "711122223332",
+      paymentDate: nowIso.slice(0, 10),
+      paymentTime: nowIso.slice(11, 19) + "Z",
+      assessment: "GENUINE",
+      genuine: true,
+      confidence: 99,
+      rawText: `Paid ₹10.00 to 8116598478-2@ybl UTR 711122223332 ${nowIso}`
+    })
+  });
+  const case2b = await submitShot("BADAMT2");
+  assert.equal(case2b.up.status, 422);
+  assert.equal(case2b.up.data.paymentStatus, "Rejected");
+  assert.equal(case2b.up.data.activationKey, null);
+
+  // 3a. Unreadable screenshot -> Pending Review, ZERO key
+  aiBehavior = async () => ({
+    answer: JSON.stringify({
+      status: "UNKNOWN",
+      amount: 0,
+      receiverUpi: "",
+      txnRef: "",
+      paymentDate: "",
+      paymentTime: "",
+      assessment: "UNREADABLE",
+      genuine: true,
+      unreadable: true,
+      blurry: true,
+      confidence: 20,
+      indicators: ["Image heavily blurred"],
+      rawText: ""
+    })
+  });
+  const case3a = await submitShot("UNREAD3");
+  assert.equal(case3a.up.status, 422);
+  assert.equal(case3a.up.data.paymentStatus, "Pending Review");
+  assert.equal(case3a.up.data.verificationResult, "REVIEW REQUIRED");
+  assert.equal(case3a.up.data.activationKey, null);
+
+  // 3b. Suspicious screenshot (even with matching fields + SUCCESS) -> MUST go to Pending Review, ZERO key
+  aiBehavior = async () => ({
+    answer: JSON.stringify({
+      status: "SUCCESS",
+      amount: 50,
+      receiverUpi: "8116598478-2@ybl",
+      payerInfo: "Suspect User",
+      txnRef: "711122223333",
+      paymentDate: nowIso.slice(0, 10),
+      paymentTime: nowIso.slice(11, 19) + "Z",
+      assessment: "SUSPICIOUS",
+      genuine: false,
+      suspicious: true,
+      confidence: 88,
+      indicators: ["Unusual status badge shading"],
+      rawText: `Paid ₹50.00 to 8116598478-2@ybl UTR 711122223333 ${nowIso}`
+    })
+  });
+  const case3b = await submitShot("SUSP3");
+  assert.equal(case3b.up.status, 422);
+  assert.equal(case3b.up.data.paymentStatus, "Pending Review");
+  assert.equal(case3b.up.data.verificationResult, "REVIEW REQUIRED");
+  assert.equal(case3b.up.data.activationKey, null);
+
+  // 4. Duplicate UTR -> 409 Rejected, ZERO key
+  aiBehavior = async () => ({
+    answer: JSON.stringify({
+      status: "SUCCESS",
+      amount: 50,
+      receiverUpi: "8116598478-2@ybl",
+      payerInfo: "Dup UTR User",
+      txnRef: "7111-2222 3331", // normalized duplicate of VALID1's 711122223331
+      paymentDate: nowIso.slice(0, 10),
+      paymentTime: nowIso.slice(11, 19) + "Z",
+      genuine: true,
+      confidence: 95,
+      rawText: `Paid ₹50.00 to 8116598478-2@ybl UTR 7111-2222 3331 ${nowIso}`
+    })
+  });
+  const case4 = await submitShot("DUPUTR4");
+  assert.equal(case4.up.status, 409);
+  assert.equal(case4.up.data.paymentStatus, "Rejected");
+  assert.equal(case4.up.data.activationKey, null);
+
+  // 5a. Cloudflare error 5028 (model unavailable/deprecated) -> saved & queued to Pending Review + logged without secrets, NO fallback to llava/text model
+  aiBehavior = async () => ({
+    success: false,
+    errors: [{ code: 5028, message: "Model deprecated or unavailable (Bearer secretTokenABC123)" }]
+  });
+  const case5a = await submitShot("ERR5028");
+  assert.equal(case5a.up.status, 422);
+  assert.equal(case5a.up.data.paymentStatus, "Pending Review");
+  assert.equal(case5a.up.data.verificationResult, "REVIEW REQUIRED");
+  assert.equal(case5a.up.data.activationKey, null);
+  const shot5a = sqlite.prepare("SELECT * FROM payment_screenshots WHERE order_id=?").get(case5a.ord.orderId);
+  assert.ok(shot5a && shot5a.image_data, "Screenshot must be retained when AI service returns 5028");
+
+  // 5b. Cloudflare 5000-series service error -> Pending Review + logged
+  aiBehavior = async () => {
+    const err = new Error("Workers AI internal error 5006 AIzaLeakSecret9999999");
+    err.code = 5006;
+    throw err;
+  };
+  const case5b = await submitShot("ERR5006");
+  assert.equal(case5b.up.status, 422);
+  assert.equal(case5b.up.data.paymentStatus, "Pending Review");
+  assert.equal(case5b.up.data.activationKey, null);
+
+  // 5c. Workers AI timeout -> Pending Review + WORKERS_AI_TIMEOUT logged
+  aiBehavior = async () => new Promise((resolve) => setTimeout(() => resolve({ answer: "too late" }), 200));
+  const case5c = await submitShot("TIMEOUT5");
+  assert.equal(case5c.up.status, 422);
+  assert.equal(case5c.up.data.paymentStatus, "Pending Review");
+  assert.equal(case5c.up.data.activationKey, null);
+
+  // 6. Malformed & empty AI responses -> Pending Review, ZERO key, logged cleanly
+  aiBehavior = async () => ({ answer: "{not_valid_json: [broken" });
+  const case6a = await submitShot("MALFORM6");
+  assert.equal(case6a.up.status, 422);
+  assert.equal(case6a.up.data.paymentStatus, "Pending Review");
+  assert.equal(case6a.up.data.activationKey, null);
+
+  aiBehavior = async () => ({ answer: "   " });
+  const case6b = await submitShot("EMPTY6");
+  assert.equal(case6b.up.status, 422);
+  assert.equal(case6b.up.data.paymentStatus, "Pending Review");
+  assert.equal(case6b.up.data.activationKey, null);
+
+  // 7. Pending Review -> Admin manual approval generates ACTIVE activation key cleanly
+  const manualApprove = await api(env, "/api/admin/purchases/decision", {
+    method: "POST",
+    token: admToken,
+    body: { orderId: case5a.ord.orderId, action: "APPROVE", upiTxnRef: "998811223344", reason: "Verified manually in bank statement" }
+  });
+  assert.equal(manualApprove.status, 200);
+  assert.equal(manualApprove.data.ok, true);
+  assert.ok(manualApprove.data.key.startsWith("UL-"));
+  assert.equal(manualApprove.data.purchase.paymentStatus, "Successful");
+
+  // 8. Admin Logs show sanitized diagnostics for 5028/5006/timeout/malformed WITHOUT secrets, and NEVER invoked llava
+  assert.ok(calledModels.every(m => !String(m).includes("llava")), "Deprecated llava model must never be called");
+  const adminLogs = sqlite.prepare("SELECT action, summary, details_json FROM admin_activity_logs ORDER BY id DESC LIMIT 30").all();
+  const actionsSet = new Set(adminLogs.map(r => r.action));
+  assert.ok(actionsSet.has("WORKERS_AI_MODEL_5028_UNAVAILABLE"));
+  assert.ok(actionsSet.has("WORKERS_AI_SERVICE_5XXX"));
+  assert.ok(actionsSet.has("WORKERS_AI_TIMEOUT"));
+  assert.ok(actionsSet.has("WORKERS_AI_MALFORMED_RESPONSE"));
+  const serializedLogs = JSON.stringify(adminLogs);
+  assert.ok(!serializedLogs.includes("secretTokenABC123"), "Secrets/Bearer tokens must be redacted from admin logs");
+  assert.ok(!serializedLogs.includes("AIzaLeakSecret9999999"), "API keys must be redacted from admin logs");
+
+  // System settings blocks deprecated llava & text-only models, and /api/admin/settings/ai-check checks live catalog
+  const badSaveLlava = await api(env, "/api/admin/settings/system", {
+    method: "POST",
+    token: admToken,
+    body: { aiConfidenceThreshold: 75, paymentTimeToleranceSec: 120, keyPrice: 200, workersAiModel: "@cf/llava-hf/llava-1.5-7b-hf" }
+  });
+  assert.equal(badSaveLlava.status, 400);
+
+  const badSaveTextOnly = await api(env, "/api/admin/settings/system", {
+    method: "POST",
+    token: admToken,
+    body: { aiConfidenceThreshold: 75, paymentTimeToleranceSec: 120, keyPrice: 200, workersAiModel: "@cf/meta/llama-3.1-8b-instruct" }
+  });
+  assert.equal(badSaveTextOnly.status, 400);
+
+  aiBehavior = async () => ({ answer: "OK" });
+  const checkOk = await api(env, "/api/admin/settings/ai-check", {
+    method: "POST",
+    token: admToken,
+    body: { workersAiModel: "@cf/moondream/moondream3.1-9B-A2B" }
+  });
+  assert.equal(checkOk.status, 200);
+  assert.equal(checkOk.data.available, true);
+  assert.equal(checkOk.data.model, "@cf/moondream/moondream3.1-9B-A2B");
+
+  aiBehavior = async () => ({ success: false, errors: [{ code: 5028, message: "Model unavailable in account" }] });
+  const check5028 = await api(env, "/api/admin/settings/ai-check", {
+    method: "POST",
+    token: admToken,
+    body: { workersAiModel: "@cf/moondream/moondream3.1-9B-A2B" }
+  });
+  assert.equal(check5028.status, 422);
+  assert.equal(check5028.data.available, false);
+  assert.equal(check5028.data.cfCode, 5028);
+});
+
 
 
