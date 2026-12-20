@@ -13,6 +13,8 @@ import {
   MAX_APK_BYTES,
   APK_CHUNK_BYTES,
   cleanStr,
+  normalizeUtr,
+  utrNormSql,
   sha256Bytes,
   bytesToBase64,
   base64ToBytes,
@@ -460,6 +462,76 @@ async function migrateDevicesMultiKey(db) {
   ]);
 }
 
+async function migratePaymentScreenshotsNonUniqueHash(db) {
+  let needsRebuild = false;
+  try {
+    const idxListRes = await db.prepare("PRAGMA index_list('payment_screenshots')").all();
+    const indexes = idxListRes.results || [];
+    for (const idx of indexes) {
+      if (Number(idx.unique) !== 1) continue;
+      const idxName = String(idx.name || "");
+      if (!/^[A-Za-z0-9_]+$/.test(idxName)) continue;
+      const idxInfoRes = await db.prepare(`PRAGMA index_info('${idxName}')`).all();
+      const colNames = (idxInfoRes.results || []).map(c => String(c.name || ""));
+      if (colNames.includes("sha256_hash")) {
+        needsRebuild = true;
+        break;
+      }
+    }
+  } catch {}
+
+  if (!needsRebuild) {
+    try {
+      const ddlRow = await db.prepare(
+        "SELECT sql FROM sqlite_master WHERE type='table' AND name='payment_screenshots'"
+      ).first();
+      const ddl = String(ddlRow?.sql || "");
+      if (/sha256_hash\s+TEXT\s+NOT\s+NULL\s+UNIQUE/i.test(ddl)) {
+        needsRebuild = true;
+      }
+    } catch {}
+  }
+
+  if (!needsRebuild) return;
+
+  await db.batch([
+    db.prepare("DROP TABLE IF EXISTS payment_screenshots_v2"),
+    db.prepare(`CREATE TABLE payment_screenshots_v2 (
+      id TEXT PRIMARY KEY,
+      order_id TEXT NOT NULL UNIQUE,
+      mime_type TEXT NOT NULL,
+      byte_size INTEGER NOT NULL,
+      width INTEGER NOT NULL,
+      height INTEGER NOT NULL,
+      sha256_hash TEXT NOT NULL,
+      image_data TEXT NOT NULL,
+      ocr_text TEXT NOT NULL DEFAULT '',
+      extracted_json TEXT NOT NULL DEFAULT '{}',
+      uploaded_at TEXT NOT NULL
+    )`),
+    db.prepare(`INSERT OR IGNORE INTO payment_screenshots_v2(
+      id, order_id, mime_type, byte_size, width, height, sha256_hash, image_data, ocr_text, extracted_json, uploaded_at
+    )
+    SELECT
+      id,
+      order_id,
+      mime_type,
+      byte_size,
+      width,
+      height,
+      sha256_hash,
+      image_data,
+      COALESCE(ocr_text, ''),
+      COALESCE(extracted_json, '{}'),
+      uploaded_at
+    FROM payment_screenshots`),
+    db.prepare("DROP TABLE payment_screenshots"),
+    db.prepare("ALTER TABLE payment_screenshots_v2 RENAME TO payment_screenshots"),
+    db.prepare("CREATE INDEX IF NOT EXISTS idx_payment_screenshots_order ON payment_screenshots(order_id)"),
+    db.prepare("CREATE INDEX IF NOT EXISTS idx_payment_screenshots_sha256 ON payment_screenshots(sha256_hash)")
+  ]);
+}
+
 async function init(db) {
   await db.prepare(`CREATE TABLE IF NOT EXISTS activation_keys (
     key_hash TEXT PRIMARY KEY,
@@ -633,6 +705,8 @@ async function init(db) {
   await ensureColumn(db, "payment_orders", "payment_timestamp", "TEXT NOT NULL DEFAULT ''");
   await ensureColumn(db, "payment_orders", "screenshot_id", "TEXT NOT NULL DEFAULT ''");
   await ensureColumn(db, "payment_orders", "screenshot_uploaded_at", "TEXT NOT NULL DEFAULT ''");
+  await ensureColumn(db, "payment_orders", "duplicate_screenshot_warning", "INTEGER NOT NULL DEFAULT 0");
+  await ensureColumn(db, "payment_orders", "duplicate_screenshot_refs", "TEXT NOT NULL DEFAULT ''");
   await ensureColumn(db, "payment_orders", "expires_at", "TEXT NOT NULL DEFAULT ''");
   await ensureColumn(db, "payment_orders", "cancelled_at", "TEXT NOT NULL DEFAULT ''");
   await ensureColumn(db, "payment_orders", "deleted", "INTEGER NOT NULL DEFAULT 0");
@@ -646,12 +720,16 @@ async function init(db) {
     byte_size INTEGER NOT NULL,
     width INTEGER NOT NULL,
     height INTEGER NOT NULL,
-    sha256_hash TEXT NOT NULL UNIQUE,
+    sha256_hash TEXT NOT NULL,
     image_data TEXT NOT NULL,
     ocr_text TEXT NOT NULL DEFAULT '',
     extracted_json TEXT NOT NULL DEFAULT '{}',
     uploaded_at TEXT NOT NULL
   )`).run();
+
+  await ensureColumn(db, "payment_screenshots", "ocr_text", "TEXT NOT NULL DEFAULT ''");
+  await ensureColumn(db, "payment_screenshots", "extracted_json", "TEXT NOT NULL DEFAULT '{}'");
+  await migratePaymentScreenshotsNonUniqueHash(db);
 
   await db.prepare(`CREATE TABLE IF NOT EXISTS purchase_audit_logs (
     id TEXT PRIMARY KEY,
@@ -834,6 +912,8 @@ async function init(db) {
     recipient_upi TEXT NOT NULL DEFAULT '8116598478-2@ybl',
     screenshot_id TEXT NOT NULL DEFAULT '',
     utr_ref TEXT NOT NULL DEFAULT '',
+    duplicate_screenshot_warning INTEGER NOT NULL DEFAULT 0,
+    duplicate_screenshot_refs TEXT NOT NULL DEFAULT '',
     status TEXT NOT NULL DEFAULT 'PENDING_REVIEW',
     admin_note TEXT NOT NULL DEFAULT '',
     approved_by TEXT NOT NULL DEFAULT '',
@@ -841,6 +921,9 @@ async function init(db) {
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
   )`).run();
+
+  await ensureColumn(db, "subadmin_balance_requests", "duplicate_screenshot_warning", "INTEGER NOT NULL DEFAULT 0");
+  await ensureColumn(db, "subadmin_balance_requests", "duplicate_screenshot_refs", "TEXT NOT NULL DEFAULT ''");
 
   await db.prepare(`CREATE TABLE IF NOT EXISTS subadmin_login_history (
     id TEXT PRIMARY KEY,
@@ -956,10 +1039,18 @@ async function init(db) {
   await db.prepare("CREATE INDEX IF NOT EXISTS idx_payment_orders_device ON payment_orders(device_id, created_at)").run();
   await db.prepare("CREATE INDEX IF NOT EXISTS idx_payment_orders_deleted_status ON payment_orders(deleted, payment_status, activation_status, created_at)").run();
   await db.prepare("CREATE INDEX IF NOT EXISTS idx_payment_screenshots_order ON payment_screenshots(order_id)").run();
+  await db.prepare("CREATE INDEX IF NOT EXISTS idx_payment_screenshots_sha256 ON payment_screenshots(sha256_hash)").run();
   await db.prepare("CREATE INDEX IF NOT EXISTS idx_purchase_audit_order ON purchase_audit_logs(order_id, created_at)").run();
   await db.prepare("CREATE INDEX IF NOT EXISTS idx_key_req_status ON activation_key_requests(deleted, status, created_at)").run();
   await db.prepare("CREATE INDEX IF NOT EXISTS idx_app_releases_slot ON app_releases(app_slot, deleted, is_published, created_at)").run();
   await db.prepare("CREATE INDEX IF NOT EXISTS idx_admin_activity_created ON admin_activity_logs(module, created_at)").run();
+
+  await db.prepare(`
+    UPDATE ul_settings
+    SET setting_value = 'https://chat.whatsapp.com/LuwhqlOricn7spjB7fPM6s?s=cl&p=a&iam=2'
+    WHERE setting_key = 'subadmin_whatsapp_group_url'
+      AND setting_value = 'https://chat.whatsapp.com/LuwhqlOricn7spjB7fPM6s?s=sh&p=a&iam=2'
+  `).run();
 
   const seededFlag = await db.prepare(
     "SELECT setting_value FROM ul_settings WHERE setting_key='pricing_seeded_v1'"
@@ -1308,6 +1399,16 @@ function formatPaymentOrder(row, includeKey = false) {
       reasons = [String(row.verification_reasons)];
     }
   }
+  let duplicateScreenshotOrders = [];
+  if (row.duplicate_screenshot_refs) {
+    try {
+      const parsedRefs = JSON.parse(row.duplicate_screenshot_refs);
+      duplicateScreenshotOrders = Array.isArray(parsedRefs) ? parsedRefs.filter(Boolean).map(String) : [];
+    } catch {
+      duplicateScreenshotOrders = row.duplicate_screenshot_refs ? [String(row.duplicate_screenshot_refs)] : [];
+    }
+  }
+  const duplicateScreenshotWarning = Boolean(Number(row.duplicate_screenshot_warning || 0)) || duplicateScreenshotOrders.length > 0;
   const canExposeKey = includeKey && !!row.generated_key_hint && keyStatus !== "REVOKED" && (isConfirmedPaid || isAiVerified);
   const bankVerified = row.verification_mode === "GATEWAY_WEBHOOK" || row.confirmed_by === "MAIN";
   return {
@@ -1330,6 +1431,8 @@ function formatPaymentOrder(row, includeKey = false) {
     verificationReasons: reasons,
     verificationConfidence: Number(row.verification_confidence || 0),
     manipulationScore: Number(row.manipulation_score || 0),
+    duplicateScreenshotWarning,
+    duplicateScreenshotOrders,
     payerInfo: row.payer_info || "",
     clientSignal: row.client_signal || "NONE",
     clientSignalSource: row.client_signal_source || "",
@@ -3411,6 +3514,13 @@ async function adminRoutes(req, env, db, path) {
       "SELECT id,order_id,mime_type,byte_size,width,height,sha256_hash,ocr_text,extracted_json,uploaded_at FROM payment_screenshots WHERE order_id=?"
     ).bind(orderId).first();
 
+    const matchedScreenshotRows = screenshotMeta?.sha256_hash
+      ? await db.prepare(
+          "SELECT order_id FROM payment_screenshots WHERE sha256_hash=? AND order_id<>? ORDER BY uploaded_at DESC LIMIT 20"
+        ).bind(screenshotMeta.sha256_hash, orderId).all()
+      : { results: [] };
+    const liveMatchedOrders = (matchedScreenshotRows.results || []).map(r => r.order_id).filter(Boolean);
+
     const auditRows = await db.prepare(
       "SELECT * FROM purchase_audit_logs WHERE order_id=? ORDER BY created_at DESC LIMIT 100"
     ).bind(orderId).all();
@@ -3418,18 +3528,26 @@ async function adminRoutes(req, env, db, path) {
     let aiAnalysis = null;
     try { aiAnalysis = JSON.parse(row.ai_analysis_json || "null"); } catch { aiAnalysis = null; }
 
+    const formattedPurchase = formatPaymentOrder(row, true);
+    if (liveMatchedOrders.length > 0 && !formattedPurchase.duplicateScreenshotWarning) {
+      formattedPurchase.duplicateScreenshotWarning = true;
+      formattedPurchase.duplicateScreenshotOrders = liveMatchedOrders;
+    }
+
     return json({
       ok: true,
-      purchase: formatPaymentOrder(row, true),
+      purchase: formattedPurchase,
       aiAnalysis,
       keyInfo,
       devices: boundDevices,
       screenshotMeta: screenshotMeta || null,
+      matchedScreenshotOrders: [...new Set([...(formattedPurchase.duplicateScreenshotOrders || []), ...liveMatchedOrders])],
       auditLogs: auditRows.results || []
     });
   }
 
   async function executeAdminConfirmOrder({ orderId, upiTxnRef, adminNote, maxDevices = 1 }) {
+    const cleanTxnRef = normalizeUtr(upiTxnRef);
     const order = await db.prepare(`
       SELECT po.*, k.status AS key_status, k.revoked AS key_revoked, k.expires_at AS key_expires_at
       FROM payment_orders po
@@ -3452,11 +3570,14 @@ async function adminRoutes(req, env, db, path) {
         };
       }
 
-      if (upiTxnRef) {
+      if (cleanTxnRef) {
         const dupUtr = await db.prepare(
-          "SELECT id FROM payment_orders WHERE upi_txn_ref=? AND id<>?"
-        ).bind(upiTxnRef, orderId).first();
-        if (dupUtr) {
+          `SELECT id FROM payment_orders WHERE ${utrNormSql("upi_txn_ref")}=? AND COALESCE(upi_txn_ref,'')<>'' AND id<>?`
+        ).bind(cleanTxnRef, orderId).first();
+        const dupBalUtr = await db.prepare(
+          `SELECT id FROM subadmin_balance_requests WHERE ${utrNormSql("utr_ref")}=? AND COALESCE(utr_ref,'')<>''`
+        ).bind(cleanTxnRef).first();
+        if (dupUtr || dupBalUtr) {
           return { status: 409, payload: { error: "This UPI Transaction Ref / UTR is already linked to another order" } };
         }
       }
@@ -3475,7 +3596,7 @@ async function adminRoutes(req, env, db, path) {
               paid_at=CASE WHEN paid_at='' THEN ? ELSE paid_at END,
               updated_at=?
           WHERE id=?
-        `).bind(upiTxnRef, upiTxnRef, adminNote, adminNote, now, now, orderId),
+        `).bind(cleanTxnRef, cleanTxnRef, adminNote, adminNote, now, now, orderId),
         db.prepare(`
           UPDATE activation_keys
           SET revoked=0, status=?
@@ -3488,7 +3609,7 @@ async function adminRoutes(req, env, db, path) {
           actor: "MAIN",
           action: "ADMIN_PROMOTE_PROVISIONAL_TO_ACTIVE",
           reason: adminNote || "Main Admin confirmed payment and promoted provisional key to ACTIVE",
-          details: { upiTxnRef: upiTxnRef || order.upi_txn_ref || "", targetKeyStatus },
+          details: { upiTxnRef: cleanTxnRef || order.upi_txn_ref || "", targetKeyStatus },
           createdAt: now
         })
       ]);
@@ -3509,11 +3630,14 @@ async function adminRoutes(req, env, db, path) {
       };
     }
 
-    if (upiTxnRef) {
+    if (cleanTxnRef) {
       const dupUtr = await db.prepare(
-        "SELECT id FROM payment_orders WHERE upi_txn_ref=? AND id<>?"
-      ).bind(upiTxnRef, orderId).first();
-      if (dupUtr) {
+        `SELECT id FROM payment_orders WHERE ${utrNormSql("upi_txn_ref")}=? AND COALESCE(upi_txn_ref,'')<>'' AND id<>?`
+      ).bind(cleanTxnRef, orderId).first();
+      const dupBalUtr = await db.prepare(
+        `SELECT id FROM subadmin_balance_requests WHERE ${utrNormSql("utr_ref")}=? AND COALESCE(utr_ref,'')<>''`
+      ).bind(cleanTxnRef).first();
+      if (dupUtr || dupBalUtr) {
         return { status: 409, payload: { error: "This UPI Transaction Ref / UTR is already linked to another order" } };
       }
     }
@@ -3522,7 +3646,7 @@ async function adminRoutes(req, env, db, path) {
     const now = new Date(nowMs).toISOString();
     const keyData = await prepareOrderActivationKey(order, nowMs, maxDevices);
     const txRequestId = `order_confirm_${orderId}`;
-    const orderWithUtr = { ...order, upi_txn_ref: upiTxnRef || order.upi_txn_ref || "" };
+    const orderWithUtr = { ...order, upi_txn_ref: cleanTxnRef || order.upi_txn_ref || "" };
 
     const batchResults = await db.batch([
       db.prepare(`
@@ -3542,7 +3666,7 @@ async function adminRoutes(req, env, db, path) {
           AND generated_key_hash=''
           AND payment_status IN ('Pending','Pending Review','Cancelled','Failed','Rejected','Expired')
       `).bind(
-        upiTxnRef, upiTxnRef,
+        cleanTxnRef, cleanTxnRef,
         adminNote, adminNote,
         keyData.keyHash, keyData.key,
         now, now, now,
@@ -3556,7 +3680,7 @@ async function adminRoutes(req, env, db, path) {
         actorId: "MAIN",
         actionType: "CUSTOMER_PURCHASE",
         txRequestId,
-        note: `Customer UPI Purchase (${order.payment_method}, Order ${orderId}${upiTxnRef ? ", UTR: " + upiTxnRef : ""})`
+        note: `Customer UPI Purchase (${order.payment_method}, Order ${orderId}${cleanTxnRef ? ", UTR: " + cleanTxnRef : ""})`
       }),
       recordPurchaseAuditStmt(db, {
         orderId,
@@ -3565,7 +3689,7 @@ async function adminRoutes(req, env, db, path) {
         actor: "MAIN",
         action: "ADMIN_CONFIRM_AND_GENERATE_KEY",
         reason: adminNote || "Main Admin confirmed payment and generated ACTIVE key",
-        details: { upiTxnRef, maxDevices },
+        details: { upiTxnRef: cleanTxnRef, maxDevices },
         createdAt: now
       })
     ]);
@@ -3912,12 +4036,19 @@ async function adminRoutes(req, env, db, path) {
       clientOcrText: ""
     });
 
-    if (parsed.txnRef) {
+    const normTxnRef = normalizeUtr(parsed.txnRef);
+    parsed.txnRef = normTxnRef;
+
+    if (normTxnRef) {
       const dupUtr = await db.prepare(
-        "SELECT id FROM payment_orders WHERE LOWER(REPLACE(COALESCE(upi_txn_ref,''),' ',''))=LOWER(?) AND id<>?"
-      ).bind(parsed.txnRef, orderId).first();
-      if (dupUtr) {
-        const reasonMsg = `Duplicate Transaction ID / UTR (${parsed.txnRef}) already used in order ${dupUtr.id}.`;
+        `SELECT id FROM payment_orders WHERE ${utrNormSql("upi_txn_ref")}=? AND COALESCE(upi_txn_ref,'')<>'' AND id<>?`
+      ).bind(normTxnRef, orderId).first();
+      const dupBalUtr = await db.prepare(
+        `SELECT id FROM subadmin_balance_requests WHERE ${utrNormSql("utr_ref")}=? AND COALESCE(utr_ref,'')<>''`
+      ).bind(normTxnRef).first();
+      if (dupUtr || dupBalUtr) {
+        const matchedRefId = dupUtr?.id || dupBalUtr?.id;
+        const reasonMsg = `Duplicate Transaction ID / UTR (${normTxnRef}) already used in ${matchedRefId}.`;
         await db.batch([
           db.prepare(`
             UPDATE payment_orders
@@ -3932,7 +4063,7 @@ async function adminRoutes(req, env, db, path) {
             actor: "MAIN",
             action: "ADMIN_REVERIFY_DUPLICATE_UTR_REJECTED",
             reason: reasonMsg,
-            details: { txnRef: parsed.txnRef, matchedOrderId: dupUtr.id },
+            details: { txnRef: normTxnRef, matchedOrderId: matchedRefId },
             createdAt: now
           })
         ]);
@@ -3940,6 +4071,12 @@ async function adminRoutes(req, env, db, path) {
         return json({ ok: false, error: reasonMsg, purchase: formatPaymentOrder(updatedDup, false) }, 409);
       }
     }
+
+    const dupShotsRes = await db.prepare(
+      "SELECT order_id FROM payment_screenshots WHERE sha256_hash=? AND order_id<>? ORDER BY uploaded_at DESC LIMIT 20"
+    ).bind(shot.sha256_hash, orderId).all();
+    const matchedScreenshotOrderIds = (dupShotsRes.results || []).map(r => r.order_id).filter(Boolean);
+    const hasDupShotWarning = matchedScreenshotOrderIds.length > 0;
 
     const evalRes = evaluateVerificationChecks({
       order,
@@ -3952,6 +4089,20 @@ async function adminRoutes(req, env, db, path) {
       pastToleranceSec: sysCfg.payment_time_tolerance_sec
     });
 
+    const dupWarningMsg = hasDupShotWarning
+      ? `Duplicate image warning: identical screenshot file was also submitted on ${matchedScreenshotOrderIds.join(", ")}. Manual admin review required.`
+      : "";
+    const effectiveApproved = evalRes.approved && !hasDupShotWarning;
+    const effectiveResultCode = hasDupShotWarning && !evalRes.hardRejection ? "REVIEW REQUIRED" : evalRes.resultCode;
+    const effectiveReasons = hasDupShotWarning
+      ? [dupWarningMsg, ...(evalRes.approved ? [] : evalRes.reasons)]
+      : evalRes.reasons;
+    const nextAiAnalysis = {
+      ...(evalRes.aiAnalysis || {}),
+      duplicateScreenshotWarning: hasDupShotWarning,
+      duplicateScreenshotOrders: matchedScreenshotOrderIds
+    };
+
     const extractedSummary = {
       analyzerSource,
       analyzerDiagnostic,
@@ -3959,15 +4110,17 @@ async function adminRoutes(req, env, db, path) {
       detectedAmount: parsed.detectedAmount,
       receiverUpi: parsed.receiverUpi,
       payerInfo: parsed.payerInfo,
-      txnRef: parsed.txnRef,
+      txnRef: normTxnRef,
       parsedTime: parsed.parsedTime,
       forensics,
+      duplicateScreenshotWarning: hasDupShotWarning,
+      duplicateScreenshotOrders: matchedScreenshotOrderIds,
       timestampComparison: evalRes.timestampComparison,
       verificationConfidence: evalRes.verificationConfidence,
       manipulationScore: evalRes.manipulationScore
     };
 
-    if (!evalRes.approved) {
+    if (!effectiveApproved) {
       const nextPayStatus = evalRes.hardRejection ? "Rejected" : "Pending Review";
       await db.batch([
         db.prepare("UPDATE payment_screenshots SET ocr_text=?, extracted_json=? WHERE id=?").bind(
@@ -3983,6 +4136,8 @@ async function adminRoutes(req, env, db, path) {
               verification_reasons=?,
               verification_confidence=?,
               manipulation_score=?,
+              duplicate_screenshot_warning=?,
+              duplicate_screenshot_refs=?,
               ai_analysis_json=?,
               payer_info=?,
               upi_txn_ref=CASE WHEN ?<>'' THEN ? ELSE upi_txn_ref END,
@@ -3993,13 +4148,15 @@ async function adminRoutes(req, env, db, path) {
           WHERE id=? AND generated_key_hash=''
         `).bind(
           nextPayStatus,
-          evalRes.resultCode,
-          JSON.stringify(evalRes.reasons),
+          effectiveResultCode,
+          JSON.stringify(effectiveReasons),
           evalRes.verificationConfidence,
           evalRes.manipulationScore,
-          JSON.stringify(evalRes.aiAnalysis || extractedSummary),
+          hasDupShotWarning ? 1 : 0,
+          JSON.stringify(matchedScreenshotOrderIds),
+          JSON.stringify(nextAiAnalysis),
           parsed.payerInfo || "",
-          parsed.txnRef || "", parsed.txnRef || "",
+          normTxnRef || "", normTxnRef || "",
           parsed.parsedTime?.dateLabel || "",
           parsed.parsedTime?.timeLabel || "",
           parsed.parsedTime?.iso || "",
@@ -4009,8 +4166,8 @@ async function adminRoutes(req, env, db, path) {
         recordPurchaseAuditStmt(db, {
           orderId,
           actor: "MAIN",
-          action: "ADMIN_REVERIFY_INCONCLUSIVE",
-          reason: evalRes.reasons.join(" "),
+          action: hasDupShotWarning ? "ADMIN_REVERIFY_DUPLICATE_IMAGE_WARNING" : "ADMIN_REVERIFY_INCONCLUSIVE",
+          reason: effectiveReasons.join(" "),
           details: extractedSummary,
           createdAt: now
         })
@@ -4018,7 +4175,7 @@ async function adminRoutes(req, env, db, path) {
       const updatedFail = await db.prepare("SELECT * FROM payment_orders WHERE id=?").bind(orderId).first();
       return json({
         ok: false,
-        error: evalRes.reasons[0] || "Verification requires manual review",
+        error: effectiveReasons[0] || "Verification requires manual review",
         purchase: formatPaymentOrder(updatedFail, false)
       }, 422);
     }
@@ -6174,36 +6331,11 @@ export default {
         }
 
         const fileSha256 = await sha256Bytes(imageBytes);
-        const dupShot = await db.prepare(
-          "SELECT id, order_id FROM payment_screenshots WHERE sha256_hash=?"
-        ).bind(fileSha256).first();
-        if (dupShot) {
-          await db.batch([
-            db.prepare(`
-              UPDATE payment_orders
-              SET payment_status='Rejected',
-                  verification_result='REJECTED',
-                  verification_reasons=?,
-                  updated_at=?
-              WHERE id=? AND generated_key_hash=''
-            `).bind(JSON.stringify(["Duplicate screenshot detected: this exact image was already submitted on another order."]), now, orderId),
-            recordPurchaseAuditStmt(db, {
-              orderId,
-              actor: "SYSTEM",
-              action: "DUPLICATE_SCREENSHOT_REJECTED",
-              reason: `Image SHA-256 matches order ${dupShot.order_id}`,
-              details: { sha256: fileSha256, matchedOrderId: dupShot.order_id },
-              createdAt: now
-            })
-          ]);
-          return json({
-            ok: false,
-            verificationResult: "REJECTED",
-            paymentStatus: "Rejected",
-            activationKey: null,
-            error: "Duplicate screenshot detected. Reusing screenshots from another order is not permitted."
-          }, 409);
-        }
+        const dupShotsRes = await db.prepare(
+          "SELECT id, order_id FROM payment_screenshots WHERE sha256_hash=? AND order_id<>? ORDER BY uploaded_at DESC LIMIT 20"
+        ).bind(fileSha256, orderId).all();
+        const matchedScreenshotOrderIds = (dupShotsRes.results || []).map(r => r.order_id).filter(Boolean);
+        const hasDupShotWarning = matchedScreenshotOrderIds.length > 0;
 
         const sysCfg = await getSystemSettings(db);
         const { analyzerSource, analyzerDiagnostic, parsed, forensics } = await analyzeScreenshotEvidence({
@@ -6214,15 +6346,22 @@ export default {
           clientOcrText: env?.ALLOW_CLIENT_OCR === "true" ? clientOcrText : ""
         });
 
-        // Duplicate Transaction ID / UTR check against all previous orders
-        if (parsed.txnRef) {
+        const normTxnRef = normalizeUtr(parsed.txnRef);
+        parsed.txnRef = normTxnRef;
+
+        // Duplicate Transaction ID / UTR check (normalized across case, spaces & formatting) against previous orders & balance requests
+        if (normTxnRef) {
           const dupUtr = await db.prepare(
-            "SELECT id FROM payment_orders WHERE LOWER(REPLACE(COALESCE(upi_txn_ref,''),' ',''))=LOWER(?) AND id<>?"
-          ).bind(parsed.txnRef, orderId).first();
-          if (dupUtr) {
+            `SELECT id FROM payment_orders WHERE ${utrNormSql("upi_txn_ref")}=? AND COALESCE(upi_txn_ref,'')<>'' AND id<>?`
+          ).bind(normTxnRef, orderId).first();
+          const dupBalUtr = await db.prepare(
+            `SELECT id FROM subadmin_balance_requests WHERE ${utrNormSql("utr_ref")}=? AND COALESCE(utr_ref,'')<>''`
+          ).bind(normTxnRef).first();
+          if (dupUtr || dupBalUtr) {
+            const matchedRefId = dupUtr?.id || dupBalUtr?.id;
             const shotId = "SHOT-" + crypto.randomUUID().replace(/-/g, "").slice(0, 12).toUpperCase();
             const imageB64 = bytesToBase64(imageBytes);
-            const reasonMsg = `Duplicate Transaction ID / UTR (${parsed.txnRef}) already used in order ${dupUtr.id}.`;
+            const reasonMsg = `Duplicate Transaction ID / UTR (${normTxnRef}) already used in ${matchedRefId}.`;
             await db.batch([
               db.prepare(`
                 INSERT INTO payment_screenshots(
@@ -6230,24 +6369,31 @@ export default {
                 ) VALUES(?,?,?,?,?,?,?,?,?,?,?)
               `).bind(
                 shotId, orderId, imageInfo.mimeType, imageInfo.byteSize, imageInfo.width, imageInfo.height,
-                fileSha256, imageB64, parsed.rawText, JSON.stringify({ analyzerSource, analyzerDiagnostic, parsed, forensics }), now
+                fileSha256, imageB64, parsed.rawText, JSON.stringify({ analyzerSource, analyzerDiagnostic, parsed, forensics, duplicateScreenshotWarning: hasDupShotWarning, duplicateScreenshotOrders: matchedScreenshotOrderIds }), now
               ),
               db.prepare(`
                 UPDATE payment_orders
                 SET payment_status='Rejected',
                     verification_result='REJECTED',
                     verification_reasons=?,
+                    duplicate_screenshot_warning=?,
+                    duplicate_screenshot_refs=?,
                     screenshot_id=?,
                     screenshot_uploaded_at=?,
                     updated_at=?
                 WHERE id=? AND generated_key_hash=''
-              `).bind(JSON.stringify([reasonMsg]), shotId, now, now, orderId),
+              `).bind(
+                JSON.stringify([reasonMsg]),
+                hasDupShotWarning ? 1 : 0,
+                JSON.stringify(matchedScreenshotOrderIds),
+                shotId, now, now, orderId
+              ),
               recordPurchaseAuditStmt(db, {
                 orderId,
                 actor: "SYSTEM",
                 action: "DUPLICATE_UTR_REJECTED",
                 reason: reasonMsg,
-                details: { txnRef: parsed.txnRef, matchedOrderId: dupUtr.id },
+                details: { txnRef: normTxnRef, matchedOrderId: matchedRefId, duplicateScreenshotOrders: matchedScreenshotOrderIds },
                 createdAt: now
               })
             ]);
@@ -6270,6 +6416,21 @@ export default {
           confidenceThreshold: sysCfg.ai_confidence_threshold,
           pastToleranceSec: sysCfg.payment_time_tolerance_sec
         });
+        const dupWarningMsg = hasDupShotWarning
+          ? `Duplicate screenshot warning: identical image file was also submitted on ${matchedScreenshotOrderIds.join(", ")}. Sent to manual review — confirm the actual transaction before approving.`
+          : "";
+        const effectiveApproved = evalRes.approved && !hasDupShotWarning;
+        const effectiveHardRejection = evalRes.hardRejection;
+        const effectiveResultCode = hasDupShotWarning && !effectiveHardRejection ? "REVIEW REQUIRED" : evalRes.resultCode;
+        const effectiveReasons = hasDupShotWarning
+          ? [dupWarningMsg, ...(evalRes.approved ? [] : evalRes.reasons)]
+          : evalRes.reasons;
+        const nextAiAnalysis = {
+          ...(evalRes.aiAnalysis || {}),
+          duplicateScreenshotWarning: hasDupShotWarning,
+          duplicateScreenshotOrders: matchedScreenshotOrderIds
+        };
+
         const shotId = "SHOT-" + crypto.randomUUID().replace(/-/g, "").slice(0, 12).toUpperCase();
         const imageB64 = bytesToBase64(imageBytes);
         const extractedSummary = {
@@ -6279,17 +6440,19 @@ export default {
           detectedAmount: parsed.detectedAmount,
           receiverUpi: parsed.receiverUpi,
           payerInfo: parsed.payerInfo,
-          txnRef: parsed.txnRef,
+          txnRef: normTxnRef,
           parsedTime: parsed.parsedTime,
           forensics,
+          duplicateScreenshotWarning: hasDupShotWarning,
+          duplicateScreenshotOrders: matchedScreenshotOrderIds,
           timestampComparison: evalRes.timestampComparison,
           verificationConfidence: evalRes.verificationConfidence,
           manipulationScore: evalRes.manipulationScore
         };
 
-        if (!evalRes.approved) {
-          const nextPayStatus = evalRes.hardRejection ? "Rejected" : "Pending Review";
-          await db.batch([
+        if (!effectiveApproved) {
+          const nextPayStatus = effectiveHardRejection ? "Rejected" : "Pending Review";
+          const stmts = [
             db.prepare(`
               INSERT INTO payment_screenshots(
                 id,order_id,mime_type,byte_size,width,height,sha256_hash,image_data,ocr_text,extracted_json,uploaded_at
@@ -6306,6 +6469,8 @@ export default {
                   verification_reasons=?,
                   verification_confidence=?,
                   manipulation_score=?,
+                  duplicate_screenshot_warning=?,
+                  duplicate_screenshot_refs=?,
                   ai_analysis_json=?,
                   payer_info=?,
                   upi_txn_ref=CASE WHEN ?<>'' THEN ? ELSE upi_txn_ref END,
@@ -6318,13 +6483,15 @@ export default {
               WHERE id=? AND generated_key_hash=''
             `).bind(
               nextPayStatus,
-              evalRes.resultCode,
-              JSON.stringify(evalRes.reasons),
+              effectiveResultCode,
+              JSON.stringify(effectiveReasons),
               evalRes.verificationConfidence,
               evalRes.manipulationScore,
-              JSON.stringify(evalRes.aiAnalysis || extractedSummary),
+              hasDupShotWarning ? 1 : 0,
+              JSON.stringify(matchedScreenshotOrderIds),
+              JSON.stringify(nextAiAnalysis),
               parsed.payerInfo || "",
-              parsed.txnRef || "", parsed.txnRef || "",
+              normTxnRef || "", normTxnRef || "",
               parsed.parsedTime?.dateLabel || "",
               parsed.parsedTime?.timeLabel || "",
               parsed.parsedTime?.iso || "",
@@ -6336,17 +6503,35 @@ export default {
             recordPurchaseAuditStmt(db, {
               orderId,
               actor: "SYSTEM",
-              action: evalRes.resultCode === "REJECTED" ? "SCREENSHOT_REJECTED" : "SCREENSHOT_PENDING_REVIEW",
-              reason: evalRes.reasons.join(" "),
+              action: effectiveResultCode === "REJECTED"
+                ? "SCREENSHOT_REJECTED"
+                : hasDupShotWarning
+                  ? "DUPLICATE_SCREENSHOT_WARNING"
+                  : "SCREENSHOT_PENDING_REVIEW",
+              reason: effectiveReasons.join(" "),
               details: extractedSummary,
               createdAt: now
             })
-          ]);
+          ];
+          if (hasDupShotWarning) {
+            stmts.push(
+              recordAdminActivityStmt(db, {
+                module: "PAYMENTS",
+                action: "DUPLICATE_SCREENSHOT_WARNING",
+                targetType: "ORDER",
+                targetId: orderId,
+                summary: `Duplicate image warning on order ${orderId} (matches ${matchedScreenshotOrderIds.join(", ")}); queued for manual review`,
+                details: { matchedScreenshotOrderIds, txnRef: normTxnRef },
+                createdAt: now
+              })
+            );
+          }
+          await db.batch(stmts);
 
           const updatedFail = await db.prepare("SELECT * FROM payment_orders WHERE id=?").bind(orderId).first();
           return json({
             ok: false,
-            error: evalRes.reasons[0] || "Screenshot verification requires manual review",
+            error: effectiveReasons[0] || "Screenshot verification requires manual review",
             ...formatPaymentOrder(updatedFail, false)
           }, 422);
         }
@@ -6480,7 +6665,7 @@ export default {
         const signal = str(b.signal, 40).toUpperCase();
         const source = str(b.source || "UPI_INTENT", 60);
         const detail = str(b.detail || "", 400);
-        const upiTxnRef = str(b.upiTxnRef || "", 120);
+        const upiTxnRef = normalizeUtr(b.upiTxnRef || "");
 
         if (!orderId || !deviceId || !PAYMENT_SIGNALS.has(signal)) {
           return json({ error: "Valid orderId, deviceId, and signal are required" }, 400);
@@ -6504,7 +6689,7 @@ export default {
 
         if (upiTxnRef) {
           const dupUtr = await db.prepare(
-            "SELECT id FROM payment_orders WHERE upi_txn_ref=? AND id<>?"
+            `SELECT id FROM payment_orders WHERE ${utrNormSql("upi_txn_ref")}=? AND COALESCE(upi_txn_ref,'')<>'' AND id<>?`
           ).bind(upiTxnRef, orderId).first();
           if (dupUtr) {
             return json({ error: "Duplicate UPI transaction reference" }, 409);

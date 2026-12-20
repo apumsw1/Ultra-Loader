@@ -119,6 +119,8 @@ CREATE TABLE IF NOT EXISTS payment_orders (
   payment_timestamp TEXT NOT NULL DEFAULT '',
   screenshot_id TEXT NOT NULL DEFAULT '',
   screenshot_uploaded_at TEXT NOT NULL DEFAULT '',
+  duplicate_screenshot_warning INTEGER NOT NULL DEFAULT 0,
+  duplicate_screenshot_refs TEXT NOT NULL DEFAULT '',
   confirmed_by TEXT NOT NULL DEFAULT '',
   admin_note TEXT NOT NULL DEFAULT '',
   generated_key_hash TEXT NOT NULL DEFAULT '',
@@ -156,7 +158,7 @@ CREATE TABLE IF NOT EXISTS payment_screenshots (
   byte_size INTEGER NOT NULL,
   width INTEGER NOT NULL,
   height INTEGER NOT NULL,
-  sha256_hash TEXT NOT NULL UNIQUE,
+  sha256_hash TEXT NOT NULL,
   image_data TEXT NOT NULL,
   ocr_text TEXT NOT NULL DEFAULT '',
   extracted_json TEXT NOT NULL DEFAULT '{}',
@@ -165,6 +167,9 @@ CREATE TABLE IF NOT EXISTS payment_screenshots (
 
 CREATE INDEX IF NOT EXISTS idx_payment_screenshots_order
 ON payment_screenshots(order_id);
+
+CREATE INDEX IF NOT EXISTS idx_payment_screenshots_sha256
+ON payment_screenshots(sha256_hash);
 
 CREATE TABLE IF NOT EXISTS purchase_audit_logs (
   id TEXT PRIMARY KEY,
@@ -376,3 +381,20 @@ CREATE TABLE IF NOT EXISTS flash_messages (
   updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
+CREATE TABLE IF NOT EXISTS subadmin_balance_requests (
+  id TEXT PRIMARY KEY,
+  subadmin_id TEXT NOT NULL,
+  amount INTEGER NOT NULL,
+  payment_method TEXT NOT NULL DEFAULT 'UPI',
+  recipient_upi TEXT NOT NULL DEFAULT '8116598478-2@ybl',
+  screenshot_id TEXT NOT NULL DEFAULT '',
+  utr_ref TEXT NOT NULL DEFAULT '',
+  duplicate_screenshot_warning INTEGER NOT NULL DEFAULT 0,
+  duplicate_screenshot_refs TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'PENDING_REVIEW',
+  admin_note TEXT NOT NULL DEFAULT '',
+  approved_by TEXT NOT NULL DEFAULT '',
+  approved_at TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);

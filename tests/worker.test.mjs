@@ -1073,7 +1073,7 @@ test("16-18. 5-Min Expiry (410), Duplicate UTR (409), Duplicate Screenshot SHA-2
   assert.equal(expUpload.data.paymentStatus, "Expired");
   assert.equal(expUpload.data.activationKey, null);
 
-  // 17. Duplicate screenshot SHA-256 & duplicate UTR across different orders
+  // 17. Duplicate screenshot SHA-256 -> Fraud Warning + Pending Review (NOT false 409 reject), while duplicate UTR is strictly 409 rejected
   const sharedBytes = makeMinimalPng(800, 1400, 71);
   const oA = await api(env, "/api/payments/create", {
     method: "POST",
@@ -1088,25 +1088,52 @@ test("16-18. 5-Min Expiry (410), Duplicate UTR (409), Duplicate Screenshot SHA-2
   assert.equal(resA.status, 200);
   assert.ok(resA.data.activationKey);
 
-  // Same binary on Order B -> 409 Rejected, ZERO key
+  // Same binary with DIFFERENT genuine UTR on Order B -> saved in payment_screenshots, queued Pending Review with fraud warning
   const oB = await api(env, "/api/payments/create", {
     method: "POST",
     body: { packageId: "plan_1d", deviceId, paymentMethod: "PHONEPE", requestId: "dup-b" }
   });
+  receiptText = `Payment Successful ₹50.00 to 8116598478-2@ybl UTR: 700112233446 ${new Date().toISOString()}`;
   const resB = await uploadMultipart(env, {
     orderId: oB.data.orderId,
     deviceId,
     screenshot: { bytes: sharedBytes, name: "b.png", type: "image/png" }
   });
-  assert.equal(resB.status, 409);
-  assert.equal(resB.data.paymentStatus, "Rejected");
+  assert.equal(resB.status, 422);
+  assert.equal(resB.data.paymentStatus, "Pending Review");
+  assert.equal(resB.data.verificationResult, "REVIEW REQUIRED");
   assert.equal(resB.data.activationKey, null);
+  assert.equal(resB.data.duplicateScreenshotWarning, true);
+  assert.ok(Array.isArray(resB.data.duplicateScreenshotOrders) && resB.data.duplicateScreenshotOrders.includes(oA.data.orderId));
 
-  // Different binary with SAME UTR on Order C -> 409 Rejected, ZERO key
+  // Admin logs in, inspects duplicate warning on Order B, and manually approves to issue key
+  const secAdminTok = (await api(env, "/api/admin/login", {
+    method: "POST",
+    body: { password: env.ADMIN_PASSWORD }
+  })).data.token;
+  const detailB = await api(env, `/api/admin/purchases/detail?orderId=${encodeURIComponent(oB.data.orderId)}`, {
+    token: secAdminTok
+  });
+  assert.equal(detailB.status, 200);
+  assert.equal(detailB.data.purchase.duplicateScreenshotWarning, true);
+  assert.ok(detailB.data.matchedScreenshotOrders.includes(oA.data.orderId));
+
+  const approveB = await api(env, "/api/admin/purchases/decision", {
+    method: "POST",
+    token: secAdminTok,
+    body: { orderId: oB.data.orderId, action: "APPROVE", reason: "Verified 2nd genuine txn in bank statement" }
+  });
+  assert.equal(approveB.status, 200);
+  assert.ok(approveB.data.key && approveB.data.key.startsWith("UL-"));
+  assert.equal(approveB.data.purchase.paymentStatus, "Successful");
+  assert.equal(approveB.data.purchase.generatedKeyHint, approveB.data.key);
+
+  // Different binary with formatted/spaced SAME UTR on Order C -> normalized UTR check still 409 Rejected, ZERO key
   const oC = await api(env, "/api/payments/create", {
     method: "POST",
     body: { packageId: "plan_1d", deviceId, paymentMethod: "GPAY", requestId: "dup-c" }
   });
+  receiptText = `Payment Successful ₹50.00 to 8116598478-2@ybl UTR: 7001 1223-3445 ${new Date().toISOString()}`;
   const resC = await uploadMultipart(env, {
     orderId: oC.data.orderId,
     deviceId,
@@ -2231,20 +2258,32 @@ test("28. Complete Sub Admin Signup, PDF, WhatsApp OTP Diagnostics, Approval, Ba
   assert.equal(br1.data.status, "PENDING");
   const reqId1 = br1.data.balanceRequestId;
 
-  // Duplicate UTR rejected (409)
-  const dupUtr = await postBalanceReq({ amount: 1000, utrRef: "SUBUTR100001", seed: 12 });
+  // Duplicate UTR rejected even with formatting differences (409)
+  const dupUtr = await postBalanceReq({ amount: 1000, utrRef: " sub utr-100001 ", seed: 12 });
   assert.equal(dupUtr.status, 409);
 
-  // Duplicate screenshot SHA-256 rejected (409)
+  // Duplicate screenshot SHA-256 with distinct UTR -> accepted as PENDING with fraud warning for Admin review
   const dupShot = await postBalanceReq({ amount: 1000, utrRef: "SUBUTR100002", seed: 11 });
-  assert.equal(dupShot.status, 409);
+  assert.equal(dupShot.status, 200);
+  assert.equal(dupShot.data.status, "PENDING");
+  assert.equal(dupShot.data.duplicateScreenshotWarning, true);
+  assert.ok(Array.isArray(dupShot.data.matchedScreenshotRefs) && dupShot.data.matchedScreenshotRefs.includes(reqId1));
 
-  // Admin can fetch screenshot
-  const shotView = await api(env, `/api/admin/subadmins/balance-requests/screenshot?requestId=${encodeURIComponent(reqId1)}`, {
+  const adminBalList = await api(env, "/api/admin/subadmins/balance-requests", { token: admToken });
+  assert.equal(adminBalList.status, 200);
+  const flaggedReq = adminBalList.data.balanceRequests.find((r) => r.id === dupShot.data.balanceRequestId);
+  assert.ok(flaggedReq);
+  assert.equal(flaggedReq.duplicateScreenshotWarning, true);
+  assert.ok(flaggedReq.matchedScreenshotRefs.includes(reqId1));
+
+  // Admin can fetch screenshot and see duplicate warning metadata
+  const shotView = await api(env, `/api/admin/subadmins/balance-requests/screenshot?requestId=${encodeURIComponent(dupShot.data.balanceRequestId)}`, {
     token: admToken
   });
   assert.equal(shotView.status, 200);
   assert.ok(shotView.data.screenshot.dataUrl.startsWith("data:image/png;base64,"));
+  assert.equal(shotView.data.screenshot.duplicateScreenshotWarning, true);
+  assert.ok(shotView.data.screenshot.matchedScreenshotRefs.includes(reqId1));
 
   // 10. Admin APPROVE credits exactly once + creates wallet transaction 'balance_request_approved'
   const appBal1 = await api(env, "/api/admin/subadmins/balance-requests/review", {
@@ -2531,4 +2570,112 @@ test("29. AI Vision Service (Gemini generateContent fallback, Workers AI fallbac
     globalThis.fetch = origFetch;
   }
 });
+
+test("30. Safe D1 Migration on Populated Legacy UNIQUE(sha256_hash) Database Preserves All Records", async () => {
+  const sqlite = new DatabaseSync(":memory:");
+  // Seed legacy schema BEFORE init() with strict UNIQUE on payment_screenshots.sha256_hash and old ?s=sh WA URL
+  sqlite.exec(`
+    CREATE TABLE ul_settings (setting_key TEXT PRIMARY KEY, setting_value TEXT NOT NULL);
+    CREATE TABLE payment_screenshots (
+      id TEXT PRIMARY KEY,
+      order_id TEXT NOT NULL UNIQUE,
+      mime_type TEXT NOT NULL,
+      byte_size INTEGER NOT NULL,
+      width INTEGER NOT NULL,
+      height INTEGER NOT NULL,
+      sha256_hash TEXT NOT NULL UNIQUE,
+      image_data TEXT NOT NULL,
+      uploaded_at TEXT NOT NULL
+    );
+  `);
+  const legacyPng = makeMinimalPng(600, 900, 205);
+  const legacyHash = await (async () => {
+    const dig = await crypto.subtle.digest("SHA-256", legacyPng);
+    return Array.from(new Uint8Array(dig)).map((b) => b.toString(16).padStart(2, "0")).join("");
+  })();
+  sqlite.prepare(`
+    INSERT INTO payment_screenshots(id, order_id, mime_type, byte_size, width, height, sha256_hash, image_data, uploaded_at)
+    VALUES('SHOT-LEGACY-1', 'ORD-LEGACY-1', 'image/png', ?, 600, 900, ?, 'LEGACY_B64_DATA', '2026-01-01T00:00:00.000Z')
+  `).run(legacyPng.length, legacyHash);
+  sqlite.prepare(`
+    INSERT INTO ul_settings(setting_key, setting_value)
+    VALUES('subadmin_whatsapp_group_url', 'https://chat.whatsapp.com/LuwhqlOricn7spjB7fPM6s?s=sh&p=a&iam=2')
+  `).run();
+
+  const env = makeEnv(sqlite);
+  env.SCREENSHOT_ANALYZER = async () => `Payment Successful ₹50.00 to 8116598478-2@ybl UTR: 998877665544 ${new Date().toISOString()}`;
+
+  // Trigger init(db) + check migrated WhatsApp URL
+  const pubCfg = await api(env, "/api/public/config");
+  assert.equal(pubCfg.status, 200);
+  assert.equal(pubCfg.data.whatsappGroupUrl, "https://chat.whatsapp.com/LuwhqlOricn7spjB7fPM6s?s=cl&p=a&iam=2");
+
+  // Legacy screenshot row is intact with exact original data
+  const preserved = sqlite.prepare("SELECT * FROM payment_screenshots WHERE id='SHOT-LEGACY-1'").get();
+  assert.ok(preserved);
+  assert.equal(preserved.order_id, "ORD-LEGACY-1");
+  assert.equal(preserved.image_data, "LEGACY_B64_DATA");
+
+  // sha256_hash is no longer uniquely constrained, while order_id still is
+  const indexes = sqlite.prepare("PRAGMA index_list('payment_screenshots')").all();
+  for (const idx of indexes) {
+    if (Number(idx.unique) === 1) {
+      const cols = sqlite.prepare(`PRAGMA index_info('${idx.name}')`).all().map((c) => c.name);
+      assert.ok(!cols.includes("sha256_hash"), "sha256_hash must not remain in a UNIQUE index");
+    }
+  }
+  assert.ok(indexes.some((idx) => idx.name === "idx_payment_screenshots_sha256"));
+
+  // Uploading a second order with the exact same image bytes succeeds without throwing UNIQUE constraint error
+  const ord2 = await api(env, "/api/payments/create", {
+    method: "POST",
+    body: { packageId: "plan_1d", deviceId: "DEV-MIG-2", paymentMethod: "PHONEPE", requestId: "mig-2" }
+  });
+  const up2 = await uploadMultipart(env, {
+    orderId: ord2.data.orderId,
+    deviceId: "DEV-MIG-2",
+    screenshot: { bytes: legacyPng, name: "mig2.png", type: "image/png" }
+  });
+  assert.equal(up2.status, 422);
+  assert.equal(up2.data.paymentStatus, "Pending Review");
+  assert.equal(up2.data.duplicateScreenshotWarning, true);
+  assert.ok(up2.data.duplicateScreenshotOrders.includes("ORD-LEGACY-1"));
+
+  // Both legacy and new rows exist in payment_screenshots
+  const countRow = sqlite.prepare("SELECT COUNT(*) AS c FROM payment_screenshots WHERE sha256_hash=?").get(legacyHash);
+  assert.equal(Number(countRow.c), 2);
+});
+
+test("31. Public HTML, WhatsApp Group Configurable Setting, & Support Links Verification", async () => {
+  const sqlite = new DatabaseSync(":memory:");
+  const env = makeEnv(sqlite);
+
+  const htmlRes = await worker.fetch(new Request("https://worker.test/", { method: "GET" }), env);
+  assert.equal(htmlRes.status, 200);
+  const html = await htmlRes.text();
+  assert.ok(html.includes("https://chat.whatsapp.com/LuwhqlOricn7spjB7fPM6s?s=cl&p=a&iam=2"));
+  assert.ok(html.includes("Join WhatsApp Group"));
+  assert.ok(html.includes("DUPLICATE IMAGE WARNING"));
+  assert.ok(!html.includes("t.me/ultraloader"));
+  assert.ok(!html.includes("?s=sh&p=a&iam=2"));
+
+  const admToken = (await api(env, "/api/admin/login", {
+    method: "POST",
+    body: { password: env.ADMIN_PASSWORD }
+  })).data.token;
+
+  const customWaUrl = "https://chat.whatsapp.com/CustomGroupInvite12345";
+  const saveWa = await api(env, "/api/admin/settings/whatsapp-group", {
+    method: "POST",
+    token: admToken,
+    body: { whatsappGroupUrl: customWaUrl }
+  });
+  assert.equal(saveWa.status, 200);
+  assert.equal(saveWa.data.whatsappGroupUrl, customWaUrl);
+
+  const cfgAfter = await api(env, "/api/public/config");
+  assert.equal(cfgAfter.status, 200);
+  assert.equal(cfgAfter.data.whatsappGroupUrl, customWaUrl);
+});
+
 

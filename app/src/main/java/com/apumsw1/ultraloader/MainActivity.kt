@@ -75,9 +75,6 @@ class MainActivity : AppCompatActivity() {
 
         private const val ACTION_WIFI_PORTAL_DETECTED =
             "com.apumsw1.ultraloader.WIFI_PORTAL_DETECTED"
-
-        private const val TELEGRAM_URL =
-            "https://t.me/ultraloader"
     }
 
 private enum class Stage {
@@ -1327,6 +1324,23 @@ private fun createScreen() {
     }
     activationPanel.addView(buyButton)
 
+    val joinWhatsAppButton = makeButton("JOIN WHATSAPP GROUP") {
+        openWhatsAppGroup()
+    }.apply {
+        contentDescription = "Join WhatsApp Group"
+        textSize = 9.5f
+        background = rounded(Color.rgb(18, 140, 126), Color.rgb(37, 211, 102))
+        setCompoundDrawablesRelativeWithIntrinsicBounds(R.drawable.ic_whatsapp, 0, 0, 0)
+        compoundDrawablePadding = dp(5f)
+        minHeight = dp(48f)
+        minimumHeight = dp(48f)
+        setPadding(dp(8f), dp(4f), dp(8f), dp(4f))
+        layoutParams = matchWrap().apply {
+            setMargins(0, dp(4f), 0, 0)
+        }
+    }
+    activationPanel.addView(joinWhatsAppButton)
+
     val globePanel = createPanel()
     globePanel.addView(panelHeading("🌍 LIVE GLOBE"))
 
@@ -2117,6 +2131,19 @@ private fun showActivationPopup() {
         openPackagePurchase()  
     }  
 
+    val joinWhatsApp = makeButton("JOIN WHATSAPP GROUP") {
+        activationPopup?.dismiss()
+        openWhatsAppGroup()
+    }.apply {
+        contentDescription = "Join WhatsApp Group"
+        background = rounded(Color.rgb(18, 140, 126), Color.rgb(37, 211, 102))
+        setCompoundDrawablesRelativeWithIntrinsicBounds(R.drawable.ic_whatsapp, 0, 0, 0)
+        compoundDrawablePadding = (8 * resources.displayMetrics.density).toInt().coerceAtLeast(1)
+        val minTouch = (48 * resources.displayMetrics.density).toInt().coerceAtLeast(1)
+        minHeight = minTouch
+        minimumHeight = minTouch
+    }
+
     val close = makeButton("CLOSE") {  
         activationPopup?.dismiss()  
     }  
@@ -2125,6 +2152,7 @@ private fun showActivationPopup() {
     box.addView(details)  
     box.addView(addKey)  
     box.addView(buy)  
+    box.addView(joinWhatsApp)
     box.addView(close)  
 
     activationPopup = AlertDialog.Builder(this)  
@@ -2597,14 +2625,8 @@ private fun openPackagePurchase() {
     ActivationManager.openPurchaseScreen(this)
 }
 
-private fun openTelegramContact() {  
-    try {  
-        startActivity(  
-            Intent(Intent.ACTION_VIEW, Uri.parse(TELEGRAM_URL))  
-        )  
-    } catch (_: Exception) {  
-        toast("Unable to open Telegram")  
-    }  
+private fun openWhatsAppGroup() {
+    ActivationManager.openWhatsAppGroup(this)
 }  
 
 private fun checkActivationBeforeAction(): Boolean {  

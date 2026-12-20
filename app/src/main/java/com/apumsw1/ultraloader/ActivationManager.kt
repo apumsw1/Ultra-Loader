@@ -46,14 +46,18 @@ object ActivationManager {
     private const val API_URL =
         "https://ultra-loader.ultraloader.workers.dev/api/activate"
 
-    private const val CONTACT_URL =
-        "https://t.me/ultraloader"
+    internal const val WHATSAPP_GROUP_URL =
+        "https://chat.whatsapp.com/LuwhqlOricn7spjB7fPM6s?s=cl&p=a&iam=2"
+
+    private const val PUBLIC_CONFIG_URL =
+        "https://ultra-loader.ultraloader.workers.dev/api/public/config"
 
     private const val PREFS = "ultra_loader_activation_v1"
     private const val PREF_LICENSE = "encrypted_license"
     private const val PREF_LICENSES = "encrypted_licenses_v2"
     private const val PREF_DEVICE_ID = "stable_device_id"
     private const val PREF_PENDING_PURCHASED_KEY = "pending_purchased_key"
+    private const val PREF_WHATSAPP_GROUP_URL = "cached_whatsapp_group_url"
     private const val KEY_ALIAS = "UltraLoaderActivationKeyV1"
 
     internal const val STATUS_ACTIVE = "ACTIVE"
@@ -729,23 +733,32 @@ object ActivationManager {
 
         addSpace(root, activity, 9)
 
-        val contactButton = makeButton(
+        val whatsappButton = makeButton(
             activity,
-            "CONTACT SUPPORT",
+            "JOIN WHATSAPP GROUP",
             rounded(
-                0xFF1C2A40.toInt(),
-                dp(activity, 12)
+                0xFF128C7E.toInt(),
+                dp(activity, 12),
+                0xFF25D366.toInt(),
+                dp(activity, 1)
             ),
             WHITE
-        )
+        ).apply {
+            contentDescription = "Join WhatsApp Group"
+            setCompoundDrawablesRelativeWithIntrinsicBounds(R.drawable.ic_whatsapp, 0, 0, 0)
+            compoundDrawablePadding = dp(activity, 8)
+            minHeight = dp(activity, 48)
+            minimumHeight = dp(activity, 48)
+        }
 
         root.addView(
-            contactButton,
+            whatsappButton,
             LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 dp(activity, 48)
             )
         )
+        syncPublicSupportConfigAsync(activity)
 
         var closeButtonRef: TextView? = null
         if (cancelable) {
@@ -858,9 +871,9 @@ object ActivationManager {
             openPurchaseScreen(activity)
         }
 
-        contactButton.setOnClickListener {
-            animatePress(contactButton)
-            openContact(activity)
+        whatsappButton.setOnClickListener {
+            animatePress(whatsappButton)
+            openWhatsAppGroup(activity)
         }
 
         activateButton.setOnClickListener {
@@ -875,7 +888,7 @@ object ActivationManager {
 
             activateButton.isEnabled = false
             buyButton.isEnabled = false
-            contactButton.isEnabled = false
+            whatsappButton.isEnabled = false
             keyInput.isEnabled = false
 
             activateButton.text = "CHECKING LICENSE..."
@@ -924,7 +937,7 @@ object ActivationManager {
                     } else {
                         activateButton.isEnabled = true
                         buyButton.isEnabled = true
-                        contactButton.isEnabled = true
+                        whatsappButton.isEnabled = true
                         keyInput.isEnabled = true
                         activateButton.text = "ACTIVATE NOW"
 
@@ -964,18 +977,90 @@ object ActivationManager {
         }
     }
 
-    private fun openContact(activity: Activity) {
+    internal fun getWhatsAppGroupUrl(context: Context): String {
+        val saved = try {
+            context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                .getString(PREF_WHATSAPP_GROUP_URL, null)
+                ?.trim()
+        } catch (_: Exception) {
+            null
+        }
+        return if (!saved.isNullOrBlank() && saved.startsWith("https://chat.whatsapp.com/")) {
+            saved
+        } else {
+            WHATSAPP_GROUP_URL
+        }
+    }
+
+    internal fun syncPublicSupportConfigAsync(context: Context) {
+        val appCtx = context.applicationContext
+        executor.execute {
+            var conn: HttpURLConnection? = null
+            try {
+                conn = (URL(PUBLIC_CONFIG_URL).openConnection() as HttpURLConnection).apply {
+                    requestMethod = "GET"
+                    connectTimeout = 5000
+                    readTimeout = 5000
+                }
+                if (conn.responseCode in 200..299) {
+                    val body = BufferedReader(InputStreamReader(conn.inputStream)).use { it.readText() }
+                    val obj = JSONObject(body)
+                    val remoteUrl = obj.optString("whatsappGroupUrl", "").trim()
+                    if (remoteUrl.startsWith("https://chat.whatsapp.com/")) {
+                        appCtx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                            .edit()
+                            .putString(PREF_WHATSAPP_GROUP_URL, remoteUrl)
+                            .apply()
+                    }
+                }
+            } catch (_: Exception) {
+                // Keep cached/default WhatsApp group URL when offline.
+            } finally {
+                conn?.disconnect()
+            }
+        }
+    }
+
+    internal fun buildWhatsAppViewIntent(url: String, packageName: String? = null, newTask: Boolean = false): Intent {
+        return Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+            if (!packageName.isNullOrBlank()) {
+                setPackage(packageName)
+            }
+            if (newTask) {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+        }
+    }
+
+    internal fun openWhatsAppGroup(context: Context, customUrl: String? = null) {
+        val targetUrl = customUrl
+            ?.trim()
+            ?.takeIf { it.startsWith("https://chat.whatsapp.com/") }
+            ?: getWhatsAppGroupUrl(context)
+        val needsNewTask = context !is Activity
+
+        val waPackages = listOf("com.whatsapp", "com.whatsapp.w4b")
+        for (pkg in waPackages) {
+            try {
+                val waIntent = buildWhatsAppViewIntent(targetUrl, pkg, needsNewTask)
+                if (waIntent.resolveActivity(context.packageManager) != null) {
+                    context.startActivity(waIntent)
+                    return
+                }
+            } catch (_: Exception) {
+                // Try next package or browser fallback.
+            }
+        }
+
         try {
-            activity.startActivity(
-                Intent(
-                    Intent.ACTION_VIEW,
-                    Uri.parse(CONTACT_URL)
-                )
-            )
+            val browserFallback = buildWhatsAppViewIntent(targetUrl, null, needsNewTask).apply {
+                addCategory(Intent.CATEGORY_BROWSABLE)
+            }
+            context.startActivity(browserFallback)
         } catch (_: Exception) {
             Toast.makeText(
-                activity,
-                "Unable to open contact page",
+                context,
+                "Unable to open WhatsApp Group link",
                 Toast.LENGTH_LONG
             ).show()
         }

@@ -6,14 +6,16 @@ import {
   sha256Bytes,
   bytesToBase64,
   base64ToBytes,
-  inspectImageBytes
+  inspectImageBytes,
+  normalizeUtr,
+  utrNormSql
 } from "./forensics.js";
 import { generateSubAdminApplicationPdf } from "./pdf.js";
 import { sendWhatsAppOtp } from "./whatsapp.js";
 import { COUNTRIES } from "./countries.js";
 
 const enc = new TextEncoder();
-const DEFAULT_WA_GROUP_URL = "https://chat.whatsapp.com/LuwhqlOricn7spjB7fPM6s?s=sh&p=a&iam=2";
+const DEFAULT_WA_GROUP_URL = "https://chat.whatsapp.com/LuwhqlOricn7spjB7fPM6s?s=cl&p=a&iam=2";
 const DEFAULT_SERVER_DOMAIN = "https://ultra-loader.ultraloader.workers.dev";
 
 function b64u(bytes) {
@@ -603,7 +605,7 @@ export async function handleSubadminDashboardApi(req, env, db, path, json, subad
 
   if (path === "/api/subadmin/balance/requests" && method === "GET") {
     const reqRes = await db.prepare(
-      "SELECT id, amount, payment_method, recipient_upi, screenshot_id, utr_ref, status, admin_note, approved_at, created_at, updated_at FROM subadmin_balance_requests WHERE subadmin_id=? ORDER BY created_at DESC LIMIT 100"
+      "SELECT id, amount, payment_method, recipient_upi, screenshot_id, utr_ref, status, duplicate_screenshot_warning, duplicate_screenshot_refs, admin_note, approved_at, created_at, updated_at FROM subadmin_balance_requests WHERE subadmin_id=? ORDER BY created_at DESC LIMIT 100"
     ).bind(subId).all();
     return json({ ok: true, balanceRequests: reqRes.results || [] });
   }
@@ -618,7 +620,7 @@ export async function handleSubadminDashboardApi(req, env, db, path, json, subad
     if (contentType.includes("multipart/form-data")) {
       const form = await req.formData();
       amount = Number(form.get("amount"));
-      utrRef = cleanStr(form.get("utrRef") || form.get("transactionId"), 100).replace(/\s+/g, "").toUpperCase();
+      utrRef = normalizeUtr(form.get("utrRef") || form.get("transactionId"));
       paymentMethod = cleanStr(form.get("paymentMethod") || "UPI", 30).toUpperCase();
       const file = form.get("screenshot") || form.get("file");
       if (!file || typeof file.arrayBuffer !== "function") {
@@ -631,7 +633,7 @@ export async function handleSubadminDashboardApi(req, env, db, path, json, subad
     } else {
       const b = await req.json().catch(() => ({}));
       amount = Number(b.amount);
-      utrRef = cleanStr(b.utrRef || b.transactionId, 100).replace(/\s+/g, "").toUpperCase();
+      utrRef = normalizeUtr(b.utrRef || b.transactionId);
       paymentMethod = cleanStr(b.paymentMethod || "UPI", 30).toUpperCase();
       const screenshotData = String(b.screenshotBase64 || b.screenshot || "").trim();
       if (!screenshotData) {
@@ -661,10 +663,10 @@ export async function handleSubadminDashboardApi(req, env, db, path, json, subad
 
     if (utrRef) {
       const dupUtrBal = await db.prepare(
-        "SELECT id FROM subadmin_balance_requests WHERE UPPER(utr_ref)=UPPER(?) AND utr_ref<>''"
+        `SELECT id FROM subadmin_balance_requests WHERE ${utrNormSql("utr_ref")}=? AND utr_ref<>''`
       ).bind(utrRef).first();
       const dupUtrOrder = await db.prepare(
-        "SELECT id FROM payment_orders WHERE UPPER(upi_txn_ref)=UPPER(?) AND upi_txn_ref IS NOT NULL AND upi_txn_ref<>''"
+        `SELECT id FROM payment_orders WHERE ${utrNormSql("upi_txn_ref")}=? AND upi_txn_ref IS NOT NULL AND upi_txn_ref<>''`
       ).bind(utrRef).first();
       if (dupUtrBal || dupUtrOrder) {
         return json({ error: "Duplicate UTR / Transaction Reference detected. Each payment reference can only be used once." }, 409);
@@ -672,37 +674,56 @@ export async function handleSubadminDashboardApi(req, env, db, path, json, subad
     }
 
     const fileSha256 = await sha256Bytes(imageBytes);
-    const dupShot = await db.prepare(
-      "SELECT id FROM payment_screenshots WHERE sha256_hash=?"
-    ).bind(fileSha256).first();
-    if (dupShot) {
-      return json({ error: "Duplicate payment screenshot detected. Reusing an already submitted screenshot is not permitted." }, 409);
-    }
+    const dupShotsRes = await db.prepare(
+      "SELECT id, order_id FROM payment_screenshots WHERE sha256_hash=? ORDER BY uploaded_at DESC LIMIT 20"
+    ).bind(fileSha256).all();
+    const matchedRefs = (dupShotsRes.results || []).map((r) => r.order_id).filter(Boolean);
+    const hasDupShotWarning = matchedRefs.length > 0;
+    const dupShotRefsStr = matchedRefs.join(",");
 
     const recipientUpi = await getSetting(db, "owner_upi_id", OWNER_UPI_ID);
     const shotId = "SHOT-" + crypto.randomUUID().replace(/-/g, "").slice(0, 12).toUpperCase();
     const reqId = "BALREQ-" + crypto.randomUUID().replace(/-/g, "").slice(0, 12).toUpperCase();
     const now = new Date().toISOString();
 
+    const stmts = [
+      db.prepare(`
+        INSERT INTO payment_screenshots(id, order_id, mime_type, byte_size, width, height, sha256_hash, image_data, uploaded_at)
+        VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `).bind(
+        shotId, reqId, imageInfo.mimeType, imageBytes.length,
+        imageInfo.width, imageInfo.height, fileSha256, bytesToBase64(imageBytes), now
+      ),
+      db.prepare(`
+        INSERT INTO subadmin_balance_requests(
+          id, subadmin_id, amount, payment_method, recipient_upi, screenshot_id, utr_ref, status,
+          duplicate_screenshot_warning, duplicate_screenshot_refs, created_at, updated_at
+        ) VALUES(?, ?, ?, ?, ?, ?, ?, 'PENDING', ?, ?, ?, ?)
+      `).bind(
+        reqId, subId, amount, paymentMethod, recipientUpi, shotId, utrRef,
+        hasDupShotWarning ? 1 : 0, dupShotRefsStr, now, now
+      )
+    ];
+
+    if (hasDupShotWarning) {
+      stmts.push(writeAuditStmt(db, {
+        actor: "SUBADMIN",
+        module: "BALANCE_REQUEST",
+        action: "DUPLICATE_SCREENSHOT_WARNING",
+        targetType: "BALANCE_REQUEST",
+        targetId: reqId,
+        summary: `Repeated screenshot image hash detected on balance request ${reqId} (matched: ${matchedRefs.join(", ")})`,
+        details: { subadminId: subId, amount, utrRef, sha256: fileSha256, matchedRefs },
+        createdAt: now
+      }));
+    }
+
     try {
-      await db.batch([
-        db.prepare(`
-          INSERT INTO payment_screenshots(id, order_id, mime_type, byte_size, width, height, sha256_hash, image_data, uploaded_at)
-          VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)
-        `).bind(
-          shotId, reqId, imageInfo.mimeType, imageBytes.length,
-          imageInfo.width, imageInfo.height, fileSha256, bytesToBase64(imageBytes), now
-        ),
-        db.prepare(`
-          INSERT INTO subadmin_balance_requests(
-            id, subadmin_id, amount, payment_method, recipient_upi, screenshot_id, utr_ref, status, created_at, updated_at
-          ) VALUES(?, ?, ?, ?, ?, ?, ?, 'PENDING', ?, ?)
-        `).bind(reqId, subId, amount, paymentMethod, recipientUpi, shotId, utrRef, now, now)
-      ]);
+      await db.batch(stmts);
     } catch (err) {
       const msg = String(err?.message || err);
       if (/unique|constraint/i.test(msg)) {
-        return json({ error: "Duplicate screenshot or UTR detected." }, 409);
+        return json({ error: "Duplicate UTR or conflicting balance request detected." }, 409);
       }
       throw err;
     }
@@ -716,6 +737,11 @@ export async function handleSubadminDashboardApi(req, env, db, path, json, subad
       utrRef,
       screenshotId: shotId,
       status: "PENDING",
+      duplicateScreenshotWarning: hasDupShotWarning,
+      matchedScreenshotRefs: matchedRefs,
+      warning: hasDupShotWarning
+        ? `Repeated screenshot image hash detected (matched: ${matchedRefs.join(", ")}). Queued for admin review.`
+        : "",
       createdAt: now
     });
   }
@@ -875,7 +901,8 @@ export async function handleAdminSubadminExtensions(req, env, db, path, json) {
 
     let sql = `
       SELECT r.id, r.subadmin_id, r.amount, r.payment_method, r.recipient_upi, r.screenshot_id,
-             r.utr_ref, r.status, r.admin_note, r.approved_by, r.approved_at, r.created_at, r.updated_at,
+             r.utr_ref, r.status, r.duplicate_screenshot_warning, r.duplicate_screenshot_refs,
+             r.admin_note, r.approved_by, r.approved_at, r.created_at, r.updated_at,
              s.username, s.first_name, s.last_name, s.balance AS current_balance
       FROM subadmin_balance_requests r
       JOIN subadmins s ON s.id = r.subadmin_id
@@ -892,7 +919,15 @@ export async function handleAdminSubadminExtensions(req, env, db, path, json) {
     sql += " ORDER BY r.created_at DESC LIMIT 500";
 
     const r = await db.prepare(sql).bind(...params).all();
-    return json({ ok: true, balanceRequests: r.results || [] });
+    const list = (r.results || []).map((row) => ({
+      ...row,
+      duplicateScreenshotWarning: Number(row.duplicate_screenshot_warning) === 1,
+      matchedScreenshotRefs: String(row.duplicate_screenshot_refs || "")
+        .split(",")
+        .map((x) => x.trim())
+        .filter(Boolean)
+    }));
+    return json({ ok: true, balanceRequests: list });
   }
 
   if (path === "/api/admin/subadmins/balance-requests/screenshot" && method === "GET") {
@@ -908,6 +943,11 @@ export async function handleAdminSubadminExtensions(req, env, db, path, json) {
 
     if (!shot) return json({ error: "Screenshot not found" }, 404);
 
+    const otherShotsRes = await db.prepare(
+      "SELECT order_id FROM payment_screenshots WHERE sha256_hash=? AND id<>? ORDER BY uploaded_at DESC LIMIT 20"
+    ).bind(shot.sha256_hash, shot.id).all();
+    const matchedScreenshotRefs = (otherShotsRes.results || []).map((x) => x.order_id).filter(Boolean);
+
     return json({
       ok: true,
       screenshot: {
@@ -920,6 +960,8 @@ export async function handleAdminSubadminExtensions(req, env, db, path, json) {
         sha256Hash: shot.sha256_hash,
         imageData: shot.image_data,
         dataUrl: `data:${shot.mime_type};base64,${shot.image_data}`,
+        duplicateScreenshotWarning: matchedScreenshotRefs.length > 0,
+        matchedScreenshotRefs,
         uploadedAt: shot.uploaded_at
       }
     });

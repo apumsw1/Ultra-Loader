@@ -14,6 +14,18 @@ const AI_GEN_REGEX = /\b(stable\s*diffusion|midjourney|dall[\s\-]?e|comfyui|auto
 
 export const cleanStr = (v, max = 500) => String(v ?? "").trim().slice(0, max);
 
+export function normalizeUtr(raw) {
+  return String(raw ?? "")
+    .trim()
+    .replace(/[\s\-_.:/]+/g, "")
+    .toUpperCase()
+    .slice(0, 100);
+}
+
+export function utrNormSql(colExpr) {
+  return `REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(UPPER(COALESCE(${colExpr},'')),' ',''),'-',''),':',''),'_',''),'/',''),'.','')`;
+}
+
 export async function sha256Bytes(bytes) {
   const d = await crypto.subtle.digest("SHA-256", bytes);
   return [...new Uint8Array(d)]
@@ -446,22 +458,26 @@ export function parseUpiReceiptText(rawText, structured = {}, orderId = "", expe
 
   const payerInfo = cleanStr(structured.payerInfo || structured.payer || "", 160);
 
-  let txnRef = cleanStr(structured.txnRef || structured.upiTxnRef || structured.utr || structured.transactionId || "", 80)
-    .replace(/\s+/g, "");
-  if (txnRef === orderId || (expectedPhonePrefix && txnRef.toLowerCase() === expectedPhonePrefix)) txnRef = "";
+  let txnRef = normalizeUtr(
+    cleanStr(structured.txnRef || structured.upiTxnRef || structured.utr || structured.transactionId || "", 80)
+  );
+  const normOrderId = normalizeUtr(orderId);
+  if ((normOrderId && txnRef === normOrderId) || (expectedPhonePrefix && txnRef.toLowerCase() === expectedPhonePrefix)) txnRef = "";
   if (!txnRef) {
+    const labeledTokenUtr = text.match(/(?:utr|upi\s*(?:transaction\s*)?(?:ref(?:erence)?|id)|transaction\s*id|txn\s*(?:id|ref)|ref(?:erence)?\s*(?:no\.?|id|#))\s*[:\-]?\s*([A-Za-z0-9][A-Za-z0-9\-_.:/]{6,34}[A-Za-z0-9])/i);
+    const spacedDigitsUtr = text.match(/\b([0-9]{4}[\s\-]+[0-9]{4}[\s\-]+[0-9]{4})\b/);
     const labeledSpacedUtr = text.match(/(?:utr|upi\s*(?:transaction\s*)?(?:ref(?:erence)?|id)|transaction\s*id|txn\s*(?:id|ref)|ref(?:erence)?\s*(?:no\.?|id|#))\s*[:\-]?\s*([A-Za-z0-9](?:[A-Za-z0-9 ]{6,34}[A-Za-z0-9]))/i);
-    const spacedDigitsUtr = text.match(/\b([0-9]{4}\s+[0-9]{4}\s+[0-9]{4})\b/);
     const phonePeTxn = text.match(/\b([T][0-9]{12,28})\b/);
     const plainDigitsUtr = text.match(/\b([0-9]{12})\b/);
     const candidate = [
-      labeledSpacedUtr?.[1],
+      labeledTokenUtr?.[1],
       spacedDigitsUtr?.[1],
+      labeledSpacedUtr?.[1],
       phonePeTxn?.[1],
       plainDigitsUtr?.[1]
     ]
-      .map(v => String(v || "").replace(/\s+/g, "").trim())
-      .find(v => v.length >= 8 && v !== orderId && (!expectedPhonePrefix || v.toLowerCase() !== expectedPhonePrefix));
+      .map(v => normalizeUtr(v))
+      .find(v => v.length >= 8 && (!normOrderId || v !== normOrderId) && (!expectedPhonePrefix || v.toLowerCase() !== expectedPhonePrefix));
     if (candidate) {
       txnRef = candidate;
     }

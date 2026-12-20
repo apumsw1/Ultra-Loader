@@ -25,7 +25,7 @@ export function generateSubAdminApplicationPdf(appData) {
   const status = pdfEscape(cleanStr(appData.applicationStatus || "PENDING", 30));
   const groupUrl = pdfEscape(
     cleanStr(
-      appData.whatsappGroupUrl || "https://chat.whatsapp.com/LuwhqlOricn7spjB7fPM6s?s=sh&p=a&iam=2",
+      appData.whatsappGroupUrl || "https://chat.whatsapp.com/LuwhqlOricn7spjB7fPM6s?s=cl&p=a&iam=2",
       240
     )
   );

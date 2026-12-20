@@ -26,6 +26,8 @@ button:disabled{opacity:.55;cursor:not-allowed}
 .danger{background:var(--danger)}
 .secondary{background:#2d405b}
 .green{background:var(--green)}
+.wa-btn{background:#128c7e;color:#fff}
+.wa-btn:hover{background:#17a595;color:#fff}
 .warn{background:var(--warn)}
 .hidden{display:none!important}
 .muted{color:var(--muted);font-size:13px}
@@ -136,6 +138,11 @@ button:disabled{opacity:.55;cursor:not-allowed}
     <h3>4. Sub Admin Registration &amp; Signup</h3>
     <p class="muted">Apply to become an authorized Sub Admin with mobile &amp; WhatsApp verification, application PDF generation, and wallet balance top-up.</p>
     <button type="button" class="warn" onclick="openSubadminSignupModal()">SUB ADMIN SIGNUP (Apply Now)</button>
+
+    <hr style="border:0;border-top:1px solid #263b5a;margin:14px 0">
+    <h3>5. Support &amp; Official Community</h3>
+    <p class="muted">Need help with activation, payment verification, or app updates? Join our official WhatsApp group.</p>
+    <a id="loginJoinWaBtn" data-wa-group-link="1" class="btn wa-btn" href="https://chat.whatsapp.com/LuwhqlOricn7spjB7fPM6s?s=cl&p=a&iam=2" target="_blank" rel="noopener"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12.04 2C6.58 2 2.13 6.45 2.13 11.91c0 1.75.46 3.46 1.33 4.97L2 22l5.25-1.38a9.87 9.87 0 0 0 4.79 1.23h.01c5.46 0 9.91-4.45 9.91-9.91 0-2.65-1.03-5.14-2.9-7.01A9.84 9.84 0 0 0 12.04 2m5.81 14.08c-.25.7-1.45 1.34-2.01 1.41-.51.07-1.15.1-1.85-.12-.43-.14-.98-.32-1.69-.63-2.97-1.28-4.91-4.29-5.06-4.49-.15-.2-1.21-1.61-1.21-3.07 0-1.46.77-2.18 1.04-2.48.27-.3.59-.38.79-.38.2 0 .4 0 .57.01.18.01.43-.07.67.51.25.6.84 2.07.92 2.22.07.15.12.33.02.53-.1.2-.15.33-.3.5-.15.17-.31.38-.45.51-.15.15-.3.31-.13.61.18.3.78 1.29 1.68 2.09 1.15 1.03 2.13 1.35 2.43 1.5.3.15.47.12.64-.07.17-.2.74-.86.94-1.16.2-.3.4-.25.67-.15.27.1 1.72.81 2.01.96.3.15.49.22.56.34.07.13.07.72-.18 1.42Z"/></svg> Join WhatsApp Group</a>
   </section>
 
   <!-- 2. EXISTING ACTIVATION KEY SECTION + PUBLIC BUY WORKFLOW -->
@@ -146,6 +153,7 @@ button:disabled{opacity:.55;cursor:not-allowed}
       <input id="pubCheckKeyInput" placeholder="Enter Activation Key (e.g. UL-XXXXXX) to check status">
       <button type="button" class="secondary" onclick="checkPublicKeyStatus()">Check Key Status</button>
       <button type="button" class="green" onclick="openPublicBuy()">BUY ACTIVATION KEY</button>
+      <a id="actJoinWaBtn" data-wa-group-link="1" class="btn wa-btn" href="https://chat.whatsapp.com/LuwhqlOricn7spjB7fPM6s?s=cl&p=a&iam=2" target="_blank" rel="noopener">Join WhatsApp Group</a>
     </div>
     <div id="pubKeyCheckResult" class="hidden"></div>
 
@@ -262,6 +270,7 @@ button:disabled{opacity:.55;cursor:not-allowed}
         <div id="subProfileMeta" class="muted">Loading profile...</div>
       </div>
       <div style="display:flex;gap:8px;flex-wrap:wrap">
+        <a id="subJoinWaBtn" data-wa-group-link="1" class="btn wa-btn" href="https://chat.whatsapp.com/LuwhqlOricn7spjB7fPM6s?s=cl&p=a&iam=2" target="_blank" rel="noopener">Join WhatsApp Group</a>
         <button type="button" class="green" onclick="openSubAddBalanceModal()">+ ADD BALANCE</button>
         <button type="button" class="secondary" onclick="refreshSubDashboard()">Refresh</button>
         <button type="button" class="danger" onclick="logout()">Logout</button>
@@ -866,14 +875,19 @@ function renderPublicOrderResult(d, isOk){
   const ps = (d && d.paymentStatus) || "Rejected";
   const reasons = (d && d.verificationReasons && d.verificationReasons.length) ? d.verificationReasons : [(d && d.error) || "Verification did not pass."];
   const badgeCls = vr === "REVIEW REQUIRED" ? "badge-warn" : "badge-err";
+  const waUrl = signupCfg.whatsappGroupUrl || "https://chat.whatsapp.com/LuwhqlOricn7spjB7fPM6s?s=cl&p=a&iam=2";
   box.innerHTML = ""
     + "<div class='item'>"
-    + "<div><span class='badge " + badgeCls + "'>" + esc(vr) + " (" + esc(ps) + ")</span></div>"
+    + "<div><span class='badge " + badgeCls + "'>" + esc(vr) + " (" + esc(ps) + ")</span>"
+    + (d && d.duplicateScreenshotWarning ? " <span class='badge badge-err'>REPEATED SCREENSHOT FLAGGED</span>" : "") + "</div>"
     + "<p class='msg' style='margin:8px 0'>" + esc(reasons.join("\\n")) + "</p>"
     + "<div class='muted'>No activation key was generated.</div>"
+    + "<div style='margin-top:8px;display:flex;flex-wrap:wrap;gap:8px'>"
     + (vr === "REVIEW REQUIRED"
-        ? "<div style='margin-top:8px'><button type='button' class='secondary' onclick='refreshPublicOrderStatus()'>Refresh Status</button></div>"
+        ? "<button type='button' class='secondary' onclick='refreshPublicOrderStatus()'>Refresh Status</button>"
         : "")
+    + "<a data-wa-group-link='1' class='btn wa-btn' href='" + esc(waUrl) + "' target='_blank' rel='noopener'>Join WhatsApp Group</a>"
+    + "</div>"
     + "</div>";
 }
 
@@ -1811,14 +1825,21 @@ async function renderPaymentsPage(target){
   };
   const itemsHtml = purchases.map(function(p){
     const id = esc(p.orderId);
+    const dupWarnBadge = p.duplicateScreenshotWarning
+      ? " <span class='badge badge-err'>DUPLICATE IMAGE WARNING</span>"
+      : "";
+    const dupWarnLine = p.duplicateScreenshotWarning
+      ? "<div class='msg' style='margin-top:4px;color:#ffd073'><b>Fraud Warning:</b> Screenshot SHA-256 matches earlier order(s): " + esc((p.duplicateScreenshotOrders || []).join(", ") || "previous upload") + ". Verify UTR/bank settlement before manual approval.</div>"
+      : "";
     if(isAiPage){
       return "<div class='item'>"
         + "<div class='item-top'>"
-        + "<div class='item-title'><input type='checkbox' class='row-chk' data-id='" + id + "' onchange='toggleRowSel(this.dataset.id,this.checked)'> <b>" + id + "</b> " + badgeFor(p.verificationResult) + " " + badgeFor(p.paymentStatus) + "</div>"
+        + "<div class='item-title'><input type='checkbox' class='row-chk' data-id='" + id + "' onchange='toggleRowSel(this.dataset.id,this.checked)'> <b>" + id + "</b> " + badgeFor(p.verificationResult) + " " + badgeFor(p.paymentStatus) + dupWarnBadge + "</div>"
         + "<div class='muted'>" + esc((p.createdAt || "").slice(0,10)) + "</div>"
         + "</div>"
         + "<div class='muted' style='margin-top:6px'>Customer: <b>" + esc(p.customerRef || p.deviceId) + "</b> | Package: " + esc(p.packageName) + " (<b>" + fmtCurr(p.currency) + p.amount + "</b>) | Key: " + esc(p.generatedKeyHint || "No key") + "</div>"
         + "<div class='muted' style='margin-top:4px'>UTR: <b>" + esc(p.upiTxnRef || "-") + "</b> (" + esc((p.paymentDate + " " + p.paymentTime).trim() || "-") + ") | Payer: " + esc(p.payerInfo || "-") + " | AI Conf: <b>" + (p.verificationConfidence || 0) + "%</b> | Manip: <b>" + (p.manipulationScore || 0) + "%</b> | Bank: <b>" + (p.bankVerified ? "Confirmed" : "Screenshot Only") + "</b></div>"
+        + dupWarnLine
         + "<div class='item-actions'>"
         + "<button type='button' onclick=\\"openAiPaymentInspector('" + id + "')\\">View AI &amp; Zoom</button>"
         + (p.paymentStatus !== "Successful"
@@ -1832,20 +1853,21 @@ async function renderPaymentsPage(target){
     }
     return "<div class='item'>"
       + "<div class='item-top'>"
-      + "<div class='item-title'><input type='checkbox' class='row-chk' data-id='" + id + "' onchange='toggleRowSel(this.dataset.id,this.checked)'> <b>" + id + "</b> " + badgeFor(p.paymentStatus) + (p.verificationResult && p.verificationResult !== "NONE" ? " " + badgeFor(p.verificationResult) : "") + "</div>"
+      + "<div class='item-title'><input type='checkbox' class='row-chk' data-id='" + id + "' onchange='toggleRowSel(this.dataset.id,this.checked)'> <b>" + id + "</b> " + badgeFor(p.paymentStatus) + (p.verificationResult && p.verificationResult !== "NONE" ? " " + badgeFor(p.verificationResult) : "") + dupWarnBadge + "</div>"
       + "<div class='muted'>" + esc((p.createdAt || "").slice(0,10)) + "</div>"
       + "</div>"
       + "<div class='muted' style='margin-top:6px'>Customer: <b>" + esc(p.customerRef || p.deviceId) + "</b> | Package: " + esc(p.packageName) + " | Amount: <b>" + fmtCurr(p.currency) + p.amount + "</b> | Txn ID: " + esc(p.upiTxnRef || "-") + "</div>"
+      + dupWarnLine
       + "<div class='item-actions'>"
       + "<button type='button' onclick=\\"openAiPaymentInspector('" + id + "')\\">View Details</button>"
       + (p.paymentStatus !== "Successful" && p.paymentStatus !== "Cancelled" ? "<button type='button' class='green' onclick=\\"adminOrderAction('" + id + "','APPROVE')\\">Approve</button>" : "")
-      + (p.paymentStatus === "Pending" || p.verificationResult === "REVIEW REQUIRED" ? "<button type='button' class='warn' onclick=\\"adminOrderAction('" + id + "','CANCEL')\\">Cancel</button>" : "")
+      + (p.paymentStatus === "Pending" || p.paymentStatus === "Pending Review" || p.verificationResult === "REVIEW REQUIRED" ? "<button type='button' class='warn' onclick=\\"adminOrderAction('" + id + "','CANCEL')\\">Cancel</button>" : "")
       + "<button type='button' class='danger' onclick=\\"runBulk('PAYMENTS','DELETE',['" + id + "'])\\">Delete</button>"
       + "</div></div>";
   }).join("") || "<div class='item muted'>No matching payment records.</div>";
 
   target.innerHTML = "<div class='panel'>" + renderModuleHeader("Payment Management", "payments", "Inspect UPI payment requests, AI screenshot forensics, and order approvals.")
-    + renderFilterBar([["","All Statuses"],["Pending","Pending"],["SCREENSHOT_VERIFIED","Screenshot Verified"],["REVIEW REQUIRED","Review Required"],["Successful","Successful"],["Rejected","Rejected"],["Cancelled","Cancelled"],["Expired","Expired"]])
+    + renderFilterBar([["","All Statuses"],["Pending","Pending"],["Pending Review","Pending Review"],["SCREENSHOT_VERIFIED","Screenshot Verified"],["REVIEW REQUIRED","Review Required"],["Successful","Successful"],["Rejected","Rejected"],["Cancelled","Cancelled"],["Expired","Expired"]])
     + renderBulkBar("PAYMENTS", ["APPROVE","REJECT","CANCEL","DELETE","PERM_DELETE","EXPORT"])
     + "<div class='vlist'>" + itemsHtml + "</div>"
     + renderPager(d.pagination) + "</div>";
@@ -1858,6 +1880,8 @@ async function openAiPaymentInspector(orderId){
   const ai = d.aiAnalysis || {};
   const ext = ai.extracted || {};
   const ts = ai.timestampComparison || {};
+  const matchedOrders = Array.from(new Set([].concat(p.duplicateScreenshotOrders || [], d.matchedScreenshotOrders || []).filter(Boolean)));
+  const hasDupShot = !!p.duplicateScreenshotWarning || matchedOrders.length > 0;
   let shotHtml = "<p class='muted'>No screenshot uploaded for this order.</p>";
   if(p.hasScreenshot){
     const sRes = await request("/admin/purchases/screenshot?orderId=" + encodeURIComponent(orderId) + "&format=json");
@@ -1877,7 +1901,16 @@ async function openAiPaymentInspector(orderId){
     return "<div class='item' style='padding:6px 9px'>[" + esc(a.created_at) + "] <b>" + esc(a.actor) + "</b> &rarr; " + esc(a.action) + (a.reason ? " (" + esc(a.reason) + ")" : "") + "</div>";
   }).join("") || "<div class='muted'>No audit entries.</div>";
 
+  const dupBanner = hasDupShot
+    ? "<div class='item' style='border-left:4px solid var(--danger);background:#2b1118;margin-bottom:10px'>"
+      + "<span class='badge badge-err'>DUPLICATE SCREENSHOT WARNING</span> "
+      + "<b>Identical image SHA-256 detected across multiple orders:</b> " + esc(matchedOrders.join(", ") || "earlier submission")
+      + "<div class='muted' style='margin-top:4px'>Check UTR / Transaction ID and your UPI/bank statement carefully before approving or rejecting manually.</div>"
+      + "</div>"
+    : "";
+
   openRecordModal("AI Payment Verification — " + p.orderId, ""
+    + dupBanner
     + "<div class='grid'>"
     + "<div class='item'><b>Customer / Device:</b> " + esc(p.customerRef || "-") + " / " + esc(p.deviceId) + "<br>"
     + "<b>Package:</b> " + esc(p.packageName) + " (" + fmtCurr(p.currency) + p.amount + ")<br>"
@@ -2273,7 +2306,7 @@ async function renderSubadminsPage(target){
   const logins = loginsRes.loginHistory || [];
   const keys = keysRes.keys || [];
   const overrides = ovRes.overrides || [];
-  const groupUrl = groupRes.whatsappGroupUrl || "https://chat.whatsapp.com/LuwhqlOricn7spjB7fPM6s?s=sh&p=a&iam=2";
+  const groupUrl = groupRes.whatsappGroupUrl || "https://chat.whatsapp.com/LuwhqlOricn7spjB7fPM6s?s=cl&p=a&iam=2";
   const serverDomain = domRes.serverDomain || "https://ultra-loader.ultraloader.workers.dev";
   const buyPageUrl = domRes.buyPageUrl || serverDomain;
   const ownerUpiId = domRes.ownerUpiId || "8116598478-2@ybl";
@@ -2359,12 +2392,18 @@ async function renderSubadminsPage(target){
       + (balReqs.map(function(r){
           const rid = esc(r.id);
           const isOpen = ["PENDING","PENDING_REVIEW","UNDER_REVIEW"].indexOf(r.status) >= 0;
+          const dupRefs = (r.matchedScreenshotRefs && r.matchedScreenshotRefs.length)
+            ? r.matchedScreenshotRefs
+            : String(r.duplicate_screenshot_refs || "").split(",").map(function(x){ return x.trim(); }).filter(Boolean);
+          const hasDupWarn = Number(r.duplicate_screenshot_warning) === 1 || !!r.duplicateScreenshotWarning || dupRefs.length > 0;
           return "<div class='item'>"
             + "<div class='item-top'>"
-            + "<div><b>@" + esc(r.username) + "</b> &mdash; <span class='badge'>" + rid + "</span> Amount: <b style='color:var(--green2)'>₹" + Number(r.amount || 0) + "</b> " + badgeFor(r.status) + "</div>"
+            + "<div><b>@" + esc(r.username) + "</b> &mdash; <span class='badge'>" + rid + "</span> Amount: <b style='color:var(--green2)'>₹" + Number(r.amount || 0) + "</b> " + badgeFor(r.status)
+            + (hasDupWarn ? " <span class='badge badge-err'>DUPLICATE IMAGE WARNING</span>" : "") + "</div>"
             + "<div class='muted'>" + esc((r.created_at || "").slice(0,19).replace("T"," ")) + "</div>"
             + "</div>"
             + "<div class='muted' style='margin-top:4px'>Method: <b>" + esc(r.payment_method) + "</b> | UTR / Ref: <b>" + esc(r.utr_ref || "None") + "</b> | Receiver: " + esc(r.recipient_upi) + " | Current Wallet: ₹" + Number(r.current_balance || 0) + "</div>"
+            + (hasDupWarn ? "<div class='msg' style='margin-top:4px;color:#ffd073'><b>Repeated Image Warning:</b> Identical screenshot SHA-256 matched: " + esc(dupRefs.join(", ") || "previous upload") + "</div>" : "")
             + (r.admin_note ? "<div class='muted' style='margin-top:4px'>Admin Note: " + esc(r.admin_note) + "</div>" : "")
             + "<div class='item-actions' style='margin-top:8px'>"
             + (r.screenshot_id ? "<button type='button' class='secondary' onclick=\\"viewScreenshotModal('" + esc(r.screenshot_id) + "','" + rid + "')\\">View Screenshot</button>" : "")
@@ -2513,7 +2552,14 @@ async function viewScreenshotModal(screenshotId, reqId){
   try{
     const d = await request("/admin/subadmins/balance-requests/screenshot?screenshotId=" + encodeURIComponent(screenshotId));
     const s = d.screenshot;
+    const dupBanner = s.duplicateScreenshotWarning
+      ? "<div class='item' style='border-left:4px solid var(--danger);background:#2b1118;margin-bottom:8px'>"
+        + "<span class='badge badge-err'>DUPLICATE SCREENSHOT WARNING</span> "
+        + "<b>Identical image file matched:</b> " + esc((s.matchedScreenshotRefs || []).join(", ") || "previous upload")
+        + "</div>"
+      : "";
     openRecordModal("Payment Screenshot — " + (reqId || s.requestId), ""
+      + dupBanner
       + "<div class='muted' style='margin-bottom:8px'>Type: " + esc(s.mimeType) + " | Size: " + fmtBytes(s.byteSize) + " | " + s.width + "x" + s.height + " | SHA256: " + esc(String(s.sha256Hash || "").slice(0,16)) + "...</div>"
       + "<div class='shot-stage'><img src='" + s.dataUrl + "' alt='Payment Screenshot' style='max-width:100%;height:auto;border-radius:8px'></div>"
       + "<div class='muted' style='margin-top:8px'>Screenshot verification is manual only — confirm funds in your bank/UPI app before approving.</div>");
@@ -2595,6 +2641,8 @@ async function saveAdminWaGroup(){
   try{
     const r = await request("/admin/settings/whatsapp-group", "POST", { whatsappGroupUrl: whatsappGroupUrl });
     if(!r.ok) throw Error(r.error || "Save failed");
+    signupCfg.whatsappGroupUrl = r.whatsappGroupUrl || whatsappGroupUrl;
+    updateWaLinks(signupCfg.whatsappGroupUrl);
     showToast("WhatsApp group link saved successfully!");
     if(msg) msg.textContent = "Saved.";
   }catch(e){
@@ -2903,12 +2951,19 @@ async function saveFlashConfig(){
 // ==========================================
 // SUB ADMIN SIGNUP MODAL (MULTI-STEP)
 // ==========================================
-let signupCfg = { upiId: "8116598478-2@ybl", whatsappGroupUrl: "https://chat.whatsapp.com/LuwhqlOricn7spjB7fPM6s?s=sh&p=a&iam=2", countries: [] };
+let signupCfg = { upiId: "8116598478-2@ybl", whatsappGroupUrl: "https://chat.whatsapp.com/LuwhqlOricn7spjB7fPM6s?s=cl&p=a&iam=2", countries: [] };
 let signupSessionId = "";
 let signupUsernameEdited = false;
 let signupResendTimer = null;
 let signupResendLeft = 0;
 let signupResultData = null;
+
+function updateWaLinks(url){
+  const targetUrl = url || signupCfg.whatsappGroupUrl || "https://chat.whatsapp.com/LuwhqlOricn7spjB7fPM6s?s=cl&p=a&iam=2";
+  document.querySelectorAll("a[data-wa-group-link='1']").forEach(function(el){
+    el.setAttribute("href", targetUrl);
+  });
+}
 
 async function ensurePublicConfig(){
   try{
@@ -2918,6 +2973,7 @@ async function ensurePublicConfig(){
       signupCfg = d;
       const lbl = $("pubUpiIdLabel");
       if(lbl && d.upiId) lbl.textContent = d.upiId;
+      updateWaLinks(d.whatsappGroupUrl);
     }
   }catch{}
 }
@@ -3148,7 +3204,7 @@ async function submitSignupComplete(){
 }
 
 function renderSignupSuccess(d){
-  const waUrl = d.whatsappGroupUrl || signupCfg.whatsappGroupUrl || "https://chat.whatsapp.com/LuwhqlOricn7spjB7fPM6s?s=sh&p=a&iam=2";
+  const waUrl = d.whatsappGroupUrl || signupCfg.whatsappGroupUrl || "https://chat.whatsapp.com/LuwhqlOricn7spjB7fPM6s?s=cl&p=a&iam=2";
   openRecordModal("Application Submitted — PENDING Approval", ""
     + "<div class='key-box'>"
     + "<div style='font-size:16px;font-weight:800;color:var(--green2)'>REGISTRATION COMPLETE (PENDING)</div>"
@@ -3207,7 +3263,7 @@ function toggleSubMode(){
 }
 
 async function refreshSubDashboard(){
-  await Promise.all([loadSubDashboard(), loadWallet(), loadSubKeys(), loadMyTx()]);
+  await Promise.all([ensurePublicConfig(), loadSubDashboard(), loadWallet(), loadSubKeys(), loadMyTx()]);
 }
 
 async function loadSubDashboard(){
@@ -3254,8 +3310,10 @@ function renderSubBalanceRequestsList(list){
   if(sum) sum.textContent = "Pending/Review: " + pend + " | Approved: " + app + " | Rejected: " + rej;
 
   box.innerHTML = list.map(function(r){
+    const dupWarn = Number(r.duplicate_screenshot_warning) === 1;
     return "<div class='item'>"
-      + "<div class='item-top'><div><b>₹" + Number(r.amount || 0) + "</b> &mdash; <span class='badge'>" + esc(r.id) + "</span> " + badgeFor(r.status) + "</div>"
+      + "<div class='item-top'><div><b>₹" + Number(r.amount || 0) + "</b> &mdash; <span class='badge'>" + esc(r.id) + "</span> " + badgeFor(r.status)
+      + (dupWarn ? " <span class='badge badge-warn'>DUPLICATE IMAGE WARNING</span>" : "") + "</div>"
       + "<div class='muted'>" + esc((r.created_at || "").slice(0,19).replace("T"," ")) + "</div></div>"
       + "<div class='muted' style='margin-top:4px'>Method: " + esc(r.payment_method) + (r.utr_ref ? " | UTR: " + esc(r.utr_ref) : "") + " | Receiver: " + esc(r.recipient_upi) + "</div>"
       + (r.admin_note ? "<div class='muted' style='margin-top:4px'>Admin Note: " + esc(r.admin_note) + "</div>" : "")
@@ -3330,7 +3388,10 @@ async function submitSubBalanceRequest(){
     const d = await r.json();
     if(!r.ok || !d.ok) throw Error(d.error || "Balance request failed");
     closeRecordModal();
-    showToast("Balance request submitted (" + d.balanceRequestId + "). Awaiting Main Admin review.");
+    showToast(
+      "Balance request submitted (" + d.balanceRequestId + "). "
+      + (d.duplicateScreenshotWarning ? "Repeated image warning attached; awaiting Main Admin review." : "Awaiting Main Admin review.")
+    );
     await loadSubBalanceRequests();
   }catch(e){
     if(msg) msg.textContent = e.message;

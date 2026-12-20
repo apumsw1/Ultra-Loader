@@ -402,6 +402,24 @@ class PackagePurchaseActivity : AppCompatActivity() {
         }
         packageSelectionSection.addView(payButton)
 
+        addSpace(packageSelectionSection, 10)
+
+        val joinWaSelectBtn = makeActionButton(
+            "JOIN WHATSAPP GROUP",
+            roundedBg(0xFF128C7E.toInt(), 12, 0xFF25D366.toInt(), 1),
+            white
+        ).apply {
+            contentDescription = "Join WhatsApp Group"
+            setCompoundDrawablesRelativeWithIntrinsicBounds(R.drawable.ic_whatsapp, 0, 0, 0)
+            compoundDrawablePadding = dp(8)
+            minHeight = dp(48)
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(48))
+            setOnClickListener {
+                ActivationManager.openWhatsAppGroup(this@PackagePurchaseActivity)
+            }
+        }
+        packageSelectionSection.addView(joinWaSelectBtn)
+
         root.addView(packageSelectionSection)
 
         // SECTION 2: ORDER STATUS & ADMIN VERIFICATION VIEW
@@ -509,6 +527,24 @@ class PackagePurchaseActivity : AppCompatActivity() {
         orderButtonsRow.addView(retryOrderButton)
         orderButtonsRow.addView(newPurchaseButton)
         orderStatusSection.addView(orderButtonsRow)
+
+        addSpace(orderStatusSection, 10)
+
+        val joinWaOrderBtn = makeActionButton(
+            "JOIN WHATSAPP GROUP",
+            roundedBg(0xFF128C7E.toInt(), 10, 0xFF25D366.toInt(), 1),
+            white
+        ).apply {
+            contentDescription = "Join WhatsApp Group"
+            setCompoundDrawablesRelativeWithIntrinsicBounds(R.drawable.ic_whatsapp, 0, 0, 0)
+            compoundDrawablePadding = dp(8)
+            minHeight = dp(48)
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(48))
+            setOnClickListener {
+                ActivationManager.openWhatsAppGroup(this@PackagePurchaseActivity)
+            }
+        }
+        orderStatusSection.addView(joinWaOrderBtn)
 
         root.addView(orderStatusSection)
 
