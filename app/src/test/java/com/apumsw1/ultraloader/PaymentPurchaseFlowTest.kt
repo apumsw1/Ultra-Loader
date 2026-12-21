@@ -129,11 +129,49 @@ class PaymentPurchaseFlowTest {
 
         val validNotif = UpiPaymentHelper.classifyUpiTextSignal(
             pkg = PaymentPurchaseSupport.PACKAGE_PHONEPE,
-            rawText = "Payment successful of ₹200 to Ultra Loader. UTR: 432198765432"
+            rawText = "Payment successful of ₹200. UTR: 432198765432"
         )
         assertNotNull(validNotif)
         assertEquals(PaymentPurchaseSupport.SIGNAL_DETECTED_SUCCESS, validNotif!!.first)
         assertEquals("432198765432", validNotif.third)
+    }
+
+    @Test
+    fun packageCatalogHandlesUnconfiguredUpiWithoutHardcodedFallback() {
+        val unconfiguredRaw = """
+            {
+              "ok": true,
+              "version": 2,
+              "updatedAt": "2026-12-20T00:00:00Z",
+              "upiConfigured": false,
+              "upiId": "",
+              "payeeName": "",
+              "upiVerificationStatus": "UNCONFIGURED",
+              "packages": []
+            }
+        """.trimIndent()
+        val uncfg = UpiPaymentHelper.parsePackageCatalogJson(unconfiguredRaw)!!
+        assertFalse(uncfg.upiConfigured)
+        assertEquals("", uncfg.upiId)
+        assertEquals("UNCONFIGURED", uncfg.upiVerificationStatus)
+
+        val configuredRaw = """
+            {
+              "ok": true,
+              "version": 3,
+              "updatedAt": "2026-12-20T00:05:00Z",
+              "upiConfigured": true,
+              "upiId": "merchant@okicici",
+              "payeeName": "Verified Store",
+              "upiVerificationStatus": "VERIFIED",
+              "packages": []
+            }
+        """.trimIndent()
+        val cfg = UpiPaymentHelper.parsePackageCatalogJson(configuredRaw)!!
+        assertTrue(cfg.upiConfigured)
+        assertEquals("merchant@okicici", cfg.upiId)
+        assertEquals("Verified Store", cfg.payeeName)
+        assertEquals("VERIFIED", cfg.upiVerificationStatus)
     }
 
     @Test
@@ -169,13 +207,17 @@ class PaymentPurchaseFlowTest {
         val pendingJson = """
             {
               "orderId": "ORD-TEST1",
+              "paymentTrackingId": "ULTX-99887766",
+              "trackingStatus": "PENDING_PROVIDER_CONFIRMATION",
               "packageId": "plan_7d",
               "packageName": "7 Days",
               "durationDays": 7,
               "amount": 200,
               "currency": "INR",
               "paymentMethod": "GPAY",
-              "recipientUpi": "9339310095@ybl",
+              "recipientUpi": "merchant@okicici",
+              "recipientName": "Verified Store",
+              "uniqueRemark": "ULORDER-AB12CD34",
               "paymentStatus": "Pending",
               "activationStatus": "Pending",
               "clientSignal": "DETECTED_SUCCESS",
@@ -188,19 +230,25 @@ class PaymentPurchaseFlowTest {
 
         val pendingOrder = UpiPaymentHelper.parseOrderStatusJson(pendingJson)!!
         assertEquals("Pending", pendingOrder.paymentStatus)
+        assertEquals("ULTX-99887766", pendingOrder.paymentTrackingId)
+        assertEquals("PENDING_PROVIDER_CONFIRMATION", pendingOrder.trackingStatus)
+        assertEquals("ULORDER-AB12CD34", pendingOrder.uniqueRemark)
+        assertEquals("Verified Store", pendingOrder.recipientName)
         assertFalse(pendingOrder.bankVerified)
         assertNull(pendingOrder.activationKey)
 
         val confirmedJson = """
             {
               "orderId": "ORD-TEST1",
+              "paymentTrackingId": "ULTX-99887766",
+              "trackingStatus": "ACTIVATION_KEY_GENERATED",
               "packageId": "plan_7d",
               "packageName": "7 Days",
               "durationDays": 7,
               "amount": 200,
               "currency": "INR",
               "paymentMethod": "GPAY",
-              "recipientUpi": "9339310095@ybl",
+              "recipientUpi": "merchant@okicici",
               "paymentStatus": "Successful",
               "activationStatus": "Pending",
               "clientSignal": "DETECTED_SUCCESS",
@@ -213,6 +261,7 @@ class PaymentPurchaseFlowTest {
 
         val confirmedOrder = UpiPaymentHelper.parseOrderStatusJson(confirmedJson)!!
         assertEquals("Successful", confirmedOrder.paymentStatus)
+        assertEquals("ACTIVATION_KEY_GENERATED", confirmedOrder.trackingStatus)
         assertTrue(confirmedOrder.adminConfirmed)
         assertEquals("UL-CONFIRMEDKEY123", confirmedOrder.activationKey)
 

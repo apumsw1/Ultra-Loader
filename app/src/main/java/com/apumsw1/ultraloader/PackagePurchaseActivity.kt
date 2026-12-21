@@ -57,6 +57,10 @@ class PackagePurchaseActivity : AppCompatActivity() {
 
     private var packages: List<StorePackage> = emptyList()
     private var currentVersion: Int = 0
+    private var activeUpiConfigured: Boolean = false
+    private var activeUpiId: String = ""
+    private var activePayeeName: String = ""
+    private var activeUpiVerificationStatus: String = "UNCONFIGURED"
     private var selectedPackageId: String? = null
     private var selectedMethod: String = PaymentPurchaseSupport.METHOD_PHONEPE
 
@@ -64,12 +68,14 @@ class PackagePurchaseActivity : AppCompatActivity() {
     private var currentOrder: PaymentOrderSnapshot? = null
     private var pendingSignalReportedForReturn = false
 
+    private lateinit var upiSubtitleText: TextView
     private lateinit var connectivityBanner: TextView
     private lateinit var syncBadge: TextView
     private lateinit var packageSelectionSection: LinearLayout
     private lateinit var packagesContainer: LinearLayout
     private lateinit var phonePeButton: TextView
     private lateinit var gpayButton: TextView
+    private lateinit var upiPayeeNoticeText: TextView
     private lateinit var payButton: TextView
     private lateinit var refreshPackagesButton: TextView
 
@@ -285,14 +291,8 @@ class PackagePurchaseActivity : AppCompatActivity() {
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         }
         titleCol.addView(makeText("BUY ACTIVATION KEY", 17f, white, bold = true))
-        titleCol.addView(
-            makeText(
-                "UPI Payee: ${PaymentPurchaseSupport.OWNER_UPI_ID}",
-                12f,
-                cyan,
-                bold = true
-            )
-        )
+        upiSubtitleText = makeText("Syncing active UPI configuration...", 12f, cyan, bold = true)
+        titleCol.addView(upiSubtitleText)
 
         topBar.addView(backBtn)
         topBar.addView(titleCol)
@@ -386,13 +386,12 @@ class PackagePurchaseActivity : AppCompatActivity() {
 
         addSpace(packageSelectionSection, 10)
 
-        packageSelectionSection.addView(
-            makeText(
-                "Payments go directly to ${PaymentPurchaseSupport.OWNER_UPI_ID}. After returning from PhonePe/Google Pay, Main Admin confirms payment receipt before issuing your Activation Key.",
-                11.5f,
-                muted
-            )
+        upiPayeeNoticeText = makeText(
+            "Checking server UPI configuration. Payments include a Unique Remark and require verified settlement or Main Admin confirmation before issuing your Activation Key.",
+            11.5f,
+            muted
         )
+        packageSelectionSection.addView(upiPayeeNoticeText)
 
         addSpace(packageSelectionSection, 14)
 
@@ -621,11 +620,12 @@ class PackagePurchaseActivity : AppCompatActivity() {
 
     private fun updatePayButtonState() {
         val chosenPkg = packages.firstOrNull { it.id == selectedPackageId }
-        val enabled = isOnline && chosenPkg != null
+        val enabled = isOnline && activeUpiConfigured && activeUpiId.isNotBlank() && chosenPkg != null
         payButton.isEnabled = enabled
         payButton.alpha = if (enabled) 1f else 0.45f
         payButton.text = when {
             !isOnline -> "OFFLINE — CHECKOUT DISABLED"
+            !activeUpiConfigured || activeUpiId.isBlank() -> "UPI NOT CONFIGURED BY ADMIN"
             chosenPkg == null -> "SELECT A PACKAGE TO CONTINUE"
             else -> "PAY ${chosenPkg.currencySymbol()}${chosenPkg.price} VIA ${if (selectedMethod == PaymentPurchaseSupport.METHOD_PHONEPE) "PHONEPE" else "GOOGLE PAY"}"
         }
@@ -719,7 +719,23 @@ class PackagePurchaseActivity : AppCompatActivity() {
                 }
                 val versionChanged = parsed.version != currentVersion
                 currentVersion = parsed.version
+                activeUpiConfigured = parsed.upiConfigured
+                activeUpiId = parsed.upiId
+                activePayeeName = parsed.payeeName
+                activeUpiVerificationStatus = parsed.upiVerificationStatus
                 packages = parsed.packages
+                if (activeUpiConfigured && activeUpiId.isNotBlank()) {
+                    val nameHint = if (activePayeeName.isNotBlank()) " ($activePayeeName)" else " (UPI Name Verification Unavailable)"
+                    upiSubtitleText.text = "UPI Payee: $activeUpiId$nameHint"
+                    upiSubtitleText.setTextColor(cyan)
+                    upiPayeeNoticeText.text =
+                        "Payments go directly to $activeUpiId$nameHint. Include the generated Unique Remark in your UPI note; settled payments or Main Admin confirmation issue your Activation Key."
+                } else {
+                    upiSubtitleText.text = "UPI Receiver Not Configured"
+                    upiSubtitleText.setTextColor(amber)
+                    upiPayeeNoticeText.text =
+                        "Receiver UPI ID is not configured on the server right now. Contact support or check back later."
+                }
                 syncBadge.text = "Synced live v${parsed.version} • ${parsed.packages.size} active package(s)"
                 if (versionChanged || packagesContainer.childCount == 0) {
                     renderPackages()
@@ -848,10 +864,17 @@ class PackagePurchaseActivity : AppCompatActivity() {
     private fun renderOrderStatus(order: PaymentOrderSnapshot) {
         val sym = if (order.currency.equals("USD", ignoreCase = true)) "$" else "₹"
         orderSummaryText.text = buildString {
+            if (order.paymentTrackingId.isNotBlank()) {
+                appendLine("Payment Tracking ID: ${order.paymentTrackingId}")
+            }
             appendLine("Order ID: ${order.orderId}")
             appendLine("Package: ${order.packageName} (${order.durationDays} days)")
             appendLine("Amount: $sym${order.amount} ${order.currency}")
-            appendLine("Method: ${order.paymentMethod} → ${order.recipientUpi}")
+            if (order.uniqueRemark.isNotBlank()) {
+                appendLine("Unique Payment Remark: ${order.uniqueRemark}")
+            }
+            val recvNameLabel = if (order.recipientName.isNotBlank()) order.recipientName else "UPI NAME VERIFICATION UNAVAILABLE"
+            appendLine("Method: ${order.paymentMethod} → ${order.recipientUpi} ($recvNameLabel)")
             if (order.upiTxnRef.isNotBlank()) {
                 appendLine("Ref/UTR: ${order.upiTxnRef}")
             }

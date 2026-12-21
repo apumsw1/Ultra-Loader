@@ -1,9 +1,10 @@
-export const OWNER_UPI_ID = "8116598478-2@ybl";
+export const UPI_HANDLE_REGEX = /^[a-zA-Z0-9._-]{2,}@[a-zA-Z0-9.-]{2,}$/;
 export const MAX_SCREENSHOT_BYTES = 1536 * 1024; // 1.5 MB full resolution
 export const MIN_SCREENSHOT_BYTES = 32;
 export const MIN_SCREENSHOT_DIM = 150;
 export const MAX_SCREENSHOT_DIM = 6000;
-export const ORDER_WINDOW_MS = 10 * 60 * 1000; // 10 min configurable window
+export const ORDER_WINDOW_MS = 5 * 60 * 1000; // Strict 5-minute payment window
+export const DEFAULT_SCREENSHOT_RETENTION_DAYS = 60;
 export const DEFAULT_TIME_TOLERANCE_SEC = 120; // 2 min past clock skew tolerance
 export const DEFAULT_AI_CONFIDENCE_THRESHOLD = 75;
 export const DEFAULT_WORKERS_AI_VISION_MODEL = "@cf/moondream/moondream3.1-9B-A2B";
@@ -22,6 +23,31 @@ const EDITING_TOOLS_REGEX = /\b(adobe\s*photoshop|photoshop|gimp|canva|picsart|p
 const AI_GEN_REGEX = /\b(stable\s*diffusion|midjourney|dall[\s\-]?e|comfyui|automatic1111|firefly|nightcafe|novelai|generated\s+by\s+ai|ai[\s\-]?generated|synthetic\s+image|c2pa|dreamstudio|leonardo\.ai)\b/i;
 
 export const cleanStr = (v, max = 500) => String(v ?? "").trim().slice(0, max);
+
+export function isValidUpiId(raw) {
+  const s = cleanStr(raw, 120);
+  if (!s || /\s/.test(s)) return false;
+  return UPI_HANDLE_REGEX.test(s);
+}
+
+export function normalizeRemark(raw) {
+  return String(raw ?? "")
+    .trim()
+    .toUpperCase()
+    .replace(/\s+/g, "")
+    .slice(0, 64);
+}
+
+export function generateUniquePaymentRemark() {
+  const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+  const bytes = new Uint8Array(8);
+  crypto.getRandomValues(bytes);
+  let suffix = "";
+  for (let i = 0; i < bytes.length; i++) {
+    suffix += alphabet[bytes[i] % alphabet.length];
+  }
+  return `ULORDER-${suffix}`;
+}
 
 export function normalizeUtr(raw) {
   return String(raw ?? "")
@@ -416,9 +442,9 @@ function parseNumericAmount(val) {
   return NaN;
 }
 
-export function parseUpiReceiptText(rawText, structured = {}, orderId = "", expectedUpi = OWNER_UPI_ID) {
+export function parseUpiReceiptText(rawText, structured = {}, orderId = "", expectedUpi = "") {
   const text = String(rawText || "");
-  const expectedUpiLower = cleanStr(expectedUpi || OWNER_UPI_ID, 120).toLowerCase();
+  const expectedUpiLower = cleanStr(expectedUpi || "", 120).toLowerCase();
   const expectedPhonePrefix = expectedUpiLower.split("@")[0].replace(/[^a-z0-9]/gi, "");
 
   let status = cleanStr(structured.status || "", 40).toUpperCase();
@@ -462,19 +488,42 @@ export function parseUpiReceiptText(rawText, structured = {}, orderId = "", expe
   const extractedReceiverMatch = rawStructuredReceiver.match(/[a-zA-Z0-9._-]{2,}@[a-zA-Z0-9.-]{2,}/);
   const receiverUpi = extractedReceiverMatch
     ? extractedReceiverMatch[0].toLowerCase()
-    : (normalizedUpis.includes(expectedUpiLower) ? expectedUpiLower : (normalizedUpis[0] || ""));
+    : (expectedUpiLower && normalizedUpis.includes(expectedUpiLower) ? expectedUpiLower : (normalizedUpis[0] || ""));
   const receiverName = cleanStr(
     structured.receiverName || (!extractedReceiverMatch ? (structured.receiverUpi || structured.receiver || "") : ""),
     160
   );
 
-  const payerInfo = cleanStr(structured.payerInfo || structured.payer || "", 160);
+  const payerName = cleanStr(structured.payerName || structured.payerInfo || structured.payer || "", 160);
+  const payerInfo = payerName;
 
-  let txnRef = normalizeUtr(
-    cleanStr(structured.txnRef || structured.upiTxnRef || structured.utr || structured.transactionId || "", 80)
-  );
   const normOrderId = normalizeUtr(orderId);
-  if ((normOrderId && txnRef === normOrderId) || (expectedPhonePrefix && txnRef.toLowerCase() === expectedPhonePrefix)) txnRef = "";
+  const cleanTxnCandidate = (rawVal) => {
+    const n = normalizeUtr(rawVal);
+    if (!n || n.length < 8) return "";
+    if (normOrderId && n === normOrderId) return "";
+    if (/^ULORDER[A-Z0-9]+$/.test(n)) return "";
+    if (expectedPhonePrefix && n.toLowerCase() === expectedPhonePrefix) return "";
+    return n;
+  };
+
+  let utr = cleanTxnCandidate(structured.utr || "");
+  let transactionId = cleanTxnCandidate(structured.transactionId || "");
+  let txnRef = cleanTxnCandidate(structured.txnRef || structured.upiTxnRef || "");
+
+  if (!utr) {
+    const explicitUtr = text.match(/(?:utr|upi\s*ref(?:erence)?\s*(?:no\.?|id)?)\s*[:\-]?\s*([0-9]{4}[\s\-]?[0-9]{4}[\s\-]?[0-9]{4}|[0-9]{12,16})(?=\s|$|[^0-9])/i)
+      || text.match(/\b([0-9]{4}[\s\-]+[0-9]{4}[\s\-]+[0-9]{4})\b/)
+      || text.match(/\b([0-9]{12})\b/);
+    utr = cleanTxnCandidate(explicitUtr?.[1] || "");
+  }
+
+  if (!transactionId) {
+    const explicitTxn = text.match(/(?:upi\s*transaction\s*id|transaction\s*id|txn\s*(?:id|ref)|ref(?:erence)?\s*(?:no\.?|id|#))\s*[:\-]?\s*([A-Za-z0-9][A-Za-z0-9\-_.:/ ]{6,34}[A-Za-z0-9])/i)
+      || text.match(/\b([T][0-9]{12,28})\b/);
+    transactionId = cleanTxnCandidate(explicitTxn?.[1] || "");
+  }
+
   if (!txnRef) {
     const labeledTokenUtr = text.match(/(?:utr|upi\s*(?:transaction\s*)?(?:ref(?:erence)?|id)|transaction\s*id|txn\s*(?:id|ref)|ref(?:erence)?\s*(?:no\.?|id|#))\s*[:\-]?\s*([A-Za-z0-9][A-Za-z0-9\-_.:/]{6,34}[A-Za-z0-9])/i);
     const spacedDigitsUtr = text.match(/\b([0-9]{4}[\s\-]+[0-9]{4}[\s\-]+[0-9]{4})\b/);
@@ -482,17 +531,39 @@ export function parseUpiReceiptText(rawText, structured = {}, orderId = "", expe
     const phonePeTxn = text.match(/\b([T][0-9]{12,28})\b/);
     const plainDigitsUtr = text.match(/\b([0-9]{12})\b/);
     const candidate = [
+      utr,
+      transactionId,
       labeledTokenUtr?.[1],
       spacedDigitsUtr?.[1],
       labeledSpacedUtr?.[1],
       phonePeTxn?.[1],
       plainDigitsUtr?.[1]
     ]
-      .map(v => normalizeUtr(v))
-      .find(v => v.length >= 8 && (!normOrderId || v !== normOrderId) && (!expectedPhonePrefix || v.toLowerCase() !== expectedPhonePrefix));
+      .map(cleanTxnCandidate)
+      .find(Boolean);
     if (candidate) {
       txnRef = candidate;
     }
+  }
+  if (!utr && /^[0-9]{12}$/.test(txnRef)) utr = txnRef;
+  if (!transactionId && txnRef) transactionId = txnRef;
+  if (!txnRef) txnRef = utr || transactionId;
+
+  const remarkRegexMatch = text.match(/\b(ULORDER[-_ ]?[A-Z0-9]{4,20})\b/i);
+  const labeledRemarkMatch = text.match(/(?:remark|note|comment|description|message|payment\s*note|upi\s*remark)\s*[:\-]\s*([^\n\r,;]{3,64})/i);
+  const paymentRemark = cleanStr(
+    structured.paymentRemark || structured.remark || structured.note || structured.comment || remarkRegexMatch?.[1] || labeledRemarkMatch?.[1] || "",
+    80
+  );
+
+  let paymentApp = cleanStr(structured.paymentApp || structured.app || "", 60);
+  if (!paymentApp) {
+    if (/\bphonepe\b/i.test(text)) paymentApp = "PhonePe";
+    else if (/\b(google\s*pay|gpay)\b/i.test(text)) paymentApp = "Google Pay";
+    else if (/\bpaytm\b/i.test(text)) paymentApp = "Paytm";
+    else if (/\bbhim\b/i.test(text)) paymentApp = "BHIM";
+    else if (/\bamazon\s*pay\b/i.test(text)) paymentApp = "Amazon Pay";
+    else if (/\bcred\b/i.test(text)) paymentApp = "CRED";
   }
 
   const parsedTime = parsePaymentTimestampFromStrings(
@@ -528,7 +599,12 @@ export function parseUpiReceiptText(rawText, structured = {}, orderId = "", expe
     receiverName,
     normalizedUpis,
     payerInfo,
+    payerName,
+    transactionId,
+    utr,
     txnRef,
+    paymentRemark,
+    paymentApp,
     parsedTime,
     assessment,
     genuine: !genuineExplicitFalse && !aiGenerated && !edited && !suspicious && !unrelated,
@@ -554,9 +630,15 @@ const GEMINI_RECEIPT_SCHEMA = {
   properties: {
     status: { type: "string", description: "Payment status: SUCCESS, FAILED, PENDING, or UNKNOWN" },
     amount: { type: "number", description: "Numeric transaction amount paid, or 0 if unreadable" },
-    receiverUpi: { type: "string", description: "Receiver UPI ID handle visible on receipt (e.g. name@ybl)" },
+    receiverUpi: { type: "string", description: "Receiver UPI ID handle visible on receipt (e.g. name@bank)" },
+    receiverName: { type: "string", description: "Receiver / merchant display name visible on receipt" },
+    payerName: { type: "string", description: "Sender / payer name, bank, or UPI handle if visible" },
     payerInfo: { type: "string", description: "Payer name, bank, or UPI handle if visible" },
-    txnRef: { type: "string", description: "UPI Transaction ID or 12-digit UTR reference number" },
+    transactionId: { type: "string", description: "UPI Transaction ID visible on receipt" },
+    utr: { type: "string", description: "12-digit UTR / Bank reference number visible on receipt" },
+    txnRef: { type: "string", description: "Primary UPI Transaction ID or 12-digit UTR reference number" },
+    paymentRemark: { type: "string", description: "Payment remark, note, message, or ULORDER code visible on receipt" },
+    paymentApp: { type: "string", description: "UPI app used (PhonePe, Google Pay, Paytm, BHIM, etc.)" },
     paymentDate: { type: "string", description: "Transaction date visible on receipt" },
     paymentTime: { type: "string", description: "Transaction time visible on receipt" },
     confidence: { type: "number", description: "OCR & authenticity confidence score from 0 to 100" },
@@ -1089,7 +1171,9 @@ export async function analyzeScreenshotEvidence({ env, order, bytes, imageInfo, 
   let rawText = "";
   let structured = {};
   const forensics = analyzeImageForensics(bytes, imageInfo);
-  const expectedUpi = cleanStr(order?.recipient_upi || OWNER_UPI_ID, 120) || OWNER_UPI_ID;
+  const expectedUpi = cleanStr(order?.recipient_upi || "", 120);
+  const expectedAmount = Number(order?.expected_amount || order?.amount || 0);
+  const expectedRemark = cleanStr(order?.unique_remark || "", 80);
 
   if (typeof env?.SCREENSHOT_ANALYZER === "function") {
     analyzerSource = "CUSTOM_ANALYZER";
@@ -1106,17 +1190,21 @@ export async function analyzeScreenshotEvidence({ env, order, bytes, imageInfo, 
     const resolvedWorkers = resolveWorkersAiVisionModel(env, workersAiModel);
     const prompt = [
       "Analyze this UPI payment screenshot strictly for OCR extraction and authenticity verification.",
-      `Expected receiver UPI ID is ${expectedUpi}; expected order amount is ${order.currency} ${order.amount}.`,
+      `Expected receiver UPI ID is ${expectedUpi || "UNKNOWN"}; expected order amount is ${order.currency} ${expectedAmount}${expectedRemark ? `; expected unique payment remark is ${expectedRemark}` : ""}.`,
       "Inspect and extract:",
       "- status: SUCCESS, FAILED, PENDING, or UNKNOWN",
       "- amount: numeric payment amount paid (or 0 if unreadable/unrelated)",
-      "- txnRef: UPI transaction reference / 12-digit UTR number",
+      "- transactionId: UPI Transaction ID",
+      "- utr: 12-digit UTR / bank reference number",
+      "- txnRef: primary UPI Transaction ID or UTR reference number",
+      "- paymentRemark: UPI payment remark, note, message, or ULORDER code when visible",
+      "- paymentApp: UPI app name (PhonePe, Google Pay, Paytm, BHIM, etc.)",
       "- paymentDate and paymentTime: exact transaction date and time when visible",
-      "- payerInfo (sender name/UPI/bank when visible), receiverUpi, receiverName",
+      "- payerName, payerInfo, receiverUpi, receiverName",
       "- assessment: GENUINE, SUSPICIOUS, INCOMPLETE, UNREADABLE, UNRELATED, or FORGED",
       "- genuine (boolean), suspicious (boolean), incomplete (boolean), unreadable (boolean), unrelated (boolean)",
       "- aiGenerated, edited, fontAnomaly, misalignedText, blurry (booleans), confidence (0-100), indicators (array of short reasons), rawText (verbatim text).",
-      "Return ONLY valid JSON with keys: {status, amount, receiverUpi, receiverName, payerInfo, txnRef, paymentDate, paymentTime, assessment, genuine, suspicious, incomplete, unreadable, unrelated, confidence, aiGenerated, edited, fontAnomaly, misalignedText, blurry, indicators, rawText}."
+      "Return ONLY valid JSON with keys: {status, amount, receiverUpi, receiverName, payerName, payerInfo, transactionId, utr, txnRef, paymentRemark, paymentApp, paymentDate, paymentTime, assessment, genuine, suspicious, incomplete, unreadable, unrelated, confidence, aiGenerated, edited, fontAnomaly, misalignedText, blurry, indicators, rawText}."
     ].join("\n");
     const imgB64 = (geminiApiKey || hasWorkersAi) ? bytesToBase64(bytes) : "";
 
@@ -1359,8 +1447,8 @@ export function evaluateVerificationChecks({
     }
   }
 
-  // 2. Amount check
-  const expectedAmount = Number(order.amount);
+  // 2. Amount check (exact package amount equality)
+  const expectedAmount = Number(order?.expected_amount || order?.amount || 0);
   const exactMatch = parsed.amountCandidates.some(v => Math.abs(v - expectedAmount) <= 0.01);
   if (!Number.isFinite(parsed.detectedAmount) || !exactMatch) {
     if (Number.isFinite(parsed.detectedAmount)) hardRejection = true;
@@ -1368,25 +1456,57 @@ export function evaluateVerificationChecks({
   }
 
   // 3. Receiver UPI / recipient details check
-  const expectedUpi = cleanStr(order?.recipient_upi || OWNER_UPI_ID, 120) || OWNER_UPI_ID;
-  const ownerLower = expectedUpi.toLowerCase();
-  const ownerLocal = ownerLower.split("@")[0].replace(/[^a-z0-9]/gi, "");
-  const ownerTail = ownerLocal.slice(-4);
-  const conflictingUpi = parsed.receiverUpi && parsed.receiverUpi !== ownerLower;
-  if (conflictingUpi) {
-    hardRejection = true;
-    reasons.push(`Receiver UPI mismatch: expected ${expectedUpi}, detected ${parsed.receiverUpi}.`);
-  } else if (!parsed.receiverUpi) {
-    const recCorpus = `${parsed.receiverName || ""} ${parsed.rawText || ""}`.toLowerCase();
-    const hasExpectedRecipientCue = recCorpus.includes("ultra loader")
-      || (ownerLocal.length >= 4 && recCorpus.includes(ownerLocal))
-      || (ownerTail.length === 4 && new RegExp(`(?:x{2,}|\\*{2,}|•{2,})${ownerTail}\\b`, "i").test(recCorpus));
-    if (!hasExpectedRecipientCue) {
-      reasons.push(`Receiver UPI ID / recipient details could not be verified on screenshot (expected ${expectedUpi}).`);
+  const expectedUpi = cleanStr(order?.recipient_upi || "", 120);
+  if (!expectedUpi) {
+    reasons.push("Expected receiver UPI ID is missing from order configuration.");
+  } else {
+    const ownerLower = expectedUpi.toLowerCase();
+    const ownerLocal = ownerLower.split("@")[0].replace(/[^a-z0-9]/gi, "");
+    const ownerTail = ownerLocal.slice(-4);
+    const expectedReceiverName = cleanStr(order?.recipient_name || "", 120).toLowerCase();
+    const conflictingUpi = parsed.receiverUpi && parsed.receiverUpi !== ownerLower;
+    if (conflictingUpi) {
+      hardRejection = true;
+      reasons.push(`Receiver UPI mismatch: expected ${expectedUpi}, detected ${parsed.receiverUpi}.`);
+    } else if (!parsed.receiverUpi) {
+      const recCorpus = `${parsed.receiverName || ""} ${parsed.rawText || ""}`.toLowerCase();
+      const hasExpectedRecipientCue = (expectedReceiverName && expectedReceiverName.length >= 3 && recCorpus.includes(expectedReceiverName))
+        || (ownerLocal.length >= 4 && recCorpus.includes(ownerLocal))
+        || (ownerTail.length === 4 && new RegExp(`(?:x{2,}|\\*{2,}|•{2,})${ownerTail}\\b`, "i").test(recCorpus));
+      if (!hasExpectedRecipientCue) {
+        reasons.push(`Receiver UPI ID / recipient details could not be verified on screenshot (expected ${expectedUpi}).`);
+      }
     }
   }
 
-  // 4. Transaction ID / UTR check
+  // 4. Unique Order Remark check (when present on order)
+  const expectedRemarkNorm = normalizeRemark(order?.unique_remark || "");
+  if (expectedRemarkNorm) {
+    const parsedRemarkNorm = normalizeRemark(parsed.paymentRemark || "");
+    const rawNorm = normalizeRemark(parsed.rawText || "");
+    const remarkFoundInRaw = rawNorm.includes(expectedRemarkNorm);
+    const otherRemarkMatch = `${parsed.paymentRemark || ""} ${parsed.rawText || ""}`.toUpperCase().match(/\bULORDER[-_ ]?[A-Z0-9]{4,20}\b/);
+    const otherRemarkNorm = otherRemarkMatch ? normalizeRemark(otherRemarkMatch[0]) : "";
+    if (otherRemarkNorm && otherRemarkNorm !== expectedRemarkNorm) {
+      hardRejection = true;
+      reasons.push(`Payment remark mismatch: expected ${order.unique_remark}, detected ${otherRemarkMatch[0]}.`);
+    } else if (parsedRemarkNorm && parsedRemarkNorm !== expectedRemarkNorm && !remarkFoundInRaw) {
+      if (parsedRemarkNorm.startsWith("ULORDER")) {
+        hardRejection = true;
+        reasons.push(`Payment remark mismatch: expected ${order.unique_remark}, detected ${parsed.paymentRemark}.`);
+      } else {
+        reasons.push(`Payment remark (${parsed.paymentRemark}) does not match expected order remark (${order.unique_remark}). Manual review required.`);
+      }
+    } else if (!parsedRemarkNorm && !remarkFoundInRaw) {
+      // Many UPI apps omit the tn= note/remark on shareable payment confirmation screens;
+      // only reject/flag if a DIFFERENT remark was detected on the screenshot.
+      parsed.remarkMatched = false;
+    } else {
+      parsed.remarkMatched = true;
+    }
+  }
+
+  // 5. Transaction ID / UTR check
   if (!parsed.txnRef || parsed.txnRef.length < 8 || parsed.txnRef === order.id) {
     reasons.push("Missing or unclear UPI Transaction ID / UTR (requires >= 8 alphanumeric characters).");
   }
@@ -1451,13 +1571,13 @@ export function evaluateVerificationChecks({
     return {
       approved: true,
       hardRejection: false,
-      resultCode: "SCREENSHOT_VERIFIED",
+      resultCode: "SCREENSHOT_MATCHED",
       verificationConfidence: Math.round(confidence),
       manipulationScore,
       timestampComparison,
       aiAnalysis: { analyzerSource, analyzerDiagnostic, forensics, manipIndicators, extracted: parsed, confidence: Math.round(confidence) },
       reasons: [
-        `AI screenshot verification passed (${Math.round(confidence)}% confidence; Status, Amount, UTR, Timestamp & Image Forensics). Note: Screenshot verification is not independent bank confirmation.`
+        `Screenshot fields matched (${Math.round(confidence)}% confidence; Status, Amount, Receiver UPI, Unique Remark, UTR, Timestamp & Forensics). Awaiting verified provider confirmation or Main Admin approval before key issuance.`
       ]
     };
   }

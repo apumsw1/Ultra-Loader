@@ -145,15 +145,15 @@ button:disabled{opacity:.55;cursor:not-allowed}
     <a id="loginJoinWaBtn" data-wa-group-link="1" class="btn wa-btn" href="https://chat.whatsapp.com/LuwhqlOricn7spjB7fPM6s?s=cl&p=a&iam=2" target="_blank" rel="noopener"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12.04 2C6.58 2 2.13 6.45 2.13 11.91c0 1.75.46 3.46 1.33 4.97L2 22l5.25-1.38a9.87 9.87 0 0 0 4.79 1.23h.01c5.46 0 9.91-4.45 9.91-9.91 0-2.65-1.03-5.14-2.9-7.01A9.84 9.84 0 0 0 12.04 2m5.81 14.08c-.25.7-1.45 1.34-2.01 1.41-.51.07-1.15.1-1.85-.12-.43-.14-.98-.32-1.69-.63-2.97-1.28-4.91-4.29-5.06-4.49-.15-.2-1.21-1.61-1.21-3.07 0-1.46.77-2.18 1.04-2.48.27-.3.59-.38.79-.38.2 0 .4 0 .57.01.18.01.43-.07.67.51.25.6.84 2.07.92 2.22.07.15.12.33.02.53-.1.2-.15.33-.3.5-.15.17-.31.38-.45.51-.15.15-.3.31-.13.61.18.3.78 1.29 1.68 2.09 1.15 1.03 2.13 1.35 2.43 1.5.3.15.47.12.64-.07.17-.2.74-.86.94-1.16.2-.3.4-.25.67-.15.27.1 1.72.81 2.01.96.3.15.49.22.56.34.07.13.07.72-.18 1.42Z"/></svg> Join WhatsApp Group</a>
   </section>
 
-  <!-- 2. EXISTING ACTIVATION KEY SECTION + PUBLIC BUY WORKFLOW -->
+  <!-- 2. UNIFIED ACTIVATION KEY & PAYMENT TRACKING CENTER -->
   <section id="activationSection" class="panel">
-    <h2>Activation Key Center</h2>
-    <p class="muted">Verify an existing activation key status or buy a new key below.</p>
+    <h2>Activation Key &amp; Payment Status Center</h2>
+    <p class="muted">Enter your Activation Key (<code>UL-...</code>) or Payment Tracking ID (<code>ULTX-...</code>) to check live validity or payment status, or buy a new key below.</p>
     <div class="toolbar">
-      <input id="pubCheckKeyInput" placeholder="Enter Activation Key (e.g. UL-XXXXXX) to check status">
-      <button type="button" class="secondary" onclick="checkPublicKeyStatus()">Check Key Status</button>
+      <input id="pubCheckKeyInput" placeholder="Enter Activation Key (UL-...) or Payment Tracking ID (ULTX-...)">
+      <button id="pubCheckStatusBtn" type="button" class="secondary" onclick="checkPublicKeyStatus()">CHECK STATUS</button>
       <button type="button" class="green" onclick="openPublicBuy()">BUY ACTIVATION KEY</button>
-      <a id="actJoinWaBtn" data-wa-group-link="1" class="btn wa-btn" href="https://chat.whatsapp.com/LuwhqlOricn7spjB7fPM6s?s=cl&p=a&iam=2" target="_blank" rel="noopener">Join WhatsApp Group</a>
+      <a id="actJoinWaBtn" data-wa-group-link="1" class="btn wa-btn" href="https://chat.whatsapp.com/LuwhqlOricn7spjB7fPM6s?s=cl&p=a&iam=2" target="_blank" rel="noopener">SUPPORT / JOIN WHATSAPP GROUP</a>
     </div>
     <div id="pubKeyCheckResult" class="hidden"></div>
 
@@ -161,9 +161,13 @@ button:disabled{opacity:.55;cursor:not-allowed}
       <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
         <div>
           <h3 style="margin:0">ULTRA LOADER &mdash; Buy Activation Key</h3>
-          <p class="muted" style="margin:3px 0 0">Pay via UPI to <b id="pubUpiIdLabel">8116598478-2@ybl</b> or scan QR from another phone.</p>
+          <p class="muted" style="margin:3px 0 0">Pay via UPI to <b id="pubUpiIdLabel">Checking active UPI...</b> <span id="pubPayeeNameLabel" class="muted"></span> or scan QR code.</p>
         </div>
         <button type="button" class="secondary" onclick="closePublicBuy()">Hide Buy Form</button>
+      </div>
+
+      <div id="pubUpiUnavailableAlert" class="item hidden" style="margin-top:10px;border-left:4px solid var(--danger);background:#2b1118">
+        <span class='badge badge-err'>UPI NOT CONFIGURED</span> Payment receiver UPI ID is not configured by the administrator right now. Online checkout is temporarily unavailable.
       </div>
 
       <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-top:12px">
@@ -172,53 +176,67 @@ button:disabled{opacity:.55;cursor:not-allowed}
       </div>
       <div id="pubPkgList" class="pkg-grid">Loading live packages...</div>
 
-      <label>Customer Name / Device Reference (Optional)</label>
-      <input id="pubCustomerRef" maxlength="120" placeholder="Optional customer name, handle, or device reference">
+      <div class="grid">
+        <div>
+          <label>Customer Name / Device Reference (Optional)</label>
+          <input id="pubCustomerRef" maxlength="120" placeholder="Optional customer name, handle, or device reference">
+        </div>
+        <div>
+          <label>Payer Name in UPI App (Optional Reference)</label>
+          <input id="pubPayerNameRef" maxlength="120" placeholder="Optional name shown in your UPI app">
+        </div>
+      </div>
 
       <h4>2. Choose Payment Method</h4>
       <div class="method-row" id="pubMethodList">
-        <button type="button" class="method-btn selected" data-method="PHONEPE" onclick="selectPubMethod('PHONEPE',this)">PhonePe</button>
+        <button type="button" class="method-btn selected" data-method="QR_OTHER_PHONE" onclick="selectPubMethod('QR_OTHER_PHONE',this)">Method A: QR Payment (Scan / Download QR)</button>
+        <button type="button" class="method-btn" data-method="PHONEPE" onclick="selectPubMethod('PHONEPE',this)">Method B: Direct UPI &mdash; PhonePe</button>
         <button type="button" class="method-btn" data-method="GPAY" onclick="selectPubMethod('GPAY',this)">Google Pay</button>
         <button type="button" class="method-btn" data-method="PAYTM" onclick="selectPubMethod('PAYTM',this)">Paytm</button>
         <button type="button" class="method-btn" data-method="BHIM" onclick="selectPubMethod('BHIM',this)">BHIM UPI</button>
         <button type="button" class="method-btn" data-method="UPI_OTHER" onclick="selectPubMethod('UPI_OTHER',this)">Other UPI Apps</button>
-        <button type="button" class="method-btn" data-method="QR_OTHER_PHONE" onclick="selectPubMethod('QR_OTHER_PHONE',this)">PAY USING ANOTHER PHONE</button>
       </div>
 
-      <button id="pubCreateOrderBtn" type="button" class="green" onclick="createPublicOrder()">Create Order &amp; Proceed to Pay</button>
-      <button id="pubQrToggleBtn" type="button" class="secondary" onclick="toggleAnotherPhoneQr()">PAY USING ANOTHER PHONE (Show QR)</button>
+      <button id="pubCreateOrderBtn" type="button" class="green" onclick="createPublicOrder()">Create Order &amp; Generate Payment Details</button>
+      <button id="pubQrToggleBtn" type="button" class="secondary" onclick="toggleAnotherPhoneQr()">Show / Hide QR Code</button>
       <p id="pubOrderMsg" class="msg"></p>
 
       <div id="pubOrderBox" class="item hidden">
         <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:8px">
-          <h4 style="margin:0">3. Complete Payment &amp; Upload Full Screenshot</h4>
-          <span id="pubCountdown" class="badge badge-warn">Expires in 10:00</span>
+          <h4 style="margin:0">3. Complete Payment &amp; Upload Screenshot</h4>
+          <span id="pubCountdown" class="badge badge-warn">Expires in 05:00</span>
         </div>
         <div id="pubOrderSummary" class="item"></div>
 
-        <div id="pubPayActions" style="margin:10px 0">
+        <div id="pubPayActions" style="margin:10px 0;display:flex;flex-wrap:wrap;gap:8px">
           <a id="pubUpiLaunchLink" class="btn green" href="#">Open Selected UPI App</a>
-          <button type="button" class="secondary" onclick="toggleAnotherPhoneQr(true)">PAY USING ANOTHER PHONE (Show QR Code)</button>
+          <button type="button" class="secondary" onclick="toggleAnotherPhoneQr(true)">Show QR Code</button>
+          <button id="pubRefreshStatusBtn" type="button" class="secondary" onclick="refreshPublicOrderStatus()">Refresh Payment Status</button>
         </div>
 
         <div id="pubQrBox" class="hidden">
           <div class="qr-box">
             <div id="pubQrSvg"></div>
             <div style="font-size:12px;margin-top:6px;font-weight:bold">Scan with PhonePe / GPay / Paytm / BHIM</div>
-            <div id="pubQrCaption" style="font-size:11px;color:#30415b"></div>
+            <div id="pubQrCaption" style="font-size:11px;color:#30415b;margin-top:3px"></div>
+            <div style="margin-top:8px">
+              <button type="button" class="secondary" onclick="downloadPubQrPng()">Download QR Image (PNG)</button>
+            </div>
           </div>
         </div>
 
         <div id="pubUploadArea" class="item">
-          <h4 style="margin:0 0 6px">UPLOAD PAYMENT SCREENSHOT</h4>
-          <p class="muted" style="margin:0 0 8px">Upload your original full-resolution UPI payment screenshot (JPG, JPEG, PNG, or WebP, up to 1.5 MB). AI verification checks amount, timestamp, UTR, and image authenticity.</p>
+          <h4 style="margin:0 0 6px">Upload Payment Screenshot</h4>
+          <p class="muted" style="margin:0 0 8px">Upload your original full-resolution UPI payment screenshot (JPG, JPEG, PNG, or WebP, up to 1.5 MB). Include the exact Unique Payment Remark in your UPI payment note when paying.</p>
           <input id="pubShotFile" type="file" accept=".jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp">
           <div id="pubUploadProgWrap" class="progress-track hidden"><div id="pubUploadProgBar" class="progress-fill"></div></div>
-          <button id="pubUploadBtn" type="button" class="green" onclick="uploadPublicScreenshot()">UPLOAD PAYMENT SCREENSHOT</button>
+          <button id="pubUploadBtn" type="button" class="green" onclick="uploadPublicScreenshot()">SUBMIT / SEND FOR VERIFICATION</button>
         </div>
 
         <div id="pubResultBox" class="hidden"></div>
-        <button type="button" class="secondary" onclick="startNewPublicOrder()">Start New Order</button>
+        <div style="margin-top:8px">
+          <button type="button" class="secondary" onclick="startNewPublicOrder()">Start New Order</button>
+        </div>
       </div>
     </div>
   </section>
@@ -439,8 +457,8 @@ function showToast(msg){
 }
 function badgeFor(st){
   const u = String(st || "").toUpperCase();
-  if(["ACTIVE","SCREENSHOT_VERIFIED","VERIFIED","ADMIN_CONFIRMED","SUCCESSFUL","PUBLISHED","APPROVED"].indexOf(u) >= 0) return "<span class='badge badge-ok'>" + esc(st) + "</span>";
-  if(["PENDING","REVIEW REQUIRED","PENDING REVIEW","PROVISIONAL","DRAFT","DISABLED"].indexOf(u) >= 0) return "<span class='badge badge-warn'>" + esc(st) + "</span>";
+  if(["ACTIVE","SCREENSHOT_VERIFIED","VERIFIED","ADMIN_CONFIRMED","SUCCESSFUL","PUBLISHED","APPROVED","ACTIVATION_KEY_GENERATED"].indexOf(u) >= 0) return "<span class='badge badge-ok'>" + esc(st) + "</span>";
+  if(["PENDING","REVIEW REQUIRED","PENDING REVIEW","PROVISIONAL","DRAFT","DISABLED","SUBMITTED","PROCESSING","SCREENSHOT_MATCHED","PENDING_PROVIDER_CONFIRMATION","MANUAL_REVIEW"].indexOf(u) >= 0) return "<span class='badge badge-warn'>" + esc(st) + "</span>";
   if(["REVOKED","EXPIRED","REJECTED","CANCELLED","DELETED"].indexOf(u) >= 0) return "<span class='badge badge-err'>" + esc(st) + "</span>";
   return "<span class='badge'>" + esc(st || "-") + "</span>";
 }
@@ -457,19 +475,24 @@ async function request(path, method, body){
   return d;
 }
 
-async function copyKey(key){
+async function copyValue(val, label){
+  const msgLabel = label || "Value";
   try{
-    await navigator.clipboard.writeText(String(key));
-    showToast("Activation key copied to clipboard!");
+    await navigator.clipboard.writeText(String(val));
+    showToast(msgLabel + " copied to clipboard!");
   }catch{
     const area = document.createElement("textarea");
-    area.value = String(key);
+    area.value = String(val);
     document.body.appendChild(area);
     area.select();
     const ok = document.execCommand("copy");
     area.remove();
-    showToast(ok ? "Activation key copied!" : "Copy failed — please copy manually.");
+    showToast(ok ? (msgLabel + " copied!") : "Copy failed — please copy manually.");
   }
+}
+
+async function copyKey(key){
+  return copyValue(key, "Activation key");
 }
 
 function showView(){
@@ -592,27 +615,121 @@ async function loadCustomerApps(){
   }
 }
 
+const TRACKING_3LANG_NOTICE_HTML = ""
+  + "<div class='item' style='border-left:4px solid var(--accent);background:#0c2036;margin-top:10px'>"
+  + "<div style='font-weight:800;color:var(--accent);margin-bottom:6px'>Important — Save Your Payment Tracking ID</div>"
+  + "<p style='margin:6px 0;font-size:13px'><b>বাংলা:</b> অনুগ্রহ করে আপনার Transaction Tracking ID লিখে রাখুন। এই ID দিয়ে যেকোনো সময় আপনার পেমেন্টের অবস্থা এবং Activation Key চেক করতে পারবেন। অ্যাপ রিফ্রেশ বা বন্ধ হলেও আপনার পেমেন্টের তথ্য হারাবে না।</p>"
+  + "<p style='margin:6px 0;font-size:13px'><b>English:</b> Please note down your Transaction Tracking ID. You can use this ID anytime to check your payment status and Activation Key. Your payment information will remain saved even if you refresh or close the application.</p>"
+  + "<p style='margin:6px 0;font-size:13px'><b>हिन्दी:</b> कृपया अपना Transaction Tracking ID नोट कर लें। इस ID की मदद से आप कभी भी अपने पेमेंट का स्टेटस और Activation Key चेक कर सकते हैं। ऐप रिफ्रेश या बंद होने पर भी आपकी पेमेंट जानकारी सुरक्षित रहेगी।</p>"
+  + "</div>";
+
+function renderSupportNoticeHtml(trackingId){
+  const waUrl = signupCfg.whatsappGroupUrl || "https://chat.whatsapp.com/LuwhqlOricn7spjB7fPM6s?s=cl&p=a&iam=2";
+  const trackInfo = trackingId ? (" (" + esc(trackingId) + ")") : "";
+  return "<div class='item' style='border-left:4px solid #25d366;background:#092120;margin-top:10px'>"
+    + "<div style='display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:8px'>"
+    + "<b style='color:#62f3bd'>Customer Support &amp; Safety Instructions</b>"
+    + "<a data-wa-group-link='1' class='btn wa-btn' href='" + esc(waUrl) + "' target='_blank' rel='noopener'>SUPPORT / JOIN WHATSAPP GROUP</a>"
+    + "</div>"
+    + "<p style='margin:5px 0;font-size:12.5px'><b>বাংলা:</b> সাহায্যের জন্য WhatsApp গ্রুপে আপনার Payment Tracking ID" + trackInfo + ", পেমেন্ট স্ক্রিনশট এবং সমস্যার বিবরণ (টেক্সট, ভয়েস মেসেজ বা স্ক্রিন রেকর্ডিং) পাঠান। কখনোই আপনার সম্পূর্ণ ব্যাংক অ্যাকাউন্ট নম্বর, UPI PIN, OTP বা পাসওয়ার্ড শেয়ার করবেন না।</p>"
+    + "<p style='margin:5px 0;font-size:12.5px'><b>English:</b> For help in the WhatsApp support group, share your Payment Tracking ID" + trackInfo + ", payment screenshot, and short issue description (text, voice message, or screen recording). NEVER share your full bank account number, UPI PIN, OTP, or password.</p>"
+    + "<p style='margin:5px 0;font-size:12.5px'><b>हिन्दी:</b> सहायता के लिए WhatsApp ग्रुप में अपनी Payment Tracking ID" + trackInfo + ", पेमेंट स्क्रीनशॉट और समस्या का विवरण (टेक्स्ट, वॉइस मैसेज या स्क्रीन रिकॉर्डिंग) भेजें। कभी भी अपना पूरा बैंक अकाउंट नंबर, UPI PIN, OTP या पासवर्ड साझा न करें।</p>"
+    + "</div>";
+}
+
+function renderPubUpiStatusUi(){
+  const lbl = $("pubUpiIdLabel");
+  const nameLbl = $("pubPayeeNameLabel");
+  const alertEl = $("pubUpiUnavailableAlert");
+  const createBtn = $("pubCreateOrderBtn");
+  const qrBtn = $("pubQrToggleBtn");
+  const configured = !!signupCfg.upiConfigured && !!signupCfg.upiId;
+  if(lbl) lbl.textContent = configured ? signupCfg.upiId : "Not Configured";
+  if(nameLbl){
+    if(!configured){
+      nameLbl.textContent = "";
+    }else if(signupCfg.upiVerificationStatus === "VERIFIED" && signupCfg.payeeName){
+      nameLbl.textContent = "(Verified Receiver: " + signupCfg.payeeName + ")";
+    }else{
+      nameLbl.textContent = "(UPI Name Verification Unavailable)";
+    }
+  }
+  if(alertEl) alertEl.classList.toggle("hidden", configured);
+  if(createBtn) createBtn.disabled = !configured;
+  if(qrBtn) qrBtn.disabled = !configured;
+}
+
 async function checkPublicKeyStatus(){
-  const key = ($("pubCheckKeyInput")?.value || "").trim();
+  const inputVal = ($("pubCheckKeyInput")?.value || "").trim();
   const out = $("pubKeyCheckResult");
   if(!out) return;
-  if(!key){ out.classList.remove("hidden"); out.innerHTML = "<div class='item'>Enter an activation key first.</div>"; return; }
+  if(!inputVal){ out.classList.remove("hidden"); out.innerHTML = "<div class='item'>Enter an Activation Key or Payment Tracking ID first.</div>"; return; }
   out.classList.remove("hidden");
-  out.innerHTML = "<div class='item'>Checking key status...</div>";
+  out.innerHTML = "<div class='item'>Checking status...</div>";
   try{
-    const r = await fetch("/api/keys/status?key=" + encodeURIComponent(key), { cache: "no-store" });
+    const headers = {};
+    if(token && role === "admin") headers["Authorization"] = "Bearer " + token;
+    const r = await fetch("/api/status/check?id=" + encodeURIComponent(inputVal) + "&deviceId=" + encodeURIComponent(getPubDeviceId()), {
+      cache: "no-store",
+      headers: headers
+    });
     const d = await r.json();
-    if(!r.ok || !d.ok) throw Error(d.error || "Key not found");
-    out.innerHTML = "<div class='item'><b>Key:</b> " + esc(d.keyHint) + " | Status: " + badgeFor(d.status)
-      + " | Package: <b>" + esc(d.planName || (d.durationDays + "d")) + "</b> | Expiry: " + esc(d.expiresAt) + "</div>";
+    if(r.status === 404){
+      out.innerHTML = "<div class='item'><span class='badge badge-err'>Record Not Found</span> No matching Activation Key or Payment Tracking ID was found.</div>";
+      return;
+    }
+    if(r.status === 403){
+      out.innerHTML = "<div class='item'><span class='badge badge-err'>ACCESS DENIED</span> " + esc(d.error || "Access denied for this Payment Tracking ID.") + "</div>";
+      return;
+    }
+    if(!r.ok || !d.ok) throw Error(d.error || "Record Not Found");
+
+    if(d.lookupType === "PAYMENT_TRACKING"){
+      const st = d.trackingStatus || d.verificationStatus || d.paymentStatus || "SUBMITTED";
+      const custLbl = d.trackingStatusCustomerLabel || st;
+      const keyBlock = d.activationKey
+        ? "<div class='key-box' style='margin-top:10px'>"
+          + "<div style='font-weight:800;color:#62f3bd'>SUCCESSFUL &mdash; ACTIVATION KEY ISSUED</div>"
+          + "<div style='font-family:monospace;font-size:19px;font-weight:800;background:#07151a;padding:10px;border-radius:8px;border:1px solid #21d49a;margin:8px 0;word-break:break-all'>" + esc(d.activationKey) + "</div>"
+          + "<button type='button' class='green' onclick=\\"copyValue('" + esc(d.activationKey) + "','Activation key')\\">COPY ACTIVATION KEY</button>"
+          + (d.keyStatus ? "<div class='muted' style='margin-top:6px'>Key Status: " + badgeFor(d.keyStatus) + (d.keyExpiresAt ? " | Expires: " + esc(fmtUtcShort(d.keyExpiresAt)) : "") + (d.remainingValidity ? " | Remaining: <b>" + esc(d.remainingValidity) + "</b>" : "") + "</div>" : "")
+          + "</div>"
+        : "";
+      const needsHelp = !d.activationKey && ["REJECTED","EXPIRED","MANUAL_REVIEW","PENDING_PROVIDER_CONFIRMATION","SCREENSHOT_MATCHED","PROCESSING","SUBMITTED"].indexOf(st) >= 0;
+      out.innerHTML = "<div class='item'>"
+        + "<div style='display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px'>"
+        + "<div><b>Payment Tracking ID:</b> <code style='font-size:15px;color:var(--accent)'>" + esc(d.paymentTrackingId) + "</code> "
+        + "<button type='button' class='secondary' style='padding:4px 8px;font-size:11px' onclick=\\"copyValue('" + esc(d.paymentTrackingId) + "','Payment Tracking ID')\\">COPY ID</button></div>"
+        + "<div>" + badgeFor(st) + " <span class='badge'>" + esc(custLbl) + "</span></div>"
+        + "</div>"
+        + "<div class='muted' style='margin-top:6px'><b>Order ID:</b> " + esc(d.orderId || "-") + " | <b>Package:</b> " + esc(d.packageName || "-") + " | <b>Amount:</b> " + fmtCurr(d.currency) + esc(d.amount || 0) + "</div>"
+        + "<div class='muted' style='margin-top:4px'><b>Unique Remark:</b> " + esc(d.uniqueRemark || "-") + " | <b>Submitted:</b> " + esc(fmtUtcShort(d.submissionTimestamp || d.createdAt)) + "</div>"
+        + "<div class='muted' style='margin-top:4px'><b>Verification Result:</b> " + esc(d.verificationResult || "-") + (d.transactionId ? " | <b>Bank Txn ID / UTR:</b> " + esc(d.transactionId) : "") + "</div>"
+        + (d.trackingStatusMessage ? "<p class='msg' style='margin:6px 0'>" + esc(d.trackingStatusMessage) + "</p>" : "")
+        + (d.manualReviewNote ? "<div class='item' style='padding:8px;margin-top:6px;border-left:3px solid var(--warn)'><b>Admin Review Note:</b> " + esc(d.manualReviewNote) + "</div>" : "")
+        + keyBlock
+        + (needsHelp ? renderSupportNoticeHtml(d.paymentTrackingId) : "")
+        + "</div>";
+      return;
+    }
+
+    out.innerHTML = "<div class='item'>"
+      + "<div style='display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px'>"
+      + "<div><b>Activation Key:</b> <code>" + esc(d.keyHint || inputVal) + "</code></div>"
+      + "<div>" + badgeFor(d.status) + "</div>"
+      + "</div>"
+      + "<div class='muted' style='margin-top:6px'><b>Package:</b> " + esc(d.planName || (d.durationDays + "d")) + " | <b>Activation / Issued Date:</b> " + esc(fmtUtcShort(d.activationDate || d.createdAt)) + "</div>"
+      + "<div class='muted' style='margin-top:4px'><b>Expiry Date:</b> " + esc(fmtUtcShort(d.expiresAt)) + " | <b>Remaining Validity:</b> <b>" + esc(d.remainingValidity || "-") + "</b></div>"
+      + "<div class='muted' style='margin-top:4px'><b>Activation Status:</b> " + esc(d.existingActivationStatus || "-") + " (" + esc(d.devicesUsed || 0) + "/" + esc(d.maxDevices || 1) + " devices)</div>"
+      + "</div>";
   }catch(e){
-    out.innerHTML = "<div class='item'><span class='badge badge-err'>INVALID</span> " + esc(e.message) + "</div>";
+    out.innerHTML = "<div class='item'><span class='badge badge-err'>Record Not Found</span> " + esc(e.message) + "</div>";
   }
 }
 
 let pubPackages = [];
 let pubSelectedPkgId = "";
-let pubSelectedMethod = "PHONEPE";
+let pubSelectedMethod = "QR_OTHER_PHONE";
 let pubCurrentOrder = null;
 let pubCountdownTimer = null;
 let pubPollTimer = null;
@@ -640,7 +757,7 @@ function stopPubTimers(){
 
 function openPublicBuy(){
   $("publicBuy").classList.remove("hidden");
-  ensurePublicConfig();
+  ensurePublicConfig().then(renderPubUpiStatusUi);
   loadPublicPackages();
   $("publicBuy").scrollIntoView({ behavior: "smooth", block: "start" });
 }
@@ -651,7 +768,7 @@ function closePublicBuy(){
 }
 
 function pubMethodLabel(code){
-  return ({PHONEPE:"PhonePe",GPAY:"Google Pay",PAYTM:"Paytm",BHIM:"BHIM UPI",UPI_OTHER:"Other UPI App",QR_OTHER_PHONE:"UPI App"})[code] || "UPI App";
+  return ({PHONEPE:"PhonePe",GPAY:"Google Pay",PAYTM:"Paytm",BHIM:"BHIM UPI",UPI_OTHER:"Other UPI App",QR_OTHER_PHONE:"QR Payment"})[code] || "UPI App";
 }
 
 function renderPubPackages(){
@@ -681,11 +798,11 @@ async function loadPublicPackages(){
     const r = await fetch("/api/packages", { cache: "no-store" });
     const d = await r.json();
     if(!r.ok || !d.ok) throw Error(d.error || "Could not load packages");
-    if(d.upiId){
-      signupCfg.upiId = d.upiId;
-      const lbl = $("pubUpiIdLabel");
-      if(lbl) lbl.textContent = d.upiId;
-    }
+    signupCfg.upiConfigured = !!d.upiConfigured;
+    signupCfg.upiId = d.upiId || "";
+    signupCfg.payeeName = d.payeeName || "";
+    signupCfg.upiVerificationStatus = d.upiVerificationStatus || (d.upiConfigured ? "UNVERIFIED" : "UNCONFIGURED");
+    renderPubUpiStatusUi();
     pubPackages = (d.packages || []).filter(function(p){ return p.active !== false; });
     renderPubPackages();
   }catch(e){
@@ -705,11 +822,26 @@ function showPubOrderUI(d){
   pubCurrentOrder = d;
   saveActivePubOrder(d.orderId);
   $("pubOrderBox").classList.remove("hidden");
+  const recvName = d.recipientName ? esc(d.recipientName) : "UPI NAME VERIFICATION UNAVAILABLE";
+  const remark = d.uniqueRemark || "";
+  const remarkHtml = remark
+    ? "<div style='margin:6px 0;padding:8px;border-radius:8px;background:#081729;border:1px dashed var(--accent)'>"
+      + "<b>Unique Payment Remark (Add in UPI Note):</b> <code style='color:var(--accent);font-size:14px'>" + esc(remark) + "</code> "
+      + "<button type='button' class='secondary' style='padding:4px 8px;font-size:11px' onclick=\\"copyValue('" + esc(remark) + "','Unique Payment Remark')\\">COPY REMARK</button>"
+      + "</div>"
+    : "";
+  const trackLine = d.paymentTrackingId
+    ? "<br><b>Payment Tracking ID:</b> <code style='color:var(--accent)'>" + esc(d.paymentTrackingId) + "</code> "
+      + "<button type='button' class='secondary' style='padding:3px 7px;font-size:11px' onclick=\\"copyValue('" + esc(d.paymentTrackingId) + "','Payment Tracking ID')\\">COPY ID</button>"
+    : "";
   $("pubOrderSummary").innerHTML = ""
     + "<b>Order ID:</b> " + esc(d.orderId) + " | <b>Method:</b> " + esc(pubMethodLabel(d.paymentMethod)) + "<br>"
-    + "<b>Package:</b> " + esc(d.packageName) + " (" + esc(d.durationDays) + "d) | <b>Amount:</b> " + fmtCurr(d.currency) + esc(d.amount) + " " + esc(d.currency) + "<br>"
-    + "<b>Receiver UPI ID:</b> <b>" + esc(d.recipientUpi) + "</b>"
-    + (d.customerRef ? "<br><b>Customer Ref:</b> " + esc(d.customerRef) : "");
+    + "<b>Package:</b> " + esc(d.packageName) + " (" + esc(d.durationDays) + "d) | <b>Exact Amount:</b> " + fmtCurr(d.currency) + esc(d.amount) + " " + esc(d.currency) + "<br>"
+    + "<b>Receiver UPI ID:</b> <b>" + esc(d.recipientUpi) + "</b> | <b>Receiver Name:</b> " + recvName
+    + trackLine
+    + (d.customerRef ? "<br><b>Customer Ref:</b> " + esc(d.customerRef) : "")
+    + (d.payerNameReference ? "<br><b>Payer Reference:</b> " + esc(d.payerNameReference) : "")
+    + remarkHtml;
   const upiLink = $("pubUpiLaunchLink");
   if(upiLink){
     upiLink.href = d.upiUri || "#";
@@ -719,18 +851,69 @@ function showPubOrderUI(d){
     $("pubQrSvg").innerHTML = renderUpiQrSvg(d.qrPayload || d.upiUri);
   }
   if($("pubQrCaption")){
-    $("pubQrCaption").textContent = d.recipientUpi + " • " + fmtCurr(d.currency) + d.amount + " • Order " + d.orderId;
+    $("pubQrCaption").textContent = d.recipientUpi + (d.recipientName ? " (" + d.recipientName + ")" : "") + " • " + fmtCurr(d.currency) + d.amount + (remark ? " • Remark: " + remark : "") + " • " + d.orderId;
   }
   $("pubQrBox").classList.toggle("hidden", pubSelectedMethod !== "QR_OTHER_PHONE");
   startPubCountdown(d.expiresAt);
-  if(d.activationKey || d.verificationResult === "REJECTED" || d.verificationResult === "REVIEW REQUIRED"){
-    renderPublicOrderResult(d, !!d.activationKey);
+  if(d.activationKey || d.paymentTrackingId || (d.verificationResult && d.verificationResult !== "NONE")){
+    renderPublicOrderResult(d, !!d.activationKey || d.verificationStatus === "PENDING_PROVIDER_CONFIRMATION");
   }
+}
+
+function downloadPubQrPng(){
+  if(!pubCurrentOrder || !(pubCurrentOrder.qrPayload || pubCurrentOrder.upiUri)) return;
+  const payload = pubCurrentOrder.qrPayload || pubCurrentOrder.upiUri;
+  const mat = encodeQrCodeMatrix(payload);
+  const n = mat.length;
+  const cell = 8;
+  const pad = 28;
+  const qrPx = n * cell;
+  const w = qrPx + pad * 2;
+  const footerH = 110;
+  const canvas = document.createElement("canvas");
+  canvas.width = w;
+  canvas.height = qrPx + pad * 2 + footerH;
+  const ctx = canvas.getContext("2d");
+  if(!ctx) return;
+  ctx.fillStyle = "#ffffff";
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.fillStyle = "#000000";
+  for(let r = 0; r < n; r++){
+    for(let c = 0; c < n; c++){
+      if(mat[r][c]) ctx.fillRect(pad + c * cell, pad + r * cell, cell, cell);
+    }
+  }
+  ctx.fillStyle = "#0b1a2d";
+  ctx.font = "bold 14px system-ui,sans-serif";
+  ctx.textAlign = "center";
+  const cx = canvas.width / 2;
+  let y = qrPx + pad * 2 + 12;
+  ctx.fillText("UPI ID: " + (pubCurrentOrder.recipientUpi || ""), cx, y);
+  y += 20;
+  ctx.font = "12px system-ui,sans-serif";
+  ctx.fillText("Receiver: " + (pubCurrentOrder.recipientName || "UPI NAME VERIFICATION UNAVAILABLE"), cx, y);
+  y += 20;
+  ctx.font = "bold 14px system-ui,sans-serif";
+  ctx.fillText("Amount: " + fmtCurr(pubCurrentOrder.currency) + pubCurrentOrder.amount + " " + (pubCurrentOrder.currency || "INR"), cx, y);
+  y += 20;
+  ctx.font = "bold 12px monospace";
+  ctx.fillText("Remark: " + (pubCurrentOrder.uniqueRemark || pubCurrentOrder.orderId), cx, y);
+  const link = document.createElement("a");
+  link.download = "ultra-loader-qr-" + (pubCurrentOrder.orderId || "order") + ".png";
+  link.href = canvas.toDataURL("image/png");
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  showToast("Payment QR image downloaded!");
 }
 
 async function createPublicOrder(){
   const msg = $("pubOrderMsg");
   const btn = $("pubCreateOrderBtn");
+  if(!signupCfg.upiConfigured){
+    if(msg) msg.textContent = "Receiver UPI ID is not configured right now.";
+    return;
+  }
   if(!pubSelectedPkgId){ if(msg) msg.textContent = "Please select a package first."; return; }
   if(btn) btn.disabled = true;
   if(msg) msg.textContent = "Creating payment order...";
@@ -743,6 +926,7 @@ async function createPublicOrder(){
         packageId: pubSelectedPkgId,
         deviceId: getPubDeviceId(),
         customerRef: ($("pubCustomerRef")?.value || "").trim(),
+        payerNameReference: ($("pubPayerNameRef")?.value || "").trim(),
         paymentMethod: pubSelectedMethod,
         requestId: (window.crypto && crypto.randomUUID) ? crypto.randomUUID() : ("req-" + Date.now() + "-" + Math.random())
       })
@@ -760,7 +944,7 @@ async function createPublicOrder(){
   }catch(e){
     if(msg) msg.textContent = e.message || "Could not create order";
   }finally{
-    if(btn) btn.disabled = false;
+    if(btn && signupCfg.upiConfigured) btn.disabled = false;
   }
 }
 
@@ -783,10 +967,10 @@ function startPubCountdown(expiresAtIso){
   function tick(){
     if(pubCurrentOrder && pubCurrentOrder.activationKey){
       badge.className = "badge badge-ok";
-      badge.textContent = pubCurrentOrder.bankVerified ? "Confirmed" : "SCREENSHOT VERIFIED — Key Issued";
+      badge.textContent = "Confirmed — Key Issued";
       clearInterval(pubCountdownTimer); pubCountdownTimer = null; return;
     }
-    const leftMs = Number.isFinite(endMs) ? Math.max(0, endMs - (Date.now() + pubClockOffsetMs)) : 600000;
+    const leftMs = Number.isFinite(endMs) ? Math.max(0, endMs - (Date.now() + pubClockOffsetMs)) : 300000;
     const secTotal = Math.ceil(leftMs / 1000);
     badge.textContent = "Expires in " + String(Math.floor(secTotal / 60)).padStart(2, "0") + ":" + String(secTotal % 60).padStart(2, "0");
     if(leftMs <= 0){
@@ -829,7 +1013,7 @@ function uploadPublicScreenshot(){
   if(btn) btn.disabled = true;
   if(progWrap){ progWrap.classList.remove("hidden"); progBar.style.width = "10%"; }
   resultBox.classList.remove("hidden");
-  resultBox.innerHTML = "<div class='item'>Uploading full-resolution screenshot and running AI verification...</div>";
+  resultBox.innerHTML = "<div class='item'>Uploading payment screenshot and generating your Payment Tracking ID...</div>";
 
   const form = new FormData();
   form.append("orderId", pubCurrentOrder.orderId);
@@ -852,7 +1036,7 @@ function uploadPublicScreenshot(){
     if(btn && (xhr.status === 400 || xhr.status >= 500)){
       btn.disabled = false;
     }
-    if(d && (d.verificationResult === "REVIEW REQUIRED" || d.paymentStatus === "Pending" || d.paymentStatus === "Pending Review")){
+    if(d && !d.activationKey && ["Rejected","Cancelled","Expired"].indexOf(d.paymentStatus) < 0){
       startPubStatusPoll();
     }
   };
@@ -875,8 +1059,8 @@ async function refreshPublicOrderStatus(){
     const d = await r.json();
     if(!r.ok || !d.ok) return;
     pubCurrentOrder = Object.assign({}, pubCurrentOrder, d);
-    if(d.activationKey || d.paymentStatus !== "Pending" || d.verificationResult !== "NONE"){
-      renderPublicOrderResult(d, !!d.activationKey);
+    if(d.activationKey || d.paymentTrackingId || d.paymentStatus !== "Pending" || (d.verificationResult && d.verificationResult !== "NONE")){
+      renderPublicOrderResult(d, !!d.activationKey || d.verificationStatus === "PENDING_PROVIDER_CONFIRMATION");
     }
     if(d.activationKey || ["Rejected","Cancelled","Expired"].indexOf(d.paymentStatus) >= 0){
       clearInterval(pubPollTimer); pubPollTimer = null;
@@ -890,46 +1074,65 @@ function renderPublicOrderResult(d, isOk){
   if(!box) return;
   box.classList.remove("hidden");
 
+  const trackId = (d && d.paymentTrackingId) || (pubCurrentOrder && pubCurrentOrder.paymentTrackingId) || "";
+  const bankTxn = (d && (d.transactionId || d.upiTxnRef)) || (pubCurrentOrder && (pubCurrentOrder.transactionId || pubCurrentOrder.upiTxnRef)) || "";
+  const remark = (d && d.uniqueRemark) || (pubCurrentOrder && pubCurrentOrder.uniqueRemark) || "";
+  const amount = (d && d.amount !== undefined) ? d.amount : (pubCurrentOrder ? pubCurrentOrder.amount : "");
+  const currency = (d && d.currency) || (pubCurrentOrder ? pubCurrentOrder.currency : "INR");
+  const orderId = (d && d.orderId) || (pubCurrentOrder ? pubCurrentOrder.orderId : "");
+  const trackCardHtml = trackId
+    ? "<div class='item' style='border-left:4px solid var(--accent);background:#0c2238;margin-bottom:10px'>"
+      + "<div style='display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px'>"
+      + "<div><span class='muted'>Payment Tracking ID</span><br><code style='font-size:18px;font-weight:800;color:var(--accent)'>" + esc(trackId) + "</code></div>"
+      + "<button type='button' class='secondary' onclick=\\"copyValue('" + esc(trackId) + "','Payment Tracking ID')\\">COPY ID</button>"
+      + "</div>"
+      + "<div class='muted' style='margin-top:6px'><b>Order ID:</b> " + esc(orderId || "-") + " | <b>Amount:</b> " + fmtCurr(currency) + esc(amount) + (remark ? " | <b>Unique Remark:</b> " + esc(remark) : "") + "</div>"
+      + "<div class='muted' style='margin-top:4px'><b>Bank Transaction ID / UTR:</b> " + esc(bankTxn || "Not yet visible / pending extraction") + "</div>"
+      + "</div>"
+    : "";
+
   if(d && d.activationKey){
     if(uploadArea) uploadArea.classList.add("hidden");
     startPubCountdown(d.expiresAt);
     const kEsc = esc(d.activationKey);
-    const titleBanner = d.bankVerified ? "PAYMENT CONFIRMED" : (d.verificationBanner || "PAYMENT SCREENSHOT VERIFIED");
-    const payLabel = d.bankVerified ? "Successful (Confirmed)" : "Successful (Screenshot Verified)";
+    const payLabel = d.bankVerified ? "SUCCESSFUL (Payment Confirmed)" : "SUCCESSFUL (Admin Confirmed)";
     const note = d.bankVerified
-      ? "Payment confirmed in bank settlement."
-      : "Verified automatically via AI screenshot analysis (screenshot verification is not independent bank confirmation).";
+      ? "Payment settled via verified provider confirmation."
+      : "Approved by Main Admin after payment verification.";
     box.innerHTML = ""
+      + trackCardHtml
       + "<div class='key-box'>"
-      + "<div style='font-size:15px;font-weight:800;color:#62f3bd;letter-spacing:.4px'>" + esc(titleBanner) + "</div>"
+      + "<div style='font-size:15px;font-weight:800;color:#62f3bd;letter-spacing:.4px'>SUCCESSFUL &mdash; PAYMENT CONFIRMED</div>"
       + "<div style='margin-top:4px'><b>Payment Status:</b> <span class='badge badge-ok'>" + esc(payLabel) + "</span></div>"
       + "<div style='font-size:12px;color:#bde9d7;margin-top:8px;font-weight:700'>YOUR ACTIVATION KEY</div>"
       + "<div style='font-family:monospace;font-size:20px;font-weight:800;background:#07151a;padding:10px 12px;border-radius:8px;border:1px solid #21d49a;margin:8px 0;word-break:break-all'>" + kEsc + "</div>"
-      + "<button type='button' class='green' onclick=\\"copyKey('" + kEsc + "')\\">COPY KEY</button>"
+      + "<button type='button' class='green' onclick=\\"copyValue('" + kEsc + "','Activation key')\\">COPY ACTIVATION KEY</button>"
       + "<div style='margin-top:8px'><b>Package:</b> " + esc(d.packageName) + " (" + esc(d.durationDays) + "d) | <b>Key Status:</b> " + badgeFor(d.keyStatus || "ACTIVE") + "</div>"
       + "<div class='muted' style='margin-top:6px'>" + esc(note) + "</div>"
       + "</div>";
     return;
   }
 
-  const vr = (d && d.verificationResult) || (isOk ? "PENDING" : "REJECTED");
-  const ps = (d && d.paymentStatus) || "Rejected";
-  const reasons = (d && d.verificationReasons && d.verificationReasons.length) ? d.verificationReasons : [(d && d.error) || "Verification did not pass."];
-  const badgeCls = vr === "REVIEW REQUIRED" ? "badge-warn" : "badge-err";
-  const waUrl = signupCfg.whatsappGroupUrl || "https://chat.whatsapp.com/LuwhqlOricn7spjB7fPM6s?s=cl&p=a&iam=2";
+  const vr = (d && (d.trackingStatus || d.verificationResult)) || (isOk ? "PENDING_PROVIDER_CONFIRMATION" : "REJECTED");
+  const ps = (d && d.paymentStatus) || "Pending";
+  const reasons = (d && d.verificationReasons && d.verificationReasons.length)
+    ? d.verificationReasons
+    : [(d && (d.trackingStatusMessage || d.error)) || "Submission recorded."];
+  const badgeCls = (vr === "REJECTED" || ps === "Rejected") ? "badge-err" : "badge-warn";
   box.innerHTML = ""
+    + trackCardHtml
     + "<div class='item'>"
     + "<div><span class='badge " + badgeCls + "'>" + esc(vr) + " (" + esc(ps) + ")</span>"
     + (d && d.duplicateScreenshotWarning ? " <span class='badge badge-err'>REPEATED SCREENSHOT FLAGGED</span>" : "") + "</div>"
     + "<p class='msg' style='margin:8px 0'>" + esc(reasons.join("\\n")) + "</p>"
-    + "<div class='muted'>No activation key was generated.</div>"
+    + (d && d.manualReviewNote ? "<div class='muted' style='margin:6px 0'><b>Reviewer Note:</b> " + esc(d.manualReviewNote) + "</div>" : "")
+    + "<div class='muted'>No activation key is issued until verified payment settlement or Main Admin confirmation.</div>"
     + "<div style='margin-top:8px;display:flex;flex-wrap:wrap;gap:8px'>"
-    + (vr === "REVIEW REQUIRED"
-        ? "<button type='button' class='secondary' onclick='refreshPublicOrderStatus()'>Refresh Status</button>"
-        : "")
-    + "<a data-wa-group-link='1' class='btn wa-btn' href='" + esc(waUrl) + "' target='_blank' rel='noopener'>Join WhatsApp Group</a>"
+    + "<button type='button' class='secondary' onclick='refreshPublicOrderStatus()'>Refresh Status</button>"
     + "</div>"
-    + "</div>";
+    + "</div>"
+    + (trackId ? TRACKING_3LANG_NOTICE_HTML : "")
+    + renderSupportNoticeHtml(trackId);
 }
 
 function startNewPublicOrder(){
@@ -956,7 +1159,7 @@ async function restoreActivePubOrder(){
       $("publicBuy").classList.remove("hidden");
       loadPublicPackages();
       showPubOrderUI(d);
-      if(d.verificationResult === "REVIEW REQUIRED") startPubStatusPoll();
+      if(!d.activationKey && ["Rejected","Cancelled","Expired"].indexOf(d.paymentStatus) < 0) startPubStatusPoll();
     }else if(r.status === 404){
       saveActivePubOrder("");
     }
@@ -1140,7 +1343,7 @@ function renderFilterBar(statusOpts, extraHtml){
     return "<option value='" + esc(o[0]) + "'" + (adminPageState.status === o[0] ? " selected" : "") + ">" + esc(o[1]) + "</option>";
   }).join("");
   return "<div class='toolbar'>"
-    + "<input id='fltQ' value='" + esc(adminPageState.q) + "' placeholder='Search customer, key, order ID, txn ID, device, package, version...' onkeydown='if(event.keyCode===13)applyListFilters()'>"
+    + "<input id='fltQ' value='" + esc(adminPageState.q) + "' placeholder='Search tracking ID, order ID, txn ID, UTR, remark, customer, key, device...' onkeydown='if(event.keyCode===13)applyListFilters()'>"
     + (opts ? "<select id='fltStatus'>" + opts + "</select>" : "")
     + "<input id='fltFrom' type='date' value='" + esc(adminPageState.fromDate) + "' title='From Date'>"
     + "<input id='fltTo' type='date' value='" + esc(adminPageState.toDate) + "' title='To Date'>"
@@ -1870,11 +2073,13 @@ async function renderPaymentsPage(target){
   const purchases = d.purchases || [];
   const isAiPage = currentAdminPage === "pay_ai";
   window.__lastExportData = {
-    headers: ["Order ID","Customer / Device","Package","Amount","UTR / Txn ID","Payment Status","AI Result","Date"],
-    rows: purchases.map(function(p){ return { id: p.orderId, cols: [p.orderId, p.customerRef || p.deviceId, p.packageName, fmtCurr(p.currency) + p.amount, p.upiTxnRef || "-", p.paymentStatus, p.verificationResult || "-", (p.createdAt || "").slice(0,10)] }; })
+    headers: ["Tracking ID","Order ID","Customer / Device","Package","Amount","Remark","UTR / Txn ID","Payment Status","Tracking Status","Date"],
+    rows: purchases.map(function(p){ return { id: p.orderId, cols: [p.paymentTrackingId || "-", p.orderId, p.customerRef || p.deviceId, p.packageName, fmtCurr(p.currency) + p.amount, p.uniqueRemark || "-", p.upiTxnRef || "-", p.paymentStatus, p.trackingStatus || p.verificationResult || "-", (p.createdAt || "").slice(0,10)] }; })
   };
   const itemsHtml = purchases.map(function(p){
     const id = esc(p.orderId);
+    const tidHtml = p.paymentTrackingId ? (" <span class='badge'>" + esc(p.paymentTrackingId) + "</span>") : "";
+    const trBadge = p.trackingStatus ? (" " + badgeFor(p.trackingStatus)) : "";
     const dupWarnBadge = p.duplicateScreenshotWarning
       ? " <span class='badge badge-err'>DUPLICATE IMAGE WARNING</span>"
       : "";
@@ -1884,14 +2089,14 @@ async function renderPaymentsPage(target){
     if(isAiPage){
       return "<div class='item'>"
         + "<div class='item-top'>"
-        + "<div class='item-title'><input type='checkbox' class='row-chk' data-id='" + id + "' onchange='toggleRowSel(this.dataset.id,this.checked)'> <b>" + id + "</b> " + badgeFor(p.verificationResult) + " " + badgeFor(p.paymentStatus) + dupWarnBadge + "</div>"
+        + "<div class='item-title'><input type='checkbox' class='row-chk' data-id='" + id + "' onchange='toggleRowSel(this.dataset.id,this.checked)'> <b>" + id + "</b>" + tidHtml + trBadge + " " + badgeFor(p.verificationResult) + " " + badgeFor(p.paymentStatus) + dupWarnBadge + "</div>"
         + "<div class='muted'>" + esc((p.createdAt || "").slice(0,10)) + "</div>"
         + "</div>"
         + "<div class='muted' style='margin-top:6px'>Customer: <b>" + esc(p.customerRef || p.deviceId) + "</b> | Package: " + esc(p.packageName) + " (<b>" + fmtCurr(p.currency) + p.amount + "</b>) | Key: " + esc(p.generatedKeyHint || "No key") + "</div>"
-        + "<div class='muted' style='margin-top:4px'>UTR: <b>" + esc(p.upiTxnRef || "-") + "</b> (" + esc((p.paymentDate + " " + p.paymentTime).trim() || "-") + ") | Payer: " + esc(p.payerInfo || "-") + " | AI Conf: <b>" + (p.verificationConfidence || 0) + "%</b> | Manip: <b>" + (p.manipulationScore || 0) + "%</b> | Bank: <b>" + (p.bankVerified ? "Confirmed" : "Screenshot Only") + "</b></div>"
+        + "<div class='muted' style='margin-top:4px'>UTR: <b>" + esc(p.upiTxnRef || "-") + "</b> (" + esc((p.paymentDate + " " + p.paymentTime).trim() || "-") + ") | Remark: " + esc(p.uniqueRemark || "-") + " | AI Conf: <b>" + (p.verificationConfidence || 0) + "%</b> | Manip: <b>" + (p.manipulationScore || 0) + "%</b> | Bank: <b>" + (p.bankVerified ? "Confirmed" : "Pending Settlement") + "</b></div>"
         + dupWarnLine
         + "<div class='item-actions'>"
-        + "<button type='button' onclick=\\"openAiPaymentInspector('" + id + "')\\">View AI &amp; Zoom</button>"
+        + "<button type='button' onclick=\\"openAiPaymentInspector('" + id + "')\\">View AI &amp; Review</button>"
         + (p.paymentStatus !== "Successful"
             ? "<button type='button' class='green' onclick=\\"adminOrderAction('" + id + "','APPROVE')\\">Approve</button>"
             : (!p.bankVerified ? "<button type='button' class='secondary' onclick=\\"adminOrderAction('" + id + "','APPROVE')\\">Mark Bank Confirmed</button>" : ""))
@@ -1903,65 +2108,78 @@ async function renderPaymentsPage(target){
     }
     return "<div class='item'>"
       + "<div class='item-top'>"
-      + "<div class='item-title'><input type='checkbox' class='row-chk' data-id='" + id + "' onchange='toggleRowSel(this.dataset.id,this.checked)'> <b>" + id + "</b> " + badgeFor(p.paymentStatus) + (p.verificationResult && p.verificationResult !== "NONE" ? " " + badgeFor(p.verificationResult) : "") + dupWarnBadge + "</div>"
+      + "<div class='item-title'><input type='checkbox' class='row-chk' data-id='" + id + "' onchange='toggleRowSel(this.dataset.id,this.checked)'> <b>" + id + "</b>" + tidHtml + trBadge + " " + badgeFor(p.paymentStatus) + (p.verificationResult && p.verificationResult !== "NONE" ? " " + badgeFor(p.verificationResult) : "") + dupWarnBadge + "</div>"
       + "<div class='muted'>" + esc((p.createdAt || "").slice(0,10)) + "</div>"
       + "</div>"
-      + "<div class='muted' style='margin-top:6px'>Customer: <b>" + esc(p.customerRef || p.deviceId) + "</b> | Package: " + esc(p.packageName) + " | Amount: <b>" + fmtCurr(p.currency) + p.amount + "</b> | Txn ID: " + esc(p.upiTxnRef || "-") + "</div>"
+      + "<div class='muted' style='margin-top:6px'>Customer: <b>" + esc(p.customerRef || p.deviceId) + "</b> | Package: " + esc(p.packageName) + " | Amount: <b>" + fmtCurr(p.currency) + p.amount + "</b> | Txn ID: " + esc(p.upiTxnRef || "-") + (p.uniqueRemark ? " | Remark: " + esc(p.uniqueRemark) : "") + "</div>"
       + dupWarnLine
       + "<div class='item-actions'>"
-      + "<button type='button' onclick=\\"openAiPaymentInspector('" + id + "')\\">View Details</button>"
+      + "<button type='button' onclick=\\"openAiPaymentInspector('" + id + "')\\">View Details &amp; Note</button>"
       + (p.paymentStatus !== "Successful" && p.paymentStatus !== "Cancelled" ? "<button type='button' class='green' onclick=\\"adminOrderAction('" + id + "','APPROVE')\\">Approve</button>" : "")
       + (p.paymentStatus === "Pending" || p.paymentStatus === "Pending Review" || p.verificationResult === "REVIEW REQUIRED" ? "<button type='button' class='warn' onclick=\\"adminOrderAction('" + id + "','CANCEL')\\">Cancel</button>" : "")
       + "<button type='button' class='danger' onclick=\\"runBulk('PAYMENTS','DELETE',['" + id + "'])\\">Delete</button>"
       + "</div></div>";
   }).join("") || "<div class='item muted'>No matching payment records.</div>";
 
-  const activeUpi = d.recipientUpi || signupCfg.upiId || "8116598478-2@ybl";
-  const upiStrip = "<div class='item' style='display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;border-left:4px solid var(--green)'>"
-    + "<div><b>Current Active UPI ID:</b> <span id='payActiveUpiBanner' style='color:var(--green2);font-weight:800'>" + esc(activeUpi) + "</span> <span class='muted'>(Used for customer payments &amp; Sub Admin balance requests)</span></div>"
-    + "<button type='button' class='secondary' onclick=\\"openAdminPage('pay_settings')\\">Edit UPI ID</button>"
+  const activeUpi = d.recipientUpi || (signupCfg.upiConfigured ? signupCfg.upiId : "") || "Not Configured";
+  const upiStrip = "<div class='item' style='display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;border-left:4px solid " + (d.upiConfigured === false && !d.recipientUpi ? "var(--danger)" : "var(--green)") + "'>"
+    + "<div><b>Current Active UPI ID:</b> <span id='payActiveUpiBanner' style='color:var(--green2);font-weight:800'>" + esc(activeUpi) + "</span> <span class='muted'>(Single source of truth for Website, Android &amp; Sub Admin requests)</span></div>"
+    + "<button type='button' class='secondary' onclick=\\"openAdminPage('pay_settings')\\">Manage / Verify UPI ID</button>"
     + "</div>";
 
-  target.innerHTML = "<div class='panel'>" + renderModuleHeader("Payment Management", "payments", "Configure receiver UPI ID, inspect payment requests, AI payment verification, and payment history.")
+  target.innerHTML = "<div class='panel'>" + renderModuleHeader("Payment Management", "payments", "Configure receiver UPI ID, search Tracking IDs, inspect AI payment verification, and manage payment history.")
     + upiStrip
-    + renderFilterBar([["","All Statuses"],["Pending","Pending"],["Pending Review","Pending Review"],["SCREENSHOT_VERIFIED","Screenshot Verified"],["REVIEW REQUIRED","Review Required"],["Successful","Successful"],["Rejected","Rejected"],["Cancelled","Cancelled"],["Expired","Expired"]])
+    + renderFilterBar([["","All Statuses"],["Pending","Pending"],["Pending Review","Pending Review"],["SCREENSHOT_MATCHED","Screenshot Matched"],["REVIEW REQUIRED","Review Required"],["Successful","Successful"],["Rejected","Rejected"],["Cancelled","Cancelled"],["Expired","Expired"]])
     + renderBulkBar("PAYMENTS", ["APPROVE","REJECT","CANCEL","DELETE","PERM_DELETE","EXPORT"])
     + "<div class='vlist'>" + itemsHtml + "</div>"
     + renderPager(d.pagination) + "</div>";
   updateBulkCount();
 }
 
+let pendingUpiVerification = null;
+
 async function renderPaymentSettingsPage(target){
+  pendingUpiVerification = null;
   const s = await request("/admin/payments/settings");
-  const curUpi = s.ownerUpiId || signupCfg.upiId || "8116598478-2@ybl";
+  const configured = !!s.upiConfigured && !!s.ownerUpiId;
+  const curUpi = s.ownerUpiId || "";
+  signupCfg.upiConfigured = configured;
   signupCfg.upiId = curUpi;
+  signupCfg.payeeName = s.payeeName || "";
+  signupCfg.upiVerificationStatus = s.verificationStatus || (configured ? "UNVERIFIED" : "UNCONFIGURED");
   const ai = s.aiVision || {};
   target.innerHTML = "<div class='panel'>"
-    + renderModuleHeader("Payment Management", "payments", "Manage active UPI ID and inspect live payment verification settings.")
-    + "<div class='item' style='border-left:4px solid var(--green);background:#0c2231'>"
+    + renderModuleHeader("Payment Management", "payments", "Global UPI configuration (Single Source of Truth) and payment verification settings.")
+    + "<div class='item' style='border-left:4px solid " + (configured ? "var(--green)" : "var(--danger)") + ";background:#0c2231'>"
     + "<div class='muted' style='text-transform:uppercase;font-size:11px;letter-spacing:.5px'>Current Active Receiver UPI ID</div>"
-    + "<div id='payCurrentUpiDisplay' style='font-size:22px;font-weight:800;color:var(--green2);margin:4px 0'>" + esc(curUpi) + "</div>"
-    + "<div class='muted'>Payee Name: <b>" + esc(s.payeeName || "Ultra Loader") + "</b>"
+    + "<div id='payCurrentUpiDisplay' style='font-size:22px;font-weight:800;color:var(--green2);margin:4px 0'>" + esc(configured ? curUpi : "Not Configured") + "</div>"
+    + "<div class='muted'>Receiver Name: <b id='payCurrentNameDisplay'>" + esc(s.payeeName || (configured ? "UPI NAME VERIFICATION UNAVAILABLE" : "Not Configured")) + "</b> "
+    + badgeFor(s.verificationStatus || (configured ? "UNVERIFIED" : "UNCONFIGURED"))
     + (s.lastUpdatedAt ? " &bull; Last Updated: " + esc(fmtUtcShort(s.lastUpdatedAt)) : "")
     + "</div>"
-    + "<div class='muted' style='margin-top:4px'>Applies immediately to Website Buy Panel, Customer UPI Intent &amp; QR Codes, Sub Admin Panel &amp; Balance Requests, and AI Screenshot Verification.</div>"
+    + "<div class='muted' style='margin-top:4px'>Applies immediately across Website Buy Panel, QR Payment, Android App, Sub Admin Panel &amp; Screenshot Verification.</div>"
     + "</div>"
     + "<div class='item' style='margin-top:12px'>"
-    + "<h3 style='margin-top:0'>Update / Change Receiver UPI ID</h3>"
-    + "<label>Receiver UPI ID * (e.g. name@bank or 8116598478-2@ybl)</label>"
-    + "<input id='payOwnerUpiInput' value='" + esc(curUpi) + "' placeholder='8116598478-2@ybl'>"
+    + "<h3 style='margin-top:0'>Update / Verify Receiver UPI ID</h3>"
+    + "<label>Receiver UPI ID * (format: handle@provider)</label>"
+    + "<input id='payOwnerUpiInput' value='" + esc(curUpi) + "' placeholder='e.g. merchant@bank'>"
     + "<label>Change Note (Optional, recorded in Admin Activity Logs)</label>"
     + "<input id='payUpiChangeNote' placeholder='Reason for updating receiver UPI ID'>"
-    + "<div style='margin-top:8px;display:flex;flex-wrap:wrap;gap:8px'>"
-    + "<button id='savePayUpiBtn' type='button' class='green' onclick='savePaymentUpiSettings()'>Save UPI ID</button>"
-    + "<button type='button' class='secondary' onclick=\\"openAdminPage('pay_requests')\\">View Payment Requests</button>"
+    + "<div id='payUpiVerifyBox' class='item hidden' style='margin-top:8px;border-left:3px solid var(--accent)'></div>"
+    + "<label style='display:flex;align-items:center;gap:8px;margin-top:8px;font-weight:600'>"
+    + "<input id='payConfirmUnverifiedChk' type='checkbox'> Confirm &amp; Save even if live PSP receiver name verification is unavailable"
+    + "</label>"
+    + "<div style='margin-top:10px;display:flex;flex-wrap:wrap;gap:8px'>"
+    + "<button id='verifyPayUpiBtn' type='button' class='secondary' onclick='verifyPaymentUpiId()'>PROCESS / VERIFY</button>"
+    + "<button id='savePayUpiBtn' type='button' class='green' onclick='savePaymentUpiSettings()'>Confirm &amp; Save UPI Configuration</button>"
+    + "<button type='button' onclick=\\"openAdminPage('pay_requests')\\">View Payment Requests</button>"
     + "<button type='button' class='secondary' onclick=\\"openAdminPage('pay_ai')\\">View Payment Verification</button>"
     + "<button type='button' class='secondary' onclick=\\"openAdminPage('pay_history')\\">View Payment History</button>"
     + "</div>"
     + "<p id='payUpiMsg' class='msg'></p>"
     + "</div>"
     + "<div class='item' style='margin-top:12px'>"
-    + "<h4 style='margin-top:0'>Verification Engine Summary</h4>"
+    + "<h4 style='margin-top:0'>Verification &amp; Retention Summary</h4>"
     + "<div class='muted'>AI Vision Service: " + (ai.active ? ("<span class='badge badge-ok'>ACTIVE (" + esc(ai.primaryProvider || "VISION") + ")</span>") : "<span class='badge badge-err'>INACTIVE</span>")
     + " &bull; Confidence Threshold: <b>" + esc(s.aiConfidenceThreshold || 75) + "%</b> &bull; Timestamp Tolerance: <b>" + esc(s.paymentTimeToleranceSec || 120) + "s</b> "
     + "<button type='button' class='secondary' style='margin-left:8px' onclick=\\"openAdminPage('sys_settings')\\">Tune AI Thresholds</button></div>"
@@ -1969,27 +2187,71 @@ async function renderPaymentSettingsPage(target){
     + "</div>";
 }
 
-async function savePaymentUpiSettings(){
-  const btn = $("savePayUpiBtn");
+async function verifyPaymentUpiId(){
+  const btn = $("verifyPayUpiBtn");
   const msg = $("payUpiMsg");
-  const nextUpi = ($("payOwnerUpiInput")?.value || "").trim();
-  const note = ($("payUpiChangeNote")?.value || "").trim();
-  if(!nextUpi || !/^[a-zA-Z0-9._-]+@[a-zA-Z0-9.-]{2,}$/.test(nextUpi)){
-    if(msg) msg.textContent = "Enter a valid UPI ID (example: name@bank or 8116598478-2@ybl).";
+  const box = $("payUpiVerifyBox");
+  const nextUpi = ($("payOwnerUpiInput")?.value || "").trim().toLowerCase();
+  if(!nextUpi || !/^[a-z0-9._-]{2,}@[a-z0-9.-]{2,}$/.test(nextUpi)){
+    if(msg) msg.textContent = "Enter a valid UPI ID (format: handle@provider).";
     return;
   }
   if(btn) btn.disabled = true;
-  if(msg) msg.textContent = "Saving updated UPI ID...";
+  if(msg) msg.textContent = "Verifying UPI ID with PSP verification API...";
   try{
-    const d = await request("/admin/payments/settings", "POST", { ownerUpiId: nextUpi, note: note });
+    const d = await request("/admin/payments/upi/verify", "POST", { upiId: nextUpi });
+    pendingUpiVerification = d;
+    if(box){
+      box.classList.remove("hidden");
+      if(d.verified && d.receiverName){
+        box.innerHTML = "<span class='badge badge-ok'>VERIFIED</span> Receiver Name: <b>" + esc(d.receiverName) + "</b> (" + esc(d.provider || "PSP") + ")";
+      }else{
+        box.innerHTML = "<span class='badge badge-warn'>UPI NAME VERIFICATION UNAVAILABLE</span> "
+          + esc(d.statusMessage || "PSP name lookup unavailable or unconfigured.")
+          + " Tick the confirmation checkbox below if you want to save this UPI ID as Unverified.";
+      }
+    }
+    if(msg) msg.textContent = d.verified ? ("Verified receiver: " + d.receiverName) : "UPI NAME VERIFICATION UNAVAILABLE";
+  }catch(e){
+    pendingUpiVerification = null;
+    if(msg) msg.textContent = e.message || "UPI verification failed";
+  }finally{
+    if(btn) btn.disabled = false;
+  }
+}
+
+async function savePaymentUpiSettings(){
+  const btn = $("savePayUpiBtn");
+  const msg = $("payUpiMsg");
+  const nextUpi = ($("payOwnerUpiInput")?.value || "").trim().toLowerCase();
+  const note = ($("payUpiChangeNote")?.value || "").trim();
+  const confirmUnverified = !!$("payConfirmUnverifiedChk")?.checked;
+  if(!nextUpi || !/^[a-z0-9._-]{2,}@[a-z0-9.-]{2,}$/.test(nextUpi)){
+    if(msg) msg.textContent = "Enter a valid UPI ID (format: handle@provider).";
+    return;
+  }
+  if(btn) btn.disabled = true;
+  if(msg) msg.textContent = "Saving updated UPI configuration...";
+  try{
+    const verificationToken = (pendingUpiVerification && pendingUpiVerification.upiId === nextUpi) ? (pendingUpiVerification.verificationToken || "") : "";
+    const d = await request("/admin/payments/settings", "POST", {
+      ownerUpiId: nextUpi,
+      note: note,
+      verificationToken: verificationToken,
+      confirmUnverified: confirmUnverified
+    });
     const savedUpi = d.ownerUpiId || nextUpi;
+    signupCfg.upiConfigured = true;
     signupCfg.upiId = savedUpi;
+    signupCfg.payeeName = d.payeeName || "";
+    signupCfg.upiVerificationStatus = d.verificationStatus || "UNVERIFIED";
+    renderPubUpiStatusUi();
     if($("payCurrentUpiDisplay")) $("payCurrentUpiDisplay").textContent = savedUpi;
-    if($("pubUpiIdLabel")) $("pubUpiIdLabel").textContent = savedUpi;
+    if($("payCurrentNameDisplay")) $("payCurrentNameDisplay").textContent = d.payeeName || "UPI NAME VERIFICATION UNAVAILABLE";
     if(subDashCache && subDashCache.paymentConfig) subDashCache.paymentConfig.upiId = savedUpi;
     if($("payUpiChangeNote")) $("payUpiChangeNote").value = "";
-    if(msg) msg.textContent = "Updated active UPI ID to " + savedUpi + ". Live across Website, Customer Payments, and Sub Admin Panel.";
-    showToast("UPI ID updated to " + savedUpi);
+    if(msg) msg.textContent = "Saved active UPI ID " + savedUpi + " (" + (d.verificationStatus || "UNVERIFIED") + "). Live across Website, Android, and Sub Admin Panel.";
+    showToast("UPI configuration saved: " + savedUpi);
   }catch(e){
     if(msg) msg.textContent = e.message || "Could not update UPI ID";
   }finally{
@@ -2000,13 +2262,16 @@ async function savePaymentUpiSettings(){
 async function openAiPaymentInspector(orderId){
   const d = await request("/admin/purchases/detail?orderId=" + encodeURIComponent(orderId));
   const p = d.purchase;
+  const tr = d.trackingRecord || {};
   const ai = d.aiAnalysis || {};
   const ext = ai.extracted || {};
   const ts = ai.timestampComparison || {};
   const matchedOrders = Array.from(new Set([].concat(p.duplicateScreenshotOrders || [], d.matchedScreenshotOrders || []).filter(Boolean)));
   const hasDupShot = !!p.duplicateScreenshotWarning || matchedOrders.length > 0;
   let shotHtml = "<p class='muted'>No screenshot uploaded for this order.</p>";
-  if(p.hasScreenshot){
+  if(p.screenshotPurged){
+    shotHtml = "<div class='item muted'>Screenshot binary purged after 60-day retention policy. Permanent tracking, verification summary, and activation records remain preserved.</div>";
+  }else if(p.hasScreenshot){
     const sRes = await request("/admin/purchases/screenshot?orderId=" + encodeURIComponent(orderId) + "&format=json");
     const s = sRes.screenshot;
     shotZoomPct = 100;
@@ -2032,26 +2297,38 @@ async function openAiPaymentInspector(orderId){
       + "</div>"
     : "";
 
+  const trackId = p.paymentTrackingId || tr.payment_tracking_id || "";
+  const curReviewNote = p.manualReviewNote || tr.manual_review_note || "";
+
   openRecordModal("AI Payment Verification — " + p.orderId, ""
     + dupBanner
     + "<div class='grid'>"
-    + "<div class='item'><b>Customer / Device:</b> " + esc(p.customerRef || "-") + " / " + esc(p.deviceId) + "<br>"
+    + "<div class='item'><b>Payment Tracking ID:</b> " + (trackId ? ("<code>" + esc(trackId) + "</code> <button type='button' class='secondary' style='padding:2px 6px;font-size:11px' onclick=\\"copyValue('" + esc(trackId) + "','Payment Tracking ID')\\">Copy</button>") : "None yet") + "<br>"
+    + "<b>Customer / Device:</b> " + esc(p.customerRef || "-") + " / " + esc(p.deviceId) + "<br>"
     + "<b>Package:</b> " + esc(p.packageName) + " (" + fmtCurr(p.currency) + p.amount + ")<br>"
+    + "<b>Unique Payment Remark:</b> " + esc(p.uniqueRemark || "-") + "<br>"
     + "<b>Receiver UPI:</b> " + esc(ext.receiverUpi || p.recipientUpi || "-") + "<br>"
-    + "<b>Payer Info:</b> " + esc(p.payerInfo || ext.payerInfo || "-") + "<br>"
+    + "<b>Payer Info:</b> " + esc(p.payerInfo || ext.payerInfo || p.payerNameReference || "-") + "<br>"
     + "<b>UTR / Txn ID:</b> " + esc(p.upiTxnRef || "-") + "<br>"
     + "<b>Extracted Date/Time:</b> " + esc((p.paymentDate + " " + p.paymentTime).trim() || "-") + "<br>"
     + "<b>Timestamp Comparison:</b> " + esc(ts.note || "N/A") + (ts.deltaSeconds !== null && ts.deltaSeconds !== undefined ? " (" + ts.deltaSeconds + "s)" : "") + "</div>"
-    + "<div class='item'><b>Verification Status:</b> " + badgeFor(p.verificationResult) + " | <b>Order Status:</b> " + badgeFor(p.paymentStatus) + "<br>"
-    + "<b>Bank Settlement:</b> " + (p.bankVerified ? "<span class='badge badge-ok'>Confirmed</span>" : "<span class='badge badge-warn'>AI Screenshot Only (Not Bank Confirmed)</span>") + "<br>"
+    + "<div class='item'><b>Tracking Status:</b> " + badgeFor(p.trackingStatus || "-") + "<br>"
+    + "<b>Verification Status:</b> " + badgeFor(p.verificationResult) + " | <b>Order Status:</b> " + badgeFor(p.paymentStatus) + "<br>"
+    + "<b>Bank Settlement:</b> " + (p.bankVerified ? "<span class='badge badge-ok'>Confirmed</span>" : "<span class='badge badge-warn'>Not Bank Confirmed</span>") + "<br>"
     + "<b>Confidence:</b> " + (p.verificationConfidence || 0) + "% | <b>Manipulation Score:</b> " + (p.manipulationScore || 0) + "%<br>"
     + "<b>AI Analyzer:</b> " + esc(ai.analyzerSource || "-") + (ai.analyzerDiagnostic ? " (" + esc(ai.analyzerDiagnostic) + ")" : "") + "<br>"
     + "<b>Forensics Indicators:</b> " + esc((ai.manipIndicators || []).join("; ") || "None detected") + "<br>"
     + "<b>Generated Key:</b> " + esc(p.generatedKeyHint || "None")
     + (p.generatedKeyHint ? " <button type='button' class='secondary' onclick=\\"copyKey('" + esc(p.generatedKeyHint) + "')\\">Copy</button>" : "")
     + "</div></div>"
+    + "<div class='item' style='margin:8px 0'>"
+    + "<label style='margin-top:0'>Manual Review Note (visible on customer Tracking ID lookup)</label>"
+    + "<textarea id='inspReviewNote' rows='2' placeholder='Optional status or clarification note for customer / audit...'>" + esc(curReviewNote) + "</textarea>"
+    + "<button type='button' class='secondary' onclick=\\"saveManualReviewNote('" + esc(p.orderId) + "')\\">Save Manual Review Note</button>"
+    + "<span id='inspReviewNoteMsg' class='msg' style='margin-left:8px'></span>"
+    + "</div>"
     + "<div style='margin:8px 0;display:flex;flex-wrap:wrap;gap:6px'>"
-    + (p.hasScreenshot && p.paymentStatus !== "Successful" && p.paymentStatus !== "Cancelled" ? "<button type='button' class='secondary' onclick=\\"reverifyOrderScreenshot('" + esc(p.orderId) + "')\\">Re-run AI Verification</button>" : "")
+    + (p.hasScreenshot && !p.screenshotPurged && p.paymentStatus !== "Successful" && p.paymentStatus !== "Cancelled" ? "<button type='button' class='secondary' onclick=\\"reverifyOrderScreenshot('" + esc(p.orderId) + "')\\">Re-run AI Verification</button>" : "")
     + (p.paymentStatus !== "Successful" ? "<button type='button' class='green' onclick=\\"adminOrderAction('" + esc(p.orderId) + "','APPROVE')\\">Approve Manually</button>" : (!p.bankVerified ? "<button type='button' class='secondary' onclick=\\"adminOrderAction('" + esc(p.orderId) + "','APPROVE')\\">Mark Bank Confirmed</button>" : ""))
     + (p.generatedKeyHint && p.keyStatus !== "REVOKED" ? "<button type='button' class='warn' onclick=\\"adminOrderAction('" + esc(p.orderId) + "','REVOKE')\\">Revoke Key</button>" : "")
     + (p.generatedKeyHint && p.keyStatus === "REVOKED" ? "<button type='button' class='green' onclick=\\"adminOrderAction('" + esc(p.orderId) + "','ENABLE')\\">Enable Key</button>" : "")
@@ -2061,6 +2338,19 @@ async function openAiPaymentInspector(orderId){
     + "</div>"
     + shotHtml
     + "<h4 style='margin-top:12px'>Audit Trail</h4>" + logsHtml);
+}
+
+async function saveManualReviewNote(orderId){
+  const note = ($("inspReviewNote")?.value || "").trim();
+  const msg = $("inspReviewNoteMsg");
+  if(msg) msg.textContent = "Saving...";
+  try{
+    await request("/admin/purchases/review-note", "POST", { orderId: orderId, note: note });
+    if(msg) msg.textContent = "Saved!";
+    showToast("Manual review note saved for " + orderId);
+  }catch(e){
+    if(msg) msg.textContent = e.message || "Could not save note";
+  }
 }
 
 function adjustShotZoom(delta){
@@ -2092,7 +2382,7 @@ async function reverifyOrderScreenshot(orderId){
     });
     const d = await res.json();
     if(res.ok && d.ok){
-      showToast("AI Verification passed! Key: " + (d.activationKey || ""));
+      showToast(d.activationKey ? ("Key issued: " + d.activationKey) : ("Verification status: " + (d.verificationStatus || d.verificationResult)));
     }else{
       showToast(d.error || "Verification requires manual review");
     }
@@ -2426,7 +2716,7 @@ async function renderSubadminsPage(target){
     safeFetch("/admin/settings/server-domain", { serverDomain: "", buyPageUrl: "" }, "Server Domain"),
     safeFetch("/admin/subadmins/keys", { keys: [] }, "Subadmin Keys"),
     safeFetch("/admin/subadmins/pricing-overrides", { overrides: [] }, "Pricing Overrides"),
-    safeFetch("/admin/payments/settings", { ownerUpiId: signupCfg.upiId || "8116598478-2@ybl" }, "Payment Settings")
+    safeFetch("/admin/payments/settings", { ownerUpiId: signupCfg.upiId || "", upiConfigured: false }, "Payment Settings")
   ]);
 
   const apps = appsRes.applications || [];
@@ -2440,7 +2730,7 @@ async function renderSubadminsPage(target){
   const groupUrl = groupRes.whatsappGroupUrl || "https://chat.whatsapp.com/LuwhqlOricn7spjB7fPM6s?s=cl&p=a&iam=2";
   const serverDomain = domRes.serverDomain || "https://ultra-loader.ultraloader.workers.dev";
   const buyPageUrl = domRes.buyPageUrl || serverDomain;
-  const ownerUpiId = payCfgRes.ownerUpiId || domRes.ownerUpiId || signupCfg.upiId || "8116598478-2@ybl";
+  const ownerUpiId = payCfgRes.ownerUpiId || domRes.ownerUpiId || signupCfg.upiId || "Not Configured";
 
   const errorBannerHtml = loadErrors.length
     ? "<div class='item' style='border-left:4px solid var(--danger);background:#2b1118;margin-bottom:10px'><span class='badge badge-err'>API ERROR</span> " + esc(loadErrors.join(" | ")) + "</div>"
@@ -3336,7 +3626,7 @@ async function saveFlashConfig(){
 // ==========================================
 // SUB ADMIN SIGNUP MODAL (MULTI-STEP)
 // ==========================================
-let signupCfg = { upiId: "8116598478-2@ybl", whatsappGroupUrl: "https://chat.whatsapp.com/LuwhqlOricn7spjB7fPM6s?s=cl&p=a&iam=2", countries: [] };
+let signupCfg = { upiId: "", upiConfigured: false, payeeName: "", upiVerificationStatus: "UNCONFIGURED", whatsappGroupUrl: "https://chat.whatsapp.com/LuwhqlOricn7spjB7fPM6s?s=cl&p=a&iam=2", countries: [] };
 let signupSessionId = "";
 let signupUsernameEdited = false;
 let signupResendTimer = null;
@@ -3356,8 +3646,7 @@ async function ensurePublicConfig(){
     const d = await r.json();
     if(r.ok && d.ok){
       signupCfg = d;
-      const lbl = $("pubUpiIdLabel");
-      if(lbl && d.upiId) lbl.textContent = d.upiId;
+      renderPubUpiStatusUi();
       updateWaLinks(d.whatsappGroupUrl);
     }
   }catch{}
@@ -3794,13 +4083,19 @@ function renderSubBalanceRequestsList(list){
 }
 
 function openSubAddBalanceModal(){
-  const upiId = (subDashCache && subDashCache.paymentConfig && subDashCache.paymentConfig.upiId) || signupCfg.upiId || "8116598478-2@ybl";
+  const upiId = (subDashCache && subDashCache.paymentConfig && subDashCache.paymentConfig.upiId) || (signupCfg.upiConfigured ? signupCfg.upiId : "") || "";
+  const payeeName = (subDashCache && subDashCache.paymentConfig && subDashCache.paymentConfig.payeeName) || signupCfg.payeeName || "";
+  if(!upiId){
+    showToast("Payment receiver UPI ID is not configured by Main Admin.");
+  }
   openRecordModal("Add Balance Request (Custom Amount)", ""
-    + "<div class='item' style='border-left:3px solid var(--green)'>"
-    + "<b>Payment Instructions:</b><br>"
-    + "Send your chosen amount directly via UPI to <b>" + esc(upiId) + "</b> (Ultra Loader).<br>"
-    + "Then upload your full payment screenshot below. Main Admin will verify and credit your wallet."
-    + "</div>"
+    + (upiId
+        ? "<div class='item' style='border-left:3px solid var(--green)'>"
+          + "<b>Payment Instructions:</b><br>"
+          + "Send your chosen amount directly via UPI to <b>" + esc(upiId) + "</b>" + (payeeName ? " (" + esc(payeeName) + ")" : "") + ".<br>"
+          + "Then upload your full payment screenshot below. Main Admin will verify and credit your wallet."
+          + "</div>"
+        : "<div class='item' style='border-left:3px solid var(--danger);background:#2b1118'><span class='badge badge-err'>UPI NOT CONFIGURED</span> Receiver UPI ID is not configured right now. Contact Main Admin before sending payment.</div>")
     + "<label>Enter Amount (₹) * — No package required</label>"
     + "<input id='balReqAmt' type='number' min='1' placeholder='e.g. 500, 1000, 2000, 5000, 10000'>"
     + "<label>Payment Method *</label>"

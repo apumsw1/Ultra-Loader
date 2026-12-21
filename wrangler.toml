@@ -13,7 +13,13 @@ binding = "AI"
 
 [vars]
 GEMINI_VISION_MODEL = "gemini-2.5-flash"
+SCREENSHOT_RETENTION_DAYS = "60"
 WORKERS_AI_VISION_MODEL = "@cf/moondream/moondream3.1-9B-A2B"
+
+# Optional private R2 bucket binding for uploaded payment screenshots (D1 blob fallback works when omitted):
+# [[r2_buckets]]
+# binding = "SCREENSHOTS_R2"
+# bucket_name = "ultra-loader-screenshots"
 
 [triggers]
 crons = ["*/15 * * * *"]

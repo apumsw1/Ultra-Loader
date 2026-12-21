@@ -87,6 +87,28 @@ async function api(env, path, { method = "GET", body, token } = {}) {
   return { status: res.status, data };
 }
 
+async function configureTestUpi(env, adminToken, ownerUpiId = "merchant@okicici", note = "Test UPI Setup") {
+  const res = await api(env, "/api/admin/payments/settings", {
+    method: "POST",
+    token: adminToken,
+    body: { ownerUpiId, confirmUnverified: true, note }
+  });
+  assert.equal(res.status, 200, JSON.stringify(res.data));
+  return res.data;
+}
+
+async function signWebhook(secret, rawBody) {
+  const key = await crypto.subtle.importKey(
+    "raw",
+    new TextEncoder().encode(secret),
+    { name: "HMAC", hash: "SHA-256" },
+    false,
+    ["sign"]
+  );
+  const sig = await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(rawBody));
+  return Array.from(new Uint8Array(sig)).map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
 test("1. Safe legacy migration preserves existing keys, subadmins, balances and upgrades devices PK", async () => {
   const sqlite = new DatabaseSync(":memory:");
   // Simulate old production schema before multi-key / dynamic pricing migration.
@@ -509,7 +531,7 @@ test("2-9. Complete Incremental Pricing, Balance Validation, Idempotency, Reset,
   assert.equal(fullKey1dHistory.data.transactions.length, 4);
 });
 
-test("10. Live Package Sync, UPI Order Creation (8116598478-2@ybl), Client Signal Guard, Admin Confirm & Activation Sync", async () => {
+test("10. Live Package Sync, Global UPI Order Creation, Client Signal Guard, Admin Confirm & Activation Sync", async () => {
   const sqlite = new DatabaseSync(":memory:");
   const env = makeEnv(sqlite);
 
@@ -517,6 +539,8 @@ test("10. Live Package Sync, UPI Order Creation (8116598478-2@ybl), Client Signa
     method: "POST",
     body: { password: "admin-secret-password" }
   })).data.token;
+
+  await configureTestUpi(env, adminToken, "merchant@okicici");
 
   // Create a subadmin to verify RBAC isolation
   await api(env, "/api/admin/subadmins", {
@@ -534,10 +558,11 @@ test("10. Live Package Sync, UPI Order Creation (8116598478-2@ybl), Client Signa
   assert.equal((await api(env, "/api/admin/purchases", { token: subToken })).status, 401);
   assert.equal((await api(env, "/api/admin/purchases")).status, 401);
 
-  // Public GET /api/packages returns live packages and increments version when Main Admin updates
+  // Public GET /api/packages returns live packages and configured UPI
   const initialPkgs = await api(env, "/api/packages");
   assert.equal(initialPkgs.status, 200);
-  assert.equal(initialPkgs.data.upiId, "8116598478-2@ybl");
+  assert.equal(initialPkgs.data.upiConfigured, true);
+  assert.equal(initialPkgs.data.upiId, "merchant@okicici");
   const v1 = initialPkgs.data.version;
   assert.ok(initialPkgs.data.packages.length >= 6);
 
@@ -561,7 +586,7 @@ test("10. Live Package Sync, UPI Order Creation (8116598478-2@ybl), Client Signa
   assert.equal(afterAddPkgs.data.version, createdPkg.data.version);
   assert.ok(afterAddPkgs.data.packages.some(p => p.id === customPkgId && p.price === 249 && p.currency === "INR"));
 
-  // Customer creates UPI order with PhonePe; tampered price & recipientUpi MUST be ignored server-side
+  // Customer creates UPI order; tampered price & recipientUpi MUST be ignored server-side
   const deviceId = "CUST-DEV-UPI-01";
   const createOrder = await api(env, "/api/payments/create", {
     method: "POST",
@@ -578,12 +603,14 @@ test("10. Live Package Sync, UPI Order Creation (8116598478-2@ybl), Client Signa
   assert.equal(createOrder.status, 200);
   assert.equal(createOrder.data.amount, 249);
   assert.equal(createOrder.data.currency, "INR");
-  assert.equal(createOrder.data.recipientUpi, "8116598478-2@ybl");
+  assert.equal(createOrder.data.recipientUpi, "merchant@okicici");
+  assert.ok(createOrder.data.uniqueRemark.startsWith("ULORDER-"));
   assert.equal(createOrder.data.paymentStatus, "Pending");
   assert.equal(createOrder.data.bankVerified, false);
   assert.equal(createOrder.data.activationKey, null);
-  assert.ok(createOrder.data.upiUri.includes("pa=8116598478-2%40ybl"));
+  assert.ok(createOrder.data.upiUri.includes("pa=merchant%40okicici"));
   assert.ok(createOrder.data.upiUri.includes("am=249.00"));
+  assert.ok(createOrder.data.upiUri.includes(encodeURIComponent(createOrder.data.uniqueRemark)));
   const orderId = createOrder.data.orderId;
 
   // Idempotent replay with same requestId returns same orderId without creating duplicates
@@ -736,7 +763,7 @@ test("10. Live Package Sync, UPI Order Creation (8116598478-2@ybl), Client Signa
   assert.equal(adminOrderStillExists.status, 200);
   assert.equal(adminOrderStillExists.data.purchase.packageName, "14 Days Cyber Pass");
 
-  // Gateway webhook stub cleanly reports 501 until merchant gateway config is provided
+  // Gateway webhook stub cleanly reports 501 until PAYMENT_WEBHOOK_SECRET is configured
   const webhookStub = await api(env, "/api/payments/webhook", { method: "POST", body: {} });
   assert.equal(webhookStub.status, 501);
 });
@@ -833,9 +860,14 @@ async function uploadMultipart(env, fields, { ip = "10.0.0.10" } = {}) {
   return { status: res.status, data };
 }
 
-test("11. Login Page exposes BUY ACTIVATION KEY alongside Admin/Subadmin, QR SVG renders cleanly, & disabled packages blocked", async () => {
+test("11. Login Page exposes Unified Status Checker & Buy UI without hardcoded UPI, QR SVG renders cleanly, & disabled packages blocked", async () => {
   const sqlite = new DatabaseSync(":memory:");
   const env = makeEnv(sqlite);
+  const adminToken = (await api(env, "/api/admin/login", {
+    method: "POST",
+    body: { password: "admin-secret-password" }
+  })).data.token;
+  await configureTestUpi(env, adminToken, "store@okicici");
 
   const pageRes = await worker.fetch(new Request("https://worker.test/"), env);
   assert.equal(pageRes.status, 200);
@@ -843,9 +875,11 @@ test("11. Login Page exposes BUY ACTIVATION KEY alongside Admin/Subadmin, QR SVG
   assert.ok(html.includes("Admin Login"));
   assert.ok(html.includes("Subadmin Login"));
   assert.ok(html.includes("BUY ACTIVATION KEY"));
-  assert.ok(html.includes("8116598478-2@ybl"));
-  assert.ok(html.includes("PAY USING ANOTHER PHONE"));
-  assert.ok(html.includes("UPLOAD PAYMENT SCREENSHOT"));
+  assert.ok(html.includes("CHECK STATUS"));
+  assert.ok(html.includes("Download QR Image (PNG)"));
+  assert.ok(html.includes("SUBMIT / SEND FOR VERIFICATION"));
+  assert.ok(html.includes("অনুগ্রহ করে আপনার Transaction Tracking ID লিখে রাখুন।"));
+  assert.ok(!html.includes("8116598478-2@ybl"), "Hardcoded legacy UPI ID must not exist in HTML");
   assert.ok(html.includes("ULTRA LOADER"));
   assert.ok(html.includes("VPN APP"));
   assert.equal(/ULTRA\s+VPN|TRADING/i.test(html), false);
@@ -859,17 +893,12 @@ test("11. Login Page exposes BUY ACTIVATION KEY alongside Admin/Subadmin, QR SVG
     scriptMatch[1].indexOf("// Initial boot")
   );
   const renderUpiQrSvg = new Function(qrSection + "\nreturn renderUpiQrSvg;")();
-  const svg = renderUpiQrSvg("upi://pay?pa=8116598478-2@ybl&pn=ULTRA%20LOADER&tr=ORD-TEST123456&am=200.00&cu=INR");
+  const svg = renderUpiQrSvg("upi://pay?pa=store@okicici&am=200.00&cu=INR&tn=ULORDER-12345678&tr=ORD-TEST123456");
   assert.ok(svg.startsWith("<svg"));
   assert.ok(svg.includes("viewBox="));
   assert.ok(svg.includes("<path d='M"));
 
   // Admin disables plan_2d -> public catalog excludes it & create order rejects it
-  const adminToken = (await api(env, "/api/admin/login", {
-    method: "POST",
-    body: { password: "admin-secret-password" }
-  })).data.token;
-
   await api(env, "/api/admin/packages/status", {
     method: "POST",
     token: adminToken,
@@ -887,11 +916,18 @@ test("11. Login Page exposes BUY ACTIVATION KEY alongside Admin/Subadmin, QR SVG
   assert.equal(disabledOrder.status, 400);
 });
 
-test("12-13. Valid Screenshot (PNG/JPEG/WebP) Auto-Check -> PROVISIONAL Key, Copy Instruction, Idempotent Retry, & /api/activate", async () => {
+test("12-13. Valid Screenshot (PNG/JPEG/WebP) Auto-Check -> SCREENSHOT_MATCHED + Tracking ID (No Auto-Key), Settlement -> 1 ACTIVE Key & /api/activate", async () => {
   const sqlite = new DatabaseSync(":memory:");
   const env = makeEnv(sqlite);
+  env.PAYMENT_WEBHOOK_SECRET = "webhook-test-secret-123";
   let receiptText = "";
   env.SCREENSHOT_ANALYZER = async () => receiptText;
+
+  const admToken = (await api(env, "/api/admin/login", {
+    method: "POST",
+    body: { password: "admin-secret-password" }
+  })).data.token;
+  await configureTestUpi(env, admToken, "store@okicici");
 
   const deviceId = "WEB-CUST-VALID-01";
   const orderRes = await api(env, "/api/payments/create", {
@@ -908,13 +944,13 @@ test("12-13. Valid Screenshot (PNG/JPEG/WebP) Auto-Check -> PROVISIONAL Key, Cop
   });
   assert.equal(orderRes.status, 200);
   assert.equal(orderRes.data.amount, 200);
-  assert.equal(orderRes.data.recipientUpi, "8116598478-2@ybl");
-  assert.ok(orderRes.data.qrPayload.includes("pa=8116598478-2%40ybl"));
+  assert.equal(orderRes.data.recipientUpi, "store@okicici");
+  assert.ok(orderRes.data.qrPayload.includes("pa=store%40okicici"));
   assert.ok(orderRes.data.expiresAt);
   const orderId = orderRes.data.orderId;
 
   const nowIso = new Date().toISOString();
-  receiptText = `PhonePe Payment Successful\nPaid ₹200.00 to 8116598478-2@ybl\nUTR: 419283746501\nDate: ${nowIso}`;
+  receiptText = `PhonePe Payment Successful\nPaid ₹200.00 to store@okicici\nUTR: 419283746501\nRemark: ${orderRes.data.uniqueRemark}\nDate: ${nowIso}`;
 
   const up1 = await uploadMultipart(env, {
     orderId,
@@ -923,17 +959,39 @@ test("12-13. Valid Screenshot (PNG/JPEG/WebP) Auto-Check -> PROVISIONAL Key, Cop
   });
   assert.equal(up1.status, 200);
   assert.equal(up1.data.ok, true);
-  assert.equal(up1.data.paymentStatus, "Successful");
-  assert.equal(up1.data.verificationResult, "SCREENSHOT_VERIFIED");
-  assert.equal(up1.data.verificationBanner, "PAYMENT SCREENSHOT VERIFIED");
-  assert.equal(up1.data.keyStatus, "ACTIVE");
+  assert.equal(up1.data.paymentStatus, "Pending");
+  assert.equal(up1.data.verificationResult, "SCREENSHOT_MATCHED");
+  assert.equal(up1.data.verificationStatus, "PENDING_PROVIDER_CONFIRMATION");
+  assert.equal(up1.data.trackingStatus, "PENDING_PROVIDER_CONFIRMATION");
+  assert.ok(up1.data.paymentTrackingId && up1.data.paymentTrackingId.startsWith("ULTX-"));
   assert.equal(up1.data.screenshotVerified, true);
   assert.equal(up1.data.bankVerified, false);
-  assert.equal(up1.data.copyInstruction, "COPY KEY");
-  assert.ok(up1.data.activationKey.startsWith("UL-"));
-  const issuedKey = up1.data.activationKey;
+  assert.equal(up1.data.activationKey, null, "Screenshot alone MUST NEVER generate an activation key");
+  assert.equal(sqlite.prepare("SELECT COUNT(*) AS n FROM activation_keys").get().n, 0);
 
-  // Duplicate upload retry on same order MUST return the same key and never generate a second key
+  // Settle via signed webhook -> issues strictly 1 ACTIVE key
+  const whPayload = JSON.stringify({
+    eventId: "ev-match-1",
+    event: "payment.captured",
+    orderId,
+    providerReference: "PG-TXN-1001",
+    amount: 200,
+    upiId: "store@okicici",
+    utr: "419283746501"
+  });
+  const whSig = await signWebhook(env.PAYMENT_WEBHOOK_SECRET, whPayload);
+  const whRes = await worker.fetch(new Request("https://worker.test/api/payments/webhook", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-Webhook-Signature": whSig },
+    body: whPayload
+  }), env);
+  assert.equal(whRes.status, 200);
+  const whData = await whRes.json();
+  assert.equal(whData.paymentStatus, "Successful");
+  assert.ok(whData.activationKey && whData.activationKey.startsWith("UL-"));
+  const issuedKey = whData.activationKey;
+
+  // Duplicate upload retry on settled order returns cached state and never creates a second key
   const upRetry = await uploadMultipart(env, {
     orderId,
     deviceId,
@@ -943,20 +1001,6 @@ test("12-13. Valid Screenshot (PNG/JPEG/WebP) Auto-Check -> PROVISIONAL Key, Cop
   assert.equal(upRetry.data.idempotentReplay, true);
   assert.equal(upRetry.data.activationKey, issuedKey);
   assert.equal(sqlite.prepare("SELECT COUNT(*) AS n FROM activation_keys").get().n, 1);
-
-  // Page reload / status endpoint returns Successful + key immediately with zero manual admin approval needed
-  const admToken = (await api(env, "/api/admin/login", {
-    method: "POST",
-    body: { password: "admin-secret-password" }
-  })).data.token;
-  const reqQueue = await api(env, "/api/admin/purchases?view=requests", { token: admToken });
-  assert.equal(reqQueue.status, 200);
-  assert.equal(reqQueue.data.purchases.some(p => p.orderId === orderId), false);
-  const aiQueue = await api(env, "/api/admin/purchases?view=ai", { token: admToken });
-  assert.equal(aiQueue.status, 200);
-  assert.equal(aiQueue.data.purchases.some(p => p.orderId === orderId && p.verificationResult === "SCREENSHOT_VERIFIED" && p.paymentStatus === "Successful"), true);
-  const ovRes = await api(env, "/api/admin/overview", { token: admToken });
-  assert.equal(ovRes.data.stats.pendingPaymentRequests, 0);
 
   // Issued ACTIVE key activates cleanly in Ultra Loader & keeps keyStatus='ACTIVE'
   const act = await api(env, "/api/activate", {
@@ -973,9 +1017,8 @@ test("12-13. Valid Screenshot (PNG/JPEG/WebP) Auto-Check -> PROVISIONAL Key, Cop
   );
   assert.equal(statusAfterAct.status, 200);
   assert.equal(statusAfterAct.data.paymentStatus, "Successful");
-  assert.equal(statusAfterAct.data.verificationResult, "SCREENSHOT_VERIFIED");
+  assert.equal(statusAfterAct.data.trackingStatus, "ACTIVATION_KEY_GENERATED");
   assert.equal(statusAfterAct.data.activationKey, issuedKey);
-  assert.equal(statusAfterAct.data.awaitingAdminConfirmation, false);
   assert.equal(statusAfterAct.data.activationStatus, "Activated");
 
   // Also test JPEG and WebP screenshots succeed through inspectImageBytes
@@ -987,12 +1030,12 @@ test("12-13. Valid Screenshot (PNG/JPEG/WebP) Auto-Check -> PROVISIONAL Key, Cop
       method: "POST",
       body: { packageId: "plan_1d", deviceId: `WEB-FMT-${idx}`, paymentMethod: "GPAY", requestId: `fmt-req-${idx}` }
     });
-    receiptText = `Payment Completed ₹50.00 receiver 8116598478-2@ybl Txn ID: TXN889900112${idx} at ${new Date().toISOString()}`;
+    receiptText = `Payment Completed ₹50.00 receiver store@okicici Txn ID: TXN889900112${idx} at ${new Date().toISOString()}`;
     const res = await uploadMultipart(env, { orderId: o.data.orderId, deviceId: `WEB-FMT-${idx}`, screenshot: fmt[1] });
     assert.equal(res.status, 200);
-    assert.equal(res.data.paymentStatus, "Successful");
-    assert.equal(res.data.verificationResult, "SCREENSHOT_VERIFIED");
-    assert.equal(res.data.keyStatus, "ACTIVE");
+    assert.equal(res.data.paymentStatus, "Pending");
+    assert.equal(res.data.verificationResult, "SCREENSHOT_MATCHED");
+    assert.equal(res.data.activationKey, null);
   }
 });
 
@@ -1000,6 +1043,11 @@ test("14-15. Unconfigured OCR Guard + Spoofable Client Text Blocked + Negative V
   const sqlite = new DatabaseSync(":memory:");
   const env = makeEnv(sqlite);
   const deviceId = "WEB-NEG-01";
+  const admToken = (await api(env, "/api/admin/login", {
+    method: "POST",
+    body: { password: "admin-secret-password" }
+  })).data.token;
+  await configureTestUpi(env, admToken, "store@okicici");
 
   // 14. Without SCREENSHOT_ANALYZER or AI, client ocrText MUST be ignored -> REVIEW REQUIRED, ZERO key
   const oNoOcr = await api(env, "/api/payments/create", {
@@ -1009,7 +1057,7 @@ test("14-15. Unconfigured OCR Guard + Spoofable Client Text Blocked + Negative V
   const spoofAttempt = await uploadMultipart(env, {
     orderId: oNoOcr.data.orderId,
     deviceId,
-    ocrText: `Payment Successful ₹200.00 8116598478-2@ybl UTR: 999888777666 ${new Date().toISOString()}`,
+    ocrText: `Payment Successful ₹200.00 store@okicici UTR: 999888777666 ${new Date().toISOString()}`,
     screenshot: { bytes: makeMinimalPng(800, 1400, 41), name: "spoof.png", type: "image/png" }
   });
   assert.equal(spoofAttempt.status, 422);
@@ -1022,12 +1070,12 @@ test("14-15. Unconfigured OCR Guard + Spoofable Client Text Blocked + Negative V
   env.SCREENSHOT_ANALYZER = async () => mockText;
   const nowIso = new Date().toISOString();
   const cases = [
-    { name: "wrong amount", text: `Payment Successful ₹100.00 to 8116598478-2@ybl UTR: 511122223331 ${nowIso}`, expectedStatus: "Rejected" },
+    { name: "wrong amount", text: `Payment Successful ₹100.00 to store@okicici UTR: 511122223331 ${nowIso}`, expectedStatus: "Rejected" },
     { name: "wrong UPI", text: `Payment Successful ₹200.00 to attacker@okicici UTR: 511122223332 ${nowIso}`, expectedStatus: "Rejected" },
-    { name: "failed status", text: `Payment Failed ₹200.00 to 8116598478-2@ybl UTR: 511122223333 ${nowIso}`, expectedStatus: "Rejected" },
-    { name: "missing UTR", text: `Payment Successful ₹200.00 to 8116598478-2@ybl ${nowIso}`, expectedStatus: "Pending Review" },
+    { name: "failed status", text: `Payment Failed ₹200.00 to store@okicici UTR: 511122223333 ${nowIso}`, expectedStatus: "Rejected" },
+    { name: "missing UTR", text: `Payment Successful ₹200.00 to store@okicici ${nowIso}`, expectedStatus: "Pending Review" },
     { name: "blurry/unreadable", text: "", expectedStatus: "Pending Review" },
-    { name: "stale timestamp outside 5m window", text: `Payment Successful ₹200.00 to 8116598478-2@ybl UTR: 511122223334 2025-01-01T10:00:00Z`, expectedStatus: "Rejected" }
+    { name: "stale timestamp outside 5m window", text: `Payment Successful ₹200.00 to store@okicici UTR: 511122223334 2025-01-01T10:00:00Z`, expectedStatus: "Rejected" }
   ];
 
   for (let i = 0; i < cases.length; i++) {
@@ -1050,19 +1098,24 @@ test("14-15. Unconfigured OCR Guard + Spoofable Client Text Blocked + Negative V
   assert.equal(sqlite.prepare("SELECT COUNT(*) AS n FROM activation_keys").get().n, 0);
 });
 
-test("16-18. 5-Min Expiry (410), Duplicate UTR (409), Duplicate Screenshot SHA-256 (409), & Malicious Upload Validation (400)", async () => {
+test("16-18. 5-Min Expiry (410), Duplicate UTR (409), Duplicate Screenshot SHA-256 Flag, & Malicious Upload Validation (400)", async () => {
   const sqlite = new DatabaseSync(":memory:");
   const env = makeEnv(sqlite);
   let receiptText = "";
   env.SCREENSHOT_ANALYZER = async () => receiptText;
   const deviceId = "WEB-SEC-01";
+  const secAdminTok = (await api(env, "/api/admin/login", {
+    method: "POST",
+    body: { password: env.ADMIN_PASSWORD }
+  })).data.token;
+  await configureTestUpi(env, secAdminTok, "store@okicici");
 
-  // 16. Expired order (> 10 minutes) rejected with 410 and ZERO key
+  // 16. Expired order (> 5 minutes) rejected with 410 and ZERO key
   const expOrd = await api(env, "/api/payments/create", {
     method: "POST",
     body: { packageId: "plan_1d", deviceId, paymentMethod: "PAYTM", requestId: "exp-1" }
   });
-  const pastIso = new Date(Date.now() - 12 * 60_000).toISOString();
+  const pastIso = new Date(Date.now() - 6 * 60_000).toISOString();
   sqlite.prepare("UPDATE payment_orders SET created_at=?, expires_at=? WHERE id=?").run(pastIso, pastIso, expOrd.data.orderId);
   const expUpload = await uploadMultipart(env, {
     orderId: expOrd.data.orderId,
@@ -1079,21 +1132,22 @@ test("16-18. 5-Min Expiry (410), Duplicate UTR (409), Duplicate Screenshot SHA-2
     method: "POST",
     body: { packageId: "plan_1d", deviceId, paymentMethod: "PHONEPE", requestId: "dup-a" }
   });
-  receiptText = `Payment Successful ₹50.00 to 8116598478-2@ybl UTR: 700112233445 ${new Date().toISOString()}`;
+  receiptText = `Payment Successful ₹50.00 to store@okicici UTR: 700112233445 ${new Date().toISOString()}`;
   const resA = await uploadMultipart(env, {
     orderId: oA.data.orderId,
     deviceId,
     screenshot: { bytes: sharedBytes, name: "a.png", type: "image/png" }
   });
   assert.equal(resA.status, 200);
-  assert.ok(resA.data.activationKey);
+  assert.equal(resA.data.activationKey, null);
+  assert.ok(resA.data.paymentTrackingId && resA.data.paymentTrackingId.startsWith("ULTX-"));
 
   // Same binary with DIFFERENT genuine UTR on Order B -> saved in payment_screenshots, queued Pending Review with fraud warning
   const oB = await api(env, "/api/payments/create", {
     method: "POST",
     body: { packageId: "plan_1d", deviceId, paymentMethod: "PHONEPE", requestId: "dup-b" }
   });
-  receiptText = `Payment Successful ₹50.00 to 8116598478-2@ybl UTR: 700112233446 ${new Date().toISOString()}`;
+  receiptText = `Payment Successful ₹50.00 to store@okicici UTR: 700112233446 ${new Date().toISOString()}`;
   const resB = await uploadMultipart(env, {
     orderId: oB.data.orderId,
     deviceId,
@@ -1106,11 +1160,7 @@ test("16-18. 5-Min Expiry (410), Duplicate UTR (409), Duplicate Screenshot SHA-2
   assert.equal(resB.data.duplicateScreenshotWarning, true);
   assert.ok(Array.isArray(resB.data.duplicateScreenshotOrders) && resB.data.duplicateScreenshotOrders.includes(oA.data.orderId));
 
-  // Admin logs in, inspects duplicate warning on Order B, and manually approves to issue key
-  const secAdminTok = (await api(env, "/api/admin/login", {
-    method: "POST",
-    body: { password: env.ADMIN_PASSWORD }
-  })).data.token;
+  // Admin inspects duplicate warning on Order B, and manually approves to issue key
   const detailB = await api(env, `/api/admin/purchases/detail?orderId=${encodeURIComponent(oB.data.orderId)}`, {
     token: secAdminTok
   });
@@ -1128,12 +1178,12 @@ test("16-18. 5-Min Expiry (410), Duplicate UTR (409), Duplicate Screenshot SHA-2
   assert.equal(approveB.data.purchase.paymentStatus, "Successful");
   assert.equal(approveB.data.purchase.generatedKeyHint, approveB.data.key);
 
-  // Different binary with formatted/spaced SAME UTR on Order C -> normalized UTR check still 409 Rejected, ZERO key
+  // Different binary with formatted/spaced SAME UTR on Order C -> normalized UTR check still 409 Rejected, ZERO key, Tracking ID still created
   const oC = await api(env, "/api/payments/create", {
     method: "POST",
     body: { packageId: "plan_1d", deviceId, paymentMethod: "GPAY", requestId: "dup-c" }
   });
-  receiptText = `Payment Successful ₹50.00 to 8116598478-2@ybl UTR: 7001 1223-3445 ${new Date().toISOString()}`;
+  receiptText = `Payment Successful ₹50.00 to store@okicici UTR: 7001 1223-3445 ${new Date().toISOString()}`;
   const resC = await uploadMultipart(env, {
     orderId: oC.data.orderId,
     deviceId,
@@ -1142,6 +1192,7 @@ test("16-18. 5-Min Expiry (410), Duplicate UTR (409), Duplicate Screenshot SHA-2
   assert.equal(resC.status, 409);
   assert.equal(resC.data.paymentStatus, "Rejected");
   assert.equal(resC.data.activationKey, null);
+  assert.ok(resC.data.paymentTrackingId && resC.data.paymentTrackingId.startsWith("ULTX-"));
 
   // 18. Upload format/dimension/URL/size rejections
   const oD = await api(env, "/api/payments/create", {
@@ -1188,6 +1239,8 @@ test("19-21. Main Admin Only Screenshot Viewer, Key Promote/Revoke/Enable/Reject
     body: { password: "admin-secret-password" }
   })).data.token;
 
+  await configureTestUpi(env, adminToken, "store@okicici");
+
   await api(env, "/api/admin/subadmins", {
     method: "POST",
     token: adminToken,
@@ -1198,20 +1251,20 @@ test("19-21. Main Admin Only Screenshot Viewer, Key Promote/Revoke/Enable/Reject
     body: { username: "subrbac", password: "Password123!" }
   })).data.token;
 
-  // Create provisional order & pending-review order
+  // Create matched screenshot order + pending-review order
   const dev = "WEB-ADMIN-FLOW-1";
   const o1 = await api(env, "/api/payments/create", {
     method: "POST",
     body: { packageId: "plan_7d", deviceId: dev, customerRef: "VIP Buyer", paymentMethod: "PHONEPE", requestId: "adm-1" }
   });
-  receiptText = `Payment Successful ₹200.00 to 8116598478-2@ybl UTR: 811223344556 ${new Date().toISOString()}`;
+  receiptText = `Payment Successful ₹200.00 to store@okicici UTR: 811223344556 ${new Date().toISOString()}`;
   const up1 = await uploadMultipart(env, {
     orderId: o1.data.orderId,
     deviceId: dev,
     screenshot: { bytes: makeMinimalPng(800, 1400, 81), name: "vip.png", type: "image/png" }
   });
   assert.equal(up1.status, 200);
-  const key1 = up1.data.activationKey;
+  assert.equal(up1.data.activationKey, null);
 
   const o2 = await api(env, "/api/payments/create", {
     method: "POST",
@@ -1233,6 +1286,19 @@ test("19-21. Main Admin Only Screenshot Viewer, Key Promote/Revoke/Enable/Reject
   assert.equal(shotJson.status, 200);
   assert.ok(shotJson.data.screenshot.dataUrl.startsWith("data:image/png;base64,"));
 
+  // Main Admin confirms settlement -> bankVerified=true & strictly 1 ACTIVE key generated
+  const promoteRes = await api(env, "/api/admin/purchases/decision", {
+    method: "POST",
+    token: adminToken,
+    body: { orderId: o1.data.orderId, action: "APPROVE", reason: "Settled in YBL bank account" }
+  });
+  assert.equal(promoteRes.status, 200);
+  const key1 = promoteRes.data.key;
+  assert.ok(key1 && key1.startsWith("UL-"));
+  assert.equal(promoteRes.data.purchase.keyStatus, "ACTIVE");
+  assert.equal(promoteRes.data.purchase.bankVerified, true);
+  assert.equal(sqlite.prepare("SELECT COUNT(*) AS n FROM activation_keys").get().n, 1);
+
   // 20. Filter by keyStatus=ACTIVE and search UTR
   const filteredActive = await api(
     env,
@@ -1242,18 +1308,6 @@ test("19-21. Main Admin Only Screenshot Viewer, Key Promote/Revoke/Enable/Reject
   assert.equal(filteredActive.status, 200);
   assert.equal(filteredActive.data.purchases.length, 1);
   assert.equal(filteredActive.data.purchases[0].customerRef, "VIP Buyer");
-
-  // Promote Provisional bank settlement -> bankVerified=true (no duplicate key created)
-  const promoteRes = await api(env, "/api/admin/purchases/decision", {
-    method: "POST",
-    token: adminToken,
-    body: { orderId: o1.data.orderId, action: "APPROVE", reason: "Settled in YBL bank account" }
-  });
-  assert.equal(promoteRes.status, 200);
-  assert.equal(promoteRes.data.key, key1);
-  assert.equal(promoteRes.data.purchase.keyStatus, "ACTIVE");
-  assert.equal(promoteRes.data.purchase.bankVerified, true);
-  assert.equal(sqlite.prepare("SELECT COUNT(*) AS n FROM activation_keys").get().n, 1);
 
   // Revoke key -> blocks /api/activate; then re-enable -> allows /api/activate
   const revokeRes = await api(env, "/api/admin/purchases/decision", {
@@ -1300,8 +1354,8 @@ test("19-21. Main Admin Only Screenshot Viewer, Key Promote/Revoke/Enable/Reject
   assert.equal(detail1.status, 200);
   const actions = detail1.data.auditLogs.map(a => a.action);
   assert.ok(actions.includes("ORDER_CREATED"));
-  assert.ok(actions.includes("AI_SCREENSHOT_VERIFIED"));
-  assert.ok(actions.includes("ADMIN_PROMOTE_PROVISIONAL_TO_ACTIVE"));
+  assert.ok(actions.includes("AI_SCREENSHOT_MATCHED"));
+  assert.ok(actions.includes("ADMIN_CONFIRM_AND_GENERATE_KEY"));
   assert.ok(actions.includes("ADMIN_REVOKE_KEY"));
   assert.ok(actions.includes("ADMIN_ENABLE_KEY"));
 
@@ -1570,13 +1624,14 @@ test("23. AI Forensics Tampering Rejection, JFIF DPI Safe Pass, Configurable Set
     method: "POST",
     body: { password: "admin-secret-password" }
   })).data.token;
+  await configureTestUpi(env, adminToken, "store@okicici");
 
   // Tampered PNG containing "Adobe Photoshop CC" tEXt chunk MUST be REJECTED (score >= 65) -> ZERO key
   const oTamper = await api(env, "/api/payments/create", {
     method: "POST",
     body: { packageId: "plan_1d", deviceId: "FORENSIC-1", paymentMethod: "GPAY", requestId: "for-1" }
   });
-  receiptText = `Payment Successful ₹50.00 to 8116598478-2@ybl UTR: 912345678901 ${new Date().toISOString()}`;
+  receiptText = `Payment Successful ₹50.00 to store@okicici UTR: 912345678901 ${new Date().toISOString()}`;
   const tamperRes = await uploadMultipart(env, {
     orderId: oTamper.data.orderId,
     deviceId: "FORENSIC-1",
@@ -1588,24 +1643,32 @@ test("23. AI Forensics Tampering Rejection, JFIF DPI Safe Pass, Configurable Set
   assert.ok(tamperRes.data.manipulationScore >= 65);
   assert.equal(tamperRes.data.activationKey, null);
 
-  // JFIF APP0 DPI JPEG with valid payment details MUST pass cleanly with manipulationScore === 0
+  // JFIF APP0 DPI JPEG with valid payment details passes screenshot match (no auto key) and gets key only when admin confirms
   const oClean = await api(env, "/api/payments/create", {
     method: "POST",
     body: { packageId: "plan_7d", deviceId: "FORENSIC-2", paymentMethod: "PHONEPE", requestId: "for-2" }
   });
-  receiptText = `PhonePe Payment Successful ₹200.00 to 8116598478-2@ybl UTR: 922345678902 ${new Date().toISOString()}`;
+  receiptText = `PhonePe Payment Successful ₹200.00 to store@okicici UTR: 922345678902 ${new Date().toISOString()}`;
   const cleanRes = await uploadMultipart(env, {
     orderId: oClean.data.orderId,
     deviceId: "FORENSIC-2",
     screenshot: { bytes: makeMinimalJpeg(720, 1280, 7), name: "clean.jpg", type: "image/jpeg" }
   });
   assert.equal(cleanRes.status, 200);
-  assert.equal(cleanRes.data.paymentStatus, "Successful");
-  assert.equal(cleanRes.data.verificationResult, "SCREENSHOT_VERIFIED");
+  assert.equal(cleanRes.data.paymentStatus, "Pending");
+  assert.equal(cleanRes.data.verificationResult, "SCREENSHOT_MATCHED");
   assert.equal(cleanRes.data.bankVerified, false);
   assert.equal(cleanRes.data.manipulationScore, 0);
   assert.ok(cleanRes.data.verificationConfidence >= 75);
-  const validKey = cleanRes.data.activationKey;
+  assert.equal(cleanRes.data.activationKey, null);
+
+  const confirmClean = await api(env, "/api/admin/purchases/confirm", {
+    method: "POST",
+    token: adminToken,
+    body: { orderId: oClean.data.orderId, upiTxnRef: "922345678902" }
+  });
+  assert.equal(confirmClean.status, 200);
+  const validKey = confirmClean.data.key;
   assert.ok(validKey);
 
   // Public /api/keys/status checks live key
@@ -1632,6 +1695,7 @@ test("24. Admin Overview KPIs, Search/Pagination, Bulk Cancel/Soft-Delete/Restor
     method: "POST",
     body: { password: "admin-secret-password" }
   })).data.token;
+  await configureTestUpi(env, adminToken, "store@okicici");
 
   // Generate 3 keys with customerName + verify search & pagination
   for (let i = 1; i <= 3; i++) {
@@ -1991,6 +2055,11 @@ test("26. Centered Main Admin Dashboard UI, Direct Menu Cards, Back to Dashboard
 test("27. Gemini Interactions API (gemini-helium) Vision OCR Parsing, Real UPI Formats, & Honest Missing-Provider Diagnostic", async () => {
   const sqlite = new DatabaseSync(":memory:");
   const env = makeEnv(sqlite);
+  const admToken = (await api(env, "/api/admin/login", {
+    method: "POST",
+    body: { password: "admin-secret-password" }
+  })).data.token;
+  await configureTestUpi(env, admToken, "store@okicici");
 
   // 1. Missing vision provider returns honest diagnostic (not "blurry") and issues ZERO key
   const oNoProv = await api(env, "/api/payments/create", {
@@ -2027,7 +2096,7 @@ test("27. Gemini Interactions API (gemini-helium) Vision OCR Parsing, Real UPI F
       output_text: JSON.stringify({
         status: "PAYMENT SUCCESSFUL",
         amount: "₹200.00",
-        receiverUpi: "Ultra Loader (8116598478-2@ybl)",
+        receiverUpi: "Store (store@okicici)",
         payerInfo: "Rahul Sharma",
         txnRef: "4192 8374 6599",
         paymentDate: "",
@@ -2039,7 +2108,7 @@ test("27. Gemini Interactions API (gemini-helium) Vision OCR Parsing, Real UPI F
         misalignedText: "false",
         blurry: "false",
         indicators: [],
-        rawText: `Transaction Successful\nPaid to Ultra Loader (8116598478-2@ybl)\n₹200.00\n${phonePeStamp}\nUTR: 4192 8374 6599`
+        rawText: `Transaction Successful\nPaid to Store (store@okicici)\n₹200.00\n${phonePeStamp}\nUTR: 4192 8374 6599`
       })
     }), { status: 200, headers: { "Content-Type": "application/json" } });
   };
@@ -2064,12 +2133,13 @@ test("27. Gemini Interactions API (gemini-helium) Vision OCR Parsing, Real UPI F
     assert.equal(capturedBody.response_format?.mime_type, "application/json");
 
     assert.equal(gemRes.status, 200);
-    assert.equal(gemRes.data.paymentStatus, "Successful");
-    assert.equal(gemRes.data.verificationResult, "SCREENSHOT_VERIFIED");
+    assert.equal(gemRes.data.paymentStatus, "Pending");
+    assert.equal(gemRes.data.verificationResult, "SCREENSHOT_MATCHED");
+    assert.equal(gemRes.data.verificationStatus, "PENDING_PROVIDER_CONFIRMATION");
     assert.equal(gemRes.data.bankVerified, false);
     assert.equal(gemRes.data.upiTxnRef, "419283746599");
-    assert.equal(gemRes.data.keyStatus, "ACTIVE");
-    assert.ok(gemRes.data.activationKey.startsWith("UL-"));
+    assert.equal(gemRes.data.activationKey, null);
+    assert.ok(gemRes.data.paymentTrackingId && gemRes.data.paymentTrackingId.startsWith("ULTX-"));
     assert.ok(gemRes.data.verificationConfidence >= 90);
   } finally {
     globalThis.fetch = origFetch;
@@ -2087,12 +2157,14 @@ test("28. Complete Sub Admin Signup, PDF, WhatsApp OTP Diagnostics, Approval, Ba
   });
   assert.equal(admLogin.status, 200);
   const admToken = admLogin.data.token;
+  await configureTestUpi(env, admToken, "store@okicici");
 
-  // 1. Public config exposes default UPI ID, WhatsApp group URL, and full country list
+  // 1. Public config exposes configured UPI ID, WhatsApp group URL, and full country list
   const pubCfg = await api(env, "/api/public/config");
   assert.equal(pubCfg.status, 200);
   assert.equal(pubCfg.data.ok, true);
-  assert.equal(pubCfg.data.upiId, "8116598478-2@ybl");
+  assert.equal(pubCfg.data.upiConfigured, true);
+  assert.equal(pubCfg.data.upiId, "store@okicici");
   assert.ok(pubCfg.data.whatsappGroupUrl.includes("chat.whatsapp.com"));
   assert.ok(Array.isArray(pubCfg.data.countries) && pubCfg.data.countries.length >= 100);
 
@@ -2234,7 +2306,7 @@ test("28. Complete Sub Admin Signup, PDF, WhatsApp OTP Diagnostics, Approval, Ba
   const dash = await api(env, "/api/subadmin/dashboard", { token: subToken });
   assert.equal(dash.status, 200);
   assert.equal(dash.data.profile.username, "APURBA1507");
-  assert.equal(dash.data.paymentConfig.upiId, "8116598478-2@ybl");
+  assert.equal(dash.data.paymentConfig.upiId, "store@okicici");
   assert.equal(dash.data.stats.totalKeys, 0);
 
   // 9. Subadmin submits balance request with multipart PNG upload
@@ -2338,7 +2410,7 @@ test("28. Complete Sub Admin Signup, PDF, WhatsApp OTP Diagnostics, Approval, Ba
     body: {
       serverDomain: "https://ultra-loader.ultraloader.workers.dev",
       buyPageUrl: "https://ultra-loader.ultraloader.workers.dev",
-      ownerUpiId: "8116598478-2@ybl"
+      ownerUpiId: "store@okicici"
     }
   });
   assert.equal(saveDomain.status, 200);
@@ -2374,13 +2446,15 @@ test("28. Complete Sub Admin Signup, PDF, WhatsApp OTP Diagnostics, Approval, Ba
   assert.ok(statuses.includes("BLOCKED_SUSPENDED"));
 });
 
-test("29. AI Vision Service (Gemini generateContent fallback, Workers AI fallback, Re-verify Queued Screenshot, & Full Payment-to-Key E2E)", async () => {
+test("29. AI Vision Service (Gemini generateContent fallback, Workers AI fallback, Re-verify Queued Screenshot, & Settlement-to-Key E2E)", async () => {
   const sqlite = new DatabaseSync(":memory:");
   const env = makeEnv(sqlite);
+  env.PAYMENT_WEBHOOK_SECRET = "webhook-test-secret-29";
   const admToken = (await api(env, "/api/admin/login", {
     method: "POST",
     body: { password: env.ADMIN_PASSWORD }
   })).data.token;
+  await configureTestUpi(env, admToken, "store@okicici");
 
   // 1. Health & System settings initially show aiVision.active === false when no provider is configured
   const h0 = await api(env, "/api/health");
@@ -2403,14 +2477,14 @@ test("29. AI Vision Service (Gemini generateContent fallback, Workers AI fallbac
   assert.equal(qUpload.data.paymentStatus, "Pending Review");
   assert.equal(qUpload.data.activationKey, null);
 
-  // 3. Activate Workers AI binding -> health reports active (@cf/moondream/moondream3.1-9B-A2B), and Admin re-verifies the queued screenshot -> auto-approves & generates key
+  // 3. Activate Workers AI binding -> health reports active (@cf/moondream/moondream3.1-9B-A2B), and Admin re-verifies -> SCREENSHOT_MATCHED (awaiting settlement), then Admin approves -> key
   const nowIso = new Date().toISOString();
   env.AI = {
     async run(model, input) {
       assert.equal(model, "@cf/moondream/moondream3.1-9B-A2B");
       assert.equal(input.task, "query");
       assert.ok(String(input.image || "").startsWith("data:image/png;base64,"));
-      assert.ok(String(input.question || "").includes("8116598478-2@ybl"));
+      assert.ok(String(input.question || "").includes("store@okicici"));
       assert.equal(input.reasoning, false);
       return {
         success: true,
@@ -2419,7 +2493,7 @@ test("29. AI Vision Service (Gemini generateContent fallback, Workers AI fallbac
           answer: JSON.stringify({
             status: "SUCCESS",
             amount: 200,
-            receiverUpi: "8116598478-2@ybl",
+            receiverUpi: "store@okicici",
             payerInfo: "Queued User",
             txnRef: "419900112233",
             paymentDate: nowIso.slice(0, 10),
@@ -2437,7 +2511,7 @@ test("29. AI Vision Service (Gemini generateContent fallback, Workers AI fallbac
             misalignedText: false,
             blurry: false,
             indicators: [],
-            rawText: `Google Pay Payment Successful\nPaid ₹200.00 to 8116598478-2@ybl\nUPI transaction ID: 419900112233\n${nowIso}`
+            rawText: `Google Pay Payment Successful\nPaid ₹200.00 to store@okicici\nUPI transaction ID: 419900112233\n${nowIso}`
           })
         }
       };
@@ -2456,11 +2530,10 @@ test("29. AI Vision Service (Gemini generateContent fallback, Workers AI fallbac
   });
   assert.equal(reverifyRes.status, 200);
   assert.equal(reverifyRes.data.ok, true);
-  assert.ok(reverifyRes.data.activationKey.startsWith("UL-"));
-  assert.equal(reverifyRes.data.purchase.paymentStatus, "Successful");
-  assert.equal(reverifyRes.data.purchase.verificationResult, "SCREENSHOT_VERIFIED");
+  assert.equal(reverifyRes.data.verificationResult, "SCREENSHOT_MATCHED");
+  assert.equal(reverifyRes.data.activationKey, null);
 
-  // 4. Gemini API with /interactions returning 404 cleanly falls back to gemini-2.5-flash:generateContent and auto-issues key
+  // 4. Gemini API with /interactions returning 404 cleanly falls back to gemini-2.5-flash:generateContent -> matches screenshot, then webhook issues key
   const origFetch = globalThis.fetch;
   const calledUrls = [];
   globalThis.fetch = async (url) => {
@@ -2476,7 +2549,7 @@ test("29. AI Vision Service (Gemini generateContent fallback, Workers AI fallbac
             text: JSON.stringify({
               status: "SUCCESS",
               amount: 50,
-              receiverUpi: "8116598478-2@ybl",
+              receiverUpi: "store@okicici",
               payerInfo: "Ananya Sen",
               txnRef: "528877665544",
               paymentDate: nowIso.slice(0, 10),
@@ -2488,7 +2561,7 @@ test("29. AI Vision Service (Gemini generateContent fallback, Workers AI fallbac
               misalignedText: false,
               blurry: false,
               indicators: [],
-              rawText: `PhonePe Payment Successful\nPaid ₹50.00 to Ultra Loader (8116598478-2@ybl)\nUTR: 528877665544\n${nowIso}`
+              rawText: `PhonePe Payment Successful\nPaid ₹50.00 to Store (store@okicici)\nUTR: 528877665544\n${nowIso}`
             })
           }]
         }
@@ -2513,16 +2586,36 @@ test("29. AI Vision Service (Gemini generateContent fallback, Workers AI fallbac
       screenshot: { bytes: makeMinimalPng(800, 1400, 102), name: "gcfb.png", type: "image/png" }
     });
     assert.equal(upGem.status, 200);
-    assert.equal(upGem.data.paymentStatus, "Successful");
-    assert.equal(upGem.data.verificationResult, "SCREENSHOT_VERIFIED");
+    assert.equal(upGem.data.paymentStatus, "Pending");
+    assert.equal(upGem.data.verificationResult, "SCREENSHOT_MATCHED");
     assert.equal(upGem.data.upiTxnRef, "528877665544");
-    assert.ok(upGem.data.activationKey.startsWith("UL-"));
+    assert.equal(upGem.data.activationKey, null);
     assert.ok(calledUrls.some(u => u.includes("models/gemini-2.5-flash:generateContent")));
+
+    // Signed webhook settles Gemini-matched order and issues ACTIVE key
+    const whBody = JSON.stringify({
+      eventId: "ev-gem-29",
+      event: "payment.captured",
+      orderId: ordGem.data.orderId,
+      providerReference: "PG-GEM-29",
+      amount: 50,
+      upiId: "store@okicici",
+      utr: "528877665544"
+    });
+    const whSig = await signWebhook(env.PAYMENT_WEBHOOK_SECRET, whBody);
+    const whOk = await worker.fetch(new Request("https://worker.test/api/payments/webhook", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Webhook-Signature": whSig },
+      body: whBody
+    }), env);
+    assert.equal(whOk.status, 200);
+    const whJson = await whOk.json();
+    assert.ok(whJson.activationKey && whJson.activationKey.startsWith("UL-"));
 
     // Activate generated key immediately in /api/activate
     const actGem = await api(env, "/api/activate", {
       method: "POST",
-      body: { key: upGem.data.activationKey, deviceId: "DEV-GC-FALLBACK-1", deviceName: "Pixel 9" }
+      body: { key: whJson.activationKey, deviceId: "DEV-GC-FALLBACK-1", deviceName: "Pixel 9" }
     });
     assert.equal(actGem.status, 200);
     assert.equal(actGem.data.status, "VALID");
@@ -2544,7 +2637,7 @@ test("29. AI Vision Service (Gemini generateContent fallback, Workers AI fallbac
     globalThis.fetch = origFetch;
   }
 
-  // 6. When Gemini returns HTTP 500 on all models, worker seamlessly falls back to Workers AI (env.AI) and succeeds
+  // 6. When Gemini returns HTTP 500 on all models, worker seamlessly falls back to Workers AI (env.AI) and matches screenshot
   globalThis.fetch = async () => new Response("Service error", { status: 500 });
   try {
     env.AI = {
@@ -2553,7 +2646,7 @@ test("29. AI Vision Service (Gemini generateContent fallback, Workers AI fallbac
           response: {
             status: "SUCCESS",
             amount: 50,
-            receiverUpi: "8116598478-2@ybl",
+            receiverUpi: "store@okicici",
             payerInfo: "Fallback User",
             txnRef: "639988776655",
             paymentDate: nowIso.slice(0, 10),
@@ -2562,7 +2655,7 @@ test("29. AI Vision Service (Gemini generateContent fallback, Workers AI fallbac
             aiGenerated: false,
             edited: false,
             blurry: false,
-            rawText: `Payment Successful ₹50.00 to 8116598478-2@ybl UTR: 639988776655 ${nowIso}`
+            rawText: `Payment Successful ₹50.00 to store@okicici UTR: 639988776655 ${nowIso}`
           }
         };
       }
@@ -2577,9 +2670,10 @@ test("29. AI Vision Service (Gemini generateContent fallback, Workers AI fallbac
       screenshot: { bytes: makeMinimalPng(800, 1400, 104), name: "waifb.png", type: "image/png" }
     });
     assert.equal(upWaiFb.status, 200);
-    assert.equal(upWaiFb.data.paymentStatus, "Successful");
-    assert.equal(upWaiFb.data.verificationResult, "SCREENSHOT_VERIFIED");
-    assert.ok(upWaiFb.data.activationKey.startsWith("UL-"));
+    assert.equal(upWaiFb.data.paymentStatus, "Pending");
+    assert.equal(upWaiFb.data.verificationResult, "SCREENSHOT_MATCHED");
+    assert.ok(upWaiFb.data.paymentTrackingId && upWaiFb.data.paymentTrackingId.startsWith("ULTX-"));
+    assert.equal(upWaiFb.data.activationKey, null);
   } finally {
     globalThis.fetch = origFetch;
   }
@@ -2617,7 +2711,12 @@ test("30. Safe D1 Migration on Populated Legacy UNIQUE(sha256_hash) Database Pre
   `).run();
 
   const env = makeEnv(sqlite);
-  env.SCREENSHOT_ANALYZER = async () => `Payment Successful ₹50.00 to 8116598478-2@ybl UTR: 998877665544 ${new Date().toISOString()}`;
+  const admToken = (await api(env, "/api/admin/login", {
+    method: "POST",
+    body: { password: env.ADMIN_PASSWORD }
+  })).data.token;
+  await configureTestUpi(env, admToken, "store@okicici");
+  env.SCREENSHOT_ANALYZER = async () => `Payment Successful ₹50.00 to store@okicici UTR: 998877665544 ${new Date().toISOString()}`;
 
   // Trigger init(db) + check migrated WhatsApp URL
   const pubCfg = await api(env, "/api/public/config");
@@ -2664,11 +2763,11 @@ test("31. Public HTML, WhatsApp Group Configurable Setting, & Support Links Veri
   const sqlite = new DatabaseSync(":memory:");
   const env = makeEnv(sqlite);
 
-  const htmlRes = await worker.fetch(new Request("https://worker.test/", { method: "GET" }), env);
+  const htmlRes = await worker.fetch(new Request("https://worker.test/"), env);
   assert.equal(htmlRes.status, 200);
   const html = await htmlRes.text();
   assert.ok(html.includes("https://chat.whatsapp.com/LuwhqlOricn7spjB7fPM6s?s=cl&p=a&iam=2"));
-  assert.ok(html.includes("Join WhatsApp Group"));
+  assert.ok(html.includes("SUPPORT / JOIN WHATSAPP GROUP"));
   assert.ok(html.includes("DUPLICATE IMAGE WARNING"));
   assert.ok(!html.includes("t.me/ultraloader"));
   assert.ok(!html.includes("?s=sh&p=a&iam=2"));
@@ -2701,6 +2800,7 @@ test("32. Cloudflare Workers AI (@cf/moondream/moondream3.1-9B-A2B): All Verific
     method: "POST",
     body: { password: env.ADMIN_PASSWORD }
   })).data.token;
+  await configureTestUpi(env, admToken, "store@okicici");
 
   const calledModels = [];
   let aiBehavior = null;
@@ -2734,7 +2834,7 @@ test("32. Cloudflare Workers AI (@cf/moondream/moondream3.1-9B-A2B): All Verific
 
   const nowIso = new Date().toISOString();
 
-  // 1. Valid payment screenshot via Moondream direct { answer } output -> verifies & generates ACTIVE key
+  // 1. Valid payment screenshot via Moondream -> SCREENSHOT_MATCHED (awaiting settlement/admin confirmation, ZERO auto key)
   aiBehavior = async (model, input) => {
     assert.equal(model, "@cf/moondream/moondream3.1-9B-A2B");
     assert.equal(input.task, "query");
@@ -2744,8 +2844,8 @@ test("32. Cloudflare Workers AI (@cf/moondream/moondream3.1-9B-A2B): All Verific
       answer: JSON.stringify({
         status: "SUCCESS",
         amount: 50,
-        receiverUpi: "8116598478-2@ybl",
-        receiverName: "Ultra Loader",
+        receiverUpi: "store@okicici",
+        receiverName: "Verified Merchant",
         payerInfo: "Rahul Kumar / rahul@okaxis",
         txnRef: "711122223331",
         paymentDate: nowIso.slice(0, 10),
@@ -2763,16 +2863,17 @@ test("32. Cloudflare Workers AI (@cf/moondream/moondream3.1-9B-A2B): All Verific
         misalignedText: false,
         blurry: false,
         indicators: [],
-        rawText: `PhonePe Paid ₹50.00 to Ultra Loader (8116598478-2@ybl) from Rahul Kumar UTR 711122223331 ${nowIso}`
+        rawText: `PhonePe Paid ₹50.00 to store@okicici from Rahul Kumar UTR 711122223331 ${nowIso}`
       })
     };
   };
 
   const case1 = await submitShot("VALID1");
   assert.equal(case1.up.status, 200);
-  assert.equal(case1.up.data.paymentStatus, "Successful");
-  assert.equal(case1.up.data.verificationResult, "SCREENSHOT_VERIFIED");
-  assert.ok(case1.up.data.activationKey.startsWith("UL-"));
+  assert.equal(case1.up.data.paymentStatus, "Pending");
+  assert.equal(case1.up.data.verificationResult, "SCREENSHOT_MATCHED");
+  assert.equal(case1.up.data.activationKey, null);
+  assert.ok(case1.up.data.paymentTrackingId && case1.up.data.paymentTrackingId.startsWith("ULTX-"));
 
   // 2a. Invalid / unrelated screenshot (even if someone tries genuine/status tricks) -> Rejected, ZERO key
   aiBehavior = async () => ({
@@ -2811,7 +2912,7 @@ test("32. Cloudflare Workers AI (@cf/moondream/moondream3.1-9B-A2B): All Verific
     answer: JSON.stringify({
       status: "SUCCESS",
       amount: 10, // mismatch for plan_1d (50)
-      receiverUpi: "8116598478-2@ybl",
+      receiverUpi: "store@okicici",
       payerInfo: "Fake Amount User",
       txnRef: "711122223332",
       paymentDate: nowIso.slice(0, 10),
@@ -2819,7 +2920,7 @@ test("32. Cloudflare Workers AI (@cf/moondream/moondream3.1-9B-A2B): All Verific
       assessment: "GENUINE",
       genuine: true,
       confidence: 99,
-      rawText: `Paid ₹10.00 to 8116598478-2@ybl UTR 711122223332 ${nowIso}`
+      rawText: `Paid ₹10.00 to store@okicici UTR 711122223332 ${nowIso}`
     })
   });
   const case2b = await submitShot("BADAMT2");
@@ -2856,7 +2957,7 @@ test("32. Cloudflare Workers AI (@cf/moondream/moondream3.1-9B-A2B): All Verific
     answer: JSON.stringify({
       status: "SUCCESS",
       amount: 50,
-      receiverUpi: "8116598478-2@ybl",
+      receiverUpi: "store@okicici",
       payerInfo: "Suspect User",
       txnRef: "711122223333",
       paymentDate: nowIso.slice(0, 10),
@@ -2866,7 +2967,7 @@ test("32. Cloudflare Workers AI (@cf/moondream/moondream3.1-9B-A2B): All Verific
       suspicious: true,
       confidence: 88,
       indicators: ["Unusual status badge shading"],
-      rawText: `Paid ₹50.00 to 8116598478-2@ybl UTR 711122223333 ${nowIso}`
+      rawText: `Paid ₹50.00 to store@okicici UTR 711122223333 ${nowIso}`
     })
   });
   const case3b = await submitShot("SUSP3");
@@ -2880,14 +2981,14 @@ test("32. Cloudflare Workers AI (@cf/moondream/moondream3.1-9B-A2B): All Verific
     answer: JSON.stringify({
       status: "SUCCESS",
       amount: 50,
-      receiverUpi: "8116598478-2@ybl",
+      receiverUpi: "store@okicici",
       payerInfo: "Dup UTR User",
       txnRef: "7111-2222 3331", // normalized duplicate of VALID1's 711122223331
       paymentDate: nowIso.slice(0, 10),
       paymentTime: nowIso.slice(11, 19) + "Z",
       genuine: true,
       confidence: 95,
-      rawText: `Paid ₹50.00 to 8116598478-2@ybl UTR 7111-2222 3331 ${nowIso}`
+      rawText: `Paid ₹50.00 to store@okicici UTR 7111-2222 3331 ${nowIso}`
     })
   });
   const case4 = await submitShot("DUPUTR4");
@@ -3082,15 +3183,16 @@ test("33. Payment Management UPI ID Centralization & Sub Admin Forms Submenu E2E
     assert.equal(rSub.status, 401, `Subadmin ${path} must return 401`);
   }
 
-  // 2. Initial Payment Settings check (8116598478-2@ybl) + invalid UPI rejection
+  // 2. Initial Payment Settings check (unconfigured by default) + invalid UPI rejection + configure updatedmerchant@okicici
   const initPayCfg = await api(env, "/api/admin/payments/settings", { token: admToken });
   assert.equal(initPayCfg.status, 200);
-  assert.equal(initPayCfg.data.ownerUpiId, "8116598478-2@ybl");
+  assert.equal(initPayCfg.data.upiConfigured, false);
+  assert.equal(initPayCfg.data.ownerUpiId, "");
 
   const badUpi = await api(env, "/api/admin/payments/settings", {
     method: "POST",
     token: admToken,
-    body: { ownerUpiId: "not_a_valid_upi" }
+    body: { ownerUpiId: "not_a_valid_upi", confirmUnverified: true }
   });
   assert.equal(badUpi.status, 400);
 
@@ -3098,11 +3200,10 @@ test("33. Payment Management UPI ID Centralization & Sub Admin Forms Submenu E2E
   const updUpi = await api(env, "/api/admin/payments/settings", {
     method: "POST",
     token: admToken,
-    body: { ownerUpiId: "updatedmerchant@okicici", note: "Switched primary merchant handle" }
+    body: { ownerUpiId: "updatedmerchant@okicici", confirmUnverified: true, note: "Switched primary merchant handle" }
   });
   assert.equal(updUpi.status, 200);
   assert.equal(updUpi.data.ok, true);
-  assert.equal(updUpi.data.previousUpiId, "8116598478-2@ybl");
   assert.equal(updUpi.data.ownerUpiId, "updatedmerchant@okicici");
 
   // Verify audit log recorded PAYMENTS / UPDATE_OWNER_UPI
@@ -3130,7 +3231,7 @@ test("33. Payment Management UPI ID Centralization & Sub Admin Forms Submenu E2E
   assert.equal(subDash.status, 200);
   assert.equal(subDash.data.paymentConfig.upiId, "updatedmerchant@okicici");
 
-  // Saving server domain WITHOUT ownerUpiId must NOT revert owner_upi_id back to 8116598478-2@ybl
+  // Saving server domain WITHOUT ownerUpiId must keep updatedmerchant@okicici
   const domSave = await api(env, "/api/admin/settings/server-domain", {
     method: "POST",
     token: admToken,
@@ -3156,7 +3257,7 @@ test("33. Payment Management UPI ID Centralization & Sub Admin Forms Submenu E2E
   assert.equal(ordRes.data.recipientUpi, "updatedmerchant@okicici");
   assert.ok(ordRes.data.upiUri.includes("pa=updatedmerchant%40okicici"));
 
-  // AI screenshot verification succeeds using the updated receiver UPI
+  // AI screenshot verification matches updated receiver UPI (records Pending Provider Confirmation, zero auto key)
   const shotVerify = await uploadMultipart(env, {
     orderId: ordRes.data.orderId,
     deviceId: "DEV-UPI-CENTRAL-1",
@@ -3164,11 +3265,12 @@ test("33. Payment Management UPI ID Centralization & Sub Admin Forms Submenu E2E
     screenshot: { bytes: makeMinimalPng(800, 1400, 41), name: "pay.png", type: "image/png" }
   });
   assert.equal(shotVerify.status, 200, JSON.stringify(shotVerify.data));
-  assert.equal(shotVerify.data.paymentStatus, "Successful");
-  assert.ok(shotVerify.data.activationKey && shotVerify.data.activationKey.startsWith("UL-"));
+  assert.equal(shotVerify.data.paymentStatus, "Pending");
+  assert.equal(shotVerify.data.verificationResult, "SCREENSHOT_MATCHED");
+  assert.equal(shotVerify.data.activationKey, null);
 
-  // Screenshot showing stale old UPI (8116598478-2@ybl) must NOT auto-approve now that active UPI is updatedmerchant@okicici
-  aiReceiverUpi = "8116598478-2@ybl";
+  // Screenshot showing stale old UPI must be rejected now that active UPI is updatedmerchant@okicici
+  aiReceiverUpi = "oldstale@ybl";
   const staleOrdRes = await api(env, "/api/payments/create", {
     method: "POST",
     body: {
@@ -3348,6 +3450,382 @@ test("33. Payment Management UPI ID Centralization & Sub Admin Forms Submenu E2E
   assert.ok(Array.isArray(kycSynced.statusHistory) && kycSynced.statusHistory.length >= 4);
   assert.equal(supSynced.status, "REJECTED");
   assert.equal(supSynced.adminNote, "Bulk export unavailable for standard tier");
+});
+
+test("34. Global UPI PSP Verification, Unconfigured 503 Guard, Signed Webhook Atomic Key Issuance, Private R2 Storage, & 60-Day Retention", async () => {
+  const sqlite = new DatabaseSync(":memory:");
+  const r2Store = new Map();
+  const env = makeEnv(sqlite);
+  env.PAYMENT_WEBHOOK_SECRET = "prod-webhook-secret-34";
+  env.UPI_VERIFY_API_URL = "https://psp.example.test/vpa/validate";
+  env.UPI_VERIFY_API_KEY = "psp-key-1";
+  env.SCREENSHOTS_R2 = {
+    async put(key, val, meta) { r2Store.set(key, { bytes: new Uint8Array(val), meta }); },
+    async get(key) {
+      const entry = r2Store.get(key);
+      if (!entry) return null;
+      return {
+        httpMetadata: entry.meta?.httpMetadata || {},
+        async arrayBuffer() { return entry.bytes.buffer; }
+      };
+    },
+    async delete(key) { r2Store.delete(key); }
+  };
+
+  const admToken = (await api(env, "/api/admin/login", {
+    method: "POST",
+    body: { password: env.ADMIN_PASSWORD }
+  })).data.token;
+
+  // 1-2. Fresh unconfigured UPI blocks payment creation with 503 UPI_NOT_CONFIGURED & reports unconfigured in public config
+  const uncfgPub = await api(env, "/api/public/config");
+  assert.equal(uncfgPub.data.upiConfigured, false);
+  assert.equal(uncfgPub.data.upiId, "");
+
+  const uncfgCreate = await api(env, "/api/payments/create", {
+    method: "POST",
+    body: { packageId: "plan_1d", deviceId: "DEV-34-1", paymentMethod: "QR_OTHER_PHONE", requestId: "req-34-uncfg" }
+  });
+  assert.equal(uncfgCreate.status, 503);
+  assert.equal(uncfgCreate.data.code, "UPI_NOT_CONFIGURED");
+
+  // 3. Invalid UPI syntax rejected
+  const badVerify = await api(env, "/api/admin/payments/upi/verify", {
+    method: "POST",
+    token: admToken,
+    body: { upiId: "invalid_vpa" }
+  });
+  assert.equal(badVerify.status, 400);
+
+  // 4. PSP verification returning receiver name vs unavailable provider never fabricates names
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = async (url) => {
+    if (String(url).includes("psp.example.test")) {
+      return new Response(JSON.stringify({ valid: true, account_holder_name: "ACME DIGITAL PAYMENTS" }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" }
+      });
+    }
+    return new Response("not found", { status: 404 });
+  };
+  let verifiedResp;
+  try {
+    verifiedResp = await api(env, "/api/admin/payments/upi/verify", {
+      method: "POST",
+      token: admToken,
+      body: { upiId: "acmedigital@okhdfcbank" }
+    });
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+  assert.equal(verifiedResp.status, 200);
+  assert.equal(verifiedResp.data.verified, true);
+  assert.equal(verifiedResp.data.receiverName, "ACME DIGITAL PAYMENTS");
+  assert.ok(verifiedResp.data.verificationToken);
+
+  // Confirm & save verified UPI
+  const saveVer = await api(env, "/api/admin/payments/settings", {
+    method: "POST",
+    token: admToken,
+    body: { ownerUpiId: "acmedigital@okhdfcbank", verificationToken: verifiedResp.data.verificationToken, note: "Verified PSP save" }
+  });
+  assert.equal(saveVer.status, 200);
+  assert.equal(saveVer.data.payeeName, "ACME DIGITAL PAYMENTS");
+  assert.equal(saveVer.data.verificationStatus, "VERIFIED");
+
+  // Unverified PSP lookup when provider URL removed -> returns honest unavailable status & requires confirmUnverified=true
+  delete env.UPI_VERIFY_API_URL;
+  const unavailVer = await api(env, "/api/admin/payments/upi/verify", {
+    method: "POST",
+    token: admToken,
+    body: { upiId: "fallback@okaxis" }
+  });
+  assert.equal(unavailVer.status, 200);
+  assert.equal(unavailVer.data.verified, false);
+  assert.equal(unavailVer.data.statusMessage, "UPI NAME VERIFICATION UNAVAILABLE");
+
+  const saveNeedChk = await api(env, "/api/admin/payments/settings", {
+    method: "POST",
+    token: admToken,
+    body: { ownerUpiId: "fallback@okaxis", confirmUnverified: false }
+  });
+  assert.equal(saveNeedChk.status, 409);
+
+  // Restore verified acmedigital@okhdfcbank & switch back to verify snapshot preservation on existing orders
+  const ord1 = await api(env, "/api/payments/create", {
+    method: "POST",
+    body: { packageId: "plan_7d", deviceId: "DEV-34-ORD1", paymentMethod: "QR_OTHER_PHONE", payerNameReference: "Sonia Das", requestId: "ord-34-1" }
+  });
+  assert.equal(ord1.status, 200);
+  assert.equal(ord1.data.recipientUpi, "acmedigital@okhdfcbank");
+  assert.equal(ord1.data.recipientName, "ACME DIGITAL PAYMENTS");
+  assert.ok(ord1.data.uniqueRemark.startsWith("ULORDER-"));
+  assert.ok(Date.parse(ord1.data.expiresAt) - Date.parse(ord1.data.createdAt) === 5 * 60 * 1000);
+
+  // Changing global UPI preserves ord1's historical snapshot while new orders get new UPI
+  await configureTestUpi(env, admToken, "newmerchant@ybl", "Rotated handle");
+  const ord1AfterSwitch = await api(env, `/api/payments/status?orderId=${ord1.data.orderId}&deviceId=DEV-34-ORD1`);
+  assert.equal(ord1AfterSwitch.data.recipientUpi, "acmedigital@okhdfcbank");
+
+  const ord2 = await api(env, "/api/payments/create", {
+    method: "POST",
+    body: { packageId: "plan_1d", deviceId: "DEV-34-ORD2", paymentMethod: "PHONEPE", requestId: "ord-34-2" }
+  });
+  assert.equal(ord2.data.recipientUpi, "newmerchant@ybl");
+
+  // 8-9. Screenshot matching (including when optional payerNameReference/payerInfo omitted) stores binary privately in R2, sets PENDING_PROVIDER_CONFIRMATION & ZERO key
+  env.SCREENSHOT_ANALYZER = async () => `Payment Successful ₹200.00 to acmedigital@okhdfcbank UTR: 887766554433 Remark: ${ord1.data.uniqueRemark} ${new Date().toISOString()}`;
+  const upR2 = await uploadMultipart(env, {
+    orderId: ord1.data.orderId,
+    deviceId: "DEV-34-ORD1",
+    screenshot: { bytes: makeMinimalPng(800, 1400, 155), name: "r2_shot.png", type: "image/png" }
+  });
+  assert.equal(upR2.status, 200);
+  assert.equal(upR2.data.verificationStatus, "PENDING_PROVIDER_CONFIRMATION");
+  assert.equal(upR2.data.activationKey, null);
+  assert.equal(r2Store.size, 1);
+
+  const shotRow = sqlite.prepare("SELECT storage_backend, object_key, purged_at FROM payment_screenshots WHERE order_id=?").get(ord1.data.orderId);
+  assert.equal(shotRow.storage_backend, "R2");
+  assert.ok(shotRow.object_key.startsWith(`screenshots/${ord1.data.orderId}/`));
+
+  // Admin can view private R2 screenshot; public cannot
+  assert.equal((await api(env, `/api/admin/purchases/screenshot?orderId=${ord1.data.orderId}&format=json`)).status, 401);
+  const admR2Shot = await api(env, `/api/admin/purchases/screenshot?orderId=${ord1.data.orderId}&format=json`, { token: admToken });
+  assert.equal(admR2Shot.status, 200);
+  assert.ok(admR2Shot.data.screenshot.dataUrl.startsWith("data:image/png;base64,"));
+
+  // 10-14. Invalid HMAC signature rejected (401); wrong amount webhook rejected (422); valid HMAC settles & issues 1 key; duplicate webhook idempotent replay
+  const badSigRes = await worker.fetch(new Request("https://worker.test/api/payments/webhook", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-Webhook-Signature": "0000deadbeef" },
+    body: JSON.stringify({ eventId: "ev-bad-sig", event: "payment.captured", orderId: ord1.data.orderId, amount: 200 })
+  }), env);
+  assert.equal(badSigRes.status, 401);
+
+  const mismatchBody = JSON.stringify({
+    eventId: "ev-bad-amt",
+    event: "payment.captured",
+    orderId: ord1.data.orderId,
+    providerReference: "PG-MISMATCH",
+    amount: 50,
+    upiId: "acmedigital@okhdfcbank"
+  });
+  const mismatchSig = await signWebhook(env.PAYMENT_WEBHOOK_SECRET, mismatchBody);
+  const mismatchRes = await worker.fetch(new Request("https://worker.test/api/payments/webhook", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-Webhook-Signature": mismatchSig },
+    body: mismatchBody
+  }), env);
+  assert.equal(mismatchRes.status, 422);
+
+  const validWhBody = JSON.stringify({
+    eventId: "ev-ok-34",
+    event: "payment.captured",
+    orderId: ord1.data.orderId,
+    providerReference: "PG-OK-34",
+    amount: 200,
+    upiId: "acmedigital@okhdfcbank",
+    utr: "887766554433"
+  });
+  const validWhSig = await signWebhook(env.PAYMENT_WEBHOOK_SECRET, validWhBody);
+  const whOk1 = await worker.fetch(new Request("https://worker.test/api/payments/webhook", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-Webhook-Signature": validWhSig },
+    body: validWhBody
+  }), env);
+  assert.equal(whOk1.status, 200);
+  const whData1 = await whOk1.json();
+  assert.equal(whData1.paymentStatus, "Successful");
+  assert.ok(whData1.activationKey.startsWith("UL-"));
+
+  // Replay webhook with same eventId -> idempotent replay, strictly 1 key
+  const whOk2 = await worker.fetch(new Request("https://worker.test/api/payments/webhook", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-Webhook-Signature": validWhSig },
+    body: validWhBody
+  }), env);
+  assert.equal(whOk2.status, 200);
+  const whData2 = await whOk2.json();
+  assert.equal(whData2.idempotentReplay, true);
+  assert.equal(whData2.activationKey, whData1.activationKey);
+  assert.equal(sqlite.prepare("SELECT COUNT(*) AS n FROM activation_keys").get().n, 1);
+
+  // 15-18. 60-day screenshot retention cron purges binary from R2/D1 while keeping payment_orders, payment_tracking_records, & activation_keys intact
+  const old61DaysIso = new Date(Date.now() - 61 * 86400_000).toISOString();
+  sqlite.prepare("UPDATE payment_screenshots SET uploaded_at=? WHERE order_id=?").run(old61DaysIso, ord1.data.orderId);
+  await worker.scheduled({}, env);
+
+  const purgedRow = sqlite.prepare("SELECT purged_at, image_data FROM payment_screenshots WHERE order_id=?").get(ord1.data.orderId);
+  assert.ok(purgedRow.purged_at);
+  assert.equal(purgedRow.image_data, "");
+  assert.equal(r2Store.size, 0);
+
+  // Permanent tracking, order, and activation key records survive binary purge cleanly
+  assert.ok(sqlite.prepare("SELECT generated_key_hint FROM payment_orders WHERE id=?").get(ord1.data.orderId).generated_key_hint);
+  assert.ok(sqlite.prepare("SELECT payment_tracking_id FROM payment_tracking_records WHERE order_id=?").get(ord1.data.orderId));
+});
+
+test("35. Payment Tracking ID, Unified Status Checker (Key & Tracking ID), 3-Lang Notices, Support Group, & Cross-User 403 Isolation", async () => {
+  const sqlite = new DatabaseSync(":memory:");
+  const env = makeEnv(sqlite);
+  env.PAYMENT_WEBHOOK_SECRET = "prod-webhook-secret-35";
+  const admToken = (await api(env, "/api/admin/login", {
+    method: "POST",
+    body: { password: env.ADMIN_PASSWORD }
+  })).data.token;
+  await configureTestUpi(env, admToken, "tracker@okicici");
+
+  const customWa = "https://chat.whatsapp.com/ConfiguredGroupKeepIntact";
+  await api(env, "/api/admin/settings/whatsapp-group", {
+    method: "POST",
+    token: admToken,
+    body: { whatsappGroupUrl: customWa }
+  });
+
+  // 1-4. Valid & inconclusive screenshots both generate permanent ULTX- Payment Tracking ID
+  let mockOcr = "";
+  env.SCREENSHOT_ANALYZER = async () => mockOcr;
+  const userA = "WEB-USER-TRACK-A";
+  const userB = "WEB-USER-TRACK-B";
+
+  const oMatched = await api(env, "/api/payments/create", {
+    method: "POST",
+    body: { packageId: "plan_7d", deviceId: userA, customerRef: "Buyer A", paymentMethod: "QR_OTHER_PHONE", requestId: "tr-a-1" }
+  });
+  mockOcr = `Payment Successful ₹200.00 to tracker@okicici UTR: 112233445566 Remark: ${oMatched.data.uniqueRemark} ${new Date().toISOString()}`;
+  const upA = await uploadMultipart(env, {
+    orderId: oMatched.data.orderId,
+    deviceId: userA,
+    screenshot: { bytes: makeMinimalPng(800, 1400, 211), name: "track_a.png", type: "image/png" }
+  });
+  assert.equal(upA.status, 200);
+  const trackA = upA.data.paymentTrackingId;
+  assert.ok(/^ULTX-[A-Z0-9]{8}$/.test(trackA));
+  assert.equal(upA.data.trackingStatus, "PENDING_PROVIDER_CONFIRMATION");
+  assert.equal(upA.data.activationKey, null);
+
+  // Rejected screenshot STILL gets a permanent Payment Tracking ID so user can trace rejection & get support
+  const oRej = await api(env, "/api/payments/create", {
+    method: "POST",
+    body: { packageId: "plan_1d", deviceId: userA, paymentMethod: "GPAY", requestId: "tr-a-rej" }
+  });
+  mockOcr = `Payment Successful ₹10.00 to wrong@upi UTR: 112233445599 ${new Date().toISOString()}`;
+  const upRej = await uploadMultipart(env, {
+    orderId: oRej.data.orderId,
+    deviceId: userA,
+    screenshot: { bytes: makeMinimalPng(800, 1400, 212), name: "track_rej.png", type: "image/png" }
+  });
+  assert.equal(upRej.status, 422);
+  const trackRej = upRej.data.paymentTrackingId;
+  assert.ok(/^ULTX-[A-Z0-9]{8}$/.test(trackRej));
+  assert.equal(upRej.data.trackingStatus, "REJECTED");
+
+  // 5 & 12. Security Isolation: Cross-user lookup by userB or unauthenticated user MUST return 403 and leak ZERO payment info!
+  const crossUserLookup = await api(
+    env,
+    `/api/status/check?id=${encodeURIComponent(trackA)}&deviceId=${encodeURIComponent(userB)}`
+  );
+  assert.equal(crossUserLookup.status, 403);
+  assert.equal(crossUserLookup.data.orderId, undefined);
+  assert.equal(crossUserLookup.data.activationKey, undefined);
+  assert.equal(crossUserLookup.data.amount, undefined);
+
+  const unauthLookup = await api(env, `/api/status/check?id=${encodeURIComponent(trackA)}`);
+  assert.equal(unauthLookup.status, 403);
+
+  // Owning user (userA) checks unified status endpoint with Tracking ID -> PENDING VERIFICATION + metadata
+  const ownerCheckBefore = await api(
+    env,
+    `/api/status/check?id=${encodeURIComponent(trackA)}&deviceId=${encodeURIComponent(userA)}`
+  );
+  assert.equal(ownerCheckBefore.status, 200);
+  assert.equal(ownerCheckBefore.data.lookupType, "PAYMENT_TRACKING");
+  assert.equal(ownerCheckBefore.data.paymentTrackingId, trackA);
+  assert.equal(ownerCheckBefore.data.trackingStatusCustomerLabel, "PENDING VERIFICATION");
+  assert.equal(ownerCheckBefore.data.activationKey, null);
+
+  // Invalid / unknown Tracking ID or Key returns 404 "Record Not Found"
+  const notFoundRes = await api(env, `/api/status/check?id=ULTX-NOTFOUND&deviceId=${encodeURIComponent(userA)}`);
+  assert.equal(notFoundRes.status, 404);
+  assert.equal(notFoundRes.data.error, "Record Not Found");
+
+  // 7-10. Admin searches by Tracking ID, adds manual review note, and approves -> unified checker returns SUCCESSFUL + Key
+  const admSearchTrack = await api(
+    env,
+    `/api/admin/purchases?q=${encodeURIComponent(trackA)}`,
+    { token: admToken }
+  );
+  assert.equal(admSearchTrack.status, 200);
+  assert.equal(admSearchTrack.data.purchases.length, 1);
+  assert.equal(admSearchTrack.data.purchases[0].paymentTrackingId, trackA);
+
+  const noteSave = await api(env, "/api/admin/purchases/review-note", {
+    method: "POST",
+    token: admToken,
+    body: { orderId: oMatched.data.orderId, note: "Verified in bank feed, key ready" }
+  });
+  assert.equal(noteSave.status, 200);
+
+  const approveA = await api(env, "/api/admin/purchases/decision", {
+    method: "POST",
+    token: admToken,
+    body: { orderId: oMatched.data.orderId, action: "APPROVE", upiTxnRef: "112233445566" }
+  });
+  assert.equal(approveA.status, 200);
+  const issuedKeyA = approveA.data.key;
+  assert.ok(issuedKeyA && issuedKeyA.startsWith("UL-"));
+
+  // Customer checks Tracking ID after refresh/close via unified checker -> sees SUCCESSFUL + Activation Key + review note
+  const ownerCheckAfter = await api(
+    env,
+    `/api/status/check?id=${encodeURIComponent(trackA)}&deviceId=${encodeURIComponent(userA)}`
+  );
+  assert.equal(ownerCheckAfter.status, 200);
+  assert.equal(ownerCheckAfter.data.trackingStatus, "ACTIVATION_KEY_GENERATED");
+  assert.equal(ownerCheckAfter.data.trackingStatusCustomerLabel, "SUCCESSFUL");
+  assert.equal(ownerCheckAfter.data.activationKey, issuedKeyA);
+  assert.equal(ownerCheckAfter.data.manualReviewNote, "Verified in bank feed, key ready");
+
+  // Unified checker ALSO accepts Activation Key directly -> returns validity, package, activation date, expiry, remaining validity, existing activation status
+  await api(env, "/api/activate", { method: "POST", body: { key: issuedKeyA, deviceId: userA } });
+  const keyLookup = await api(env, `/api/status/check?id=${encodeURIComponent(issuedKeyA)}`);
+  assert.equal(keyLookup.status, 200);
+  assert.equal(keyLookup.data.lookupType, "ACTIVATION_KEY");
+  assert.equal(keyLookup.data.status, "ACTIVE");
+  assert.equal(keyLookup.data.planName, "7 Days");
+  assert.ok(keyLookup.data.remainingValidity);
+  assert.equal(keyLookup.data.existingActivationStatus, "ACTIVATED (1/1 devices)");
+
+  // Rejected tracking ID check reveals REJECTED status + reason + preserves configured WhatsApp group URL in /api/public/config
+  const rejCheck = await api(
+    env,
+    `/api/status/check?id=${encodeURIComponent(trackRej)}&deviceId=${encodeURIComponent(userA)}`
+  );
+  assert.equal(rejCheck.status, 200);
+  assert.equal(rejCheck.data.trackingStatus, "REJECTED");
+  assert.equal(rejCheck.data.activationKey, null);
+  assert.ok(rejCheck.data.trackingStatusMessage);
+
+  // Survival after 60-day screenshot retention purge
+  sqlite.prepare("UPDATE payment_screenshots SET uploaded_at=? WHERE order_id=?")
+    .run(new Date(Date.now() - 62 * 86400_000).toISOString(), oMatched.data.orderId);
+  await worker.scheduled({}, env);
+  const survivedAfterPurge = await api(
+    env,
+    `/api/status/check?id=${encodeURIComponent(trackA)}&deviceId=${encodeURIComponent(userA)}`
+  );
+  assert.equal(survivedAfterPurge.status, 200);
+  assert.equal(survivedAfterPurge.data.activationKey, issuedKeyA);
+
+  // HTML includes exact verbatim 3-language notices, anti-scam safety instructions, and configured WhatsApp URL without replacing it
+  const pubCfg = await api(env, "/api/public/config");
+  assert.equal(pubCfg.data.whatsappGroupUrl, customWa);
+  const html = await (await worker.fetch(new Request("https://worker.test/"), env)).text();
+  assert.ok(html.includes("অনুগ্রহ করে আপনার Transaction Tracking ID লিখে রাখুন।"));
+  assert.ok(html.includes("Please note down your Transaction Tracking ID."));
+  assert.ok(html.includes("कृपया अपना Transaction Tracking ID नोट कर लें।"));
+  assert.ok(html.includes("NEVER share your full bank account number, UPI PIN, OTP, or password."));
 });
 
 

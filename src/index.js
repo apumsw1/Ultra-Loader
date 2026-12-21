@@ -5,15 +5,18 @@ import {
   handleAdminSubadminExtensions
 } from "./subadmin.js";
 import {
-  OWNER_UPI_ID,
   MAX_SCREENSHOT_BYTES,
   ORDER_WINDOW_MS,
+  DEFAULT_SCREENSHOT_RETENTION_DAYS,
   DEFAULT_TIME_TOLERANCE_SEC,
   DEFAULT_AI_CONFIDENCE_THRESHOLD,
   DEFAULT_WORKERS_AI_VISION_MODEL,
   SUPPORTED_WORKERS_AI_VISION_MODELS,
   MAX_APK_BYTES,
   APK_CHUNK_BYTES,
+  isValidUpiId,
+  normalizeRemark,
+  generateUniquePaymentRemark,
   cleanStr,
   normalizeUtr,
   utrNormSql,
@@ -33,12 +36,11 @@ import {
 const CORS = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
-  "Access-Control-Allow-Headers": "Content-Type, Authorization"
+  "Access-Control-Allow-Headers": "Content-Type, Authorization, X-Device-Id"
 };
 
 const enc = new TextEncoder();
 
-const OWNER_UPI_NAME = "Ultra Loader";
 const PAYMENT_METHODS = new Set(["PHONEPE", "GPAY", "PAYTM", "BHIM", "UPI_OTHER", "QR_OTHER_PHONE"]);
 const VALID_CURRENCIES = new Set(["INR", "USD"]);
 const PAYMENT_SIGNALS = new Set(["DETECTED_SUCCESS", "PENDING", "CANCELLED", "FAILED"]);
@@ -663,8 +665,14 @@ async function init(db) {
     amount INTEGER NOT NULL,
     currency TEXT NOT NULL DEFAULT 'INR',
     payment_method TEXT NOT NULL,
-    recipient_upi TEXT NOT NULL DEFAULT '8116598478-2@ybl',
+    recipient_upi TEXT NOT NULL DEFAULT '',
+    recipient_name TEXT NOT NULL DEFAULT '',
+    recipient_name_verification_status TEXT NOT NULL DEFAULT 'UNVERIFIED',
+    expected_amount INTEGER NOT NULL DEFAULT 0,
+    unique_remark TEXT,
+    payer_name_reference TEXT NOT NULL DEFAULT '',
     verification_mode TEXT NOT NULL DEFAULT 'UPI_ADMIN_CONFIRM',
+    verification_status TEXT NOT NULL DEFAULT 'PENDING',
     payment_status TEXT NOT NULL DEFAULT 'Pending',
     activation_status TEXT NOT NULL DEFAULT 'Pending',
     verification_result TEXT NOT NULL DEFAULT 'NONE',
@@ -677,16 +685,22 @@ async function init(db) {
     client_signal_source TEXT NOT NULL DEFAULT '',
     client_signal_detail TEXT NOT NULL DEFAULT '',
     upi_txn_ref TEXT,
+    transaction_id TEXT,
+    utr TEXT,
+    provider_reference TEXT NOT NULL DEFAULT '',
     payment_date TEXT NOT NULL DEFAULT '',
     payment_time TEXT NOT NULL DEFAULT '',
     payment_timestamp TEXT NOT NULL DEFAULT '',
     screenshot_id TEXT NOT NULL DEFAULT '',
     screenshot_uploaded_at TEXT NOT NULL DEFAULT '',
+    payment_tracking_id TEXT,
     confirmed_by TEXT NOT NULL DEFAULT '',
     admin_note TEXT NOT NULL DEFAULT '',
+    activation_key_id TEXT NOT NULL DEFAULT '',
     generated_key_hash TEXT NOT NULL DEFAULT '',
     generated_key_hint TEXT NOT NULL DEFAULT '',
     paid_at TEXT NOT NULL DEFAULT '',
+    verified_at TEXT NOT NULL DEFAULT '',
     key_generated_at TEXT NOT NULL DEFAULT '',
     activated_at TEXT NOT NULL DEFAULT '',
     expires_at TEXT NOT NULL DEFAULT '',
@@ -698,6 +712,17 @@ async function init(db) {
     updated_at TEXT NOT NULL
   )`).run();
 
+  await ensureColumn(db, "payment_orders", "recipient_name", "TEXT NOT NULL DEFAULT ''");
+  await ensureColumn(db, "payment_orders", "recipient_name_verification_status", "TEXT NOT NULL DEFAULT 'UNVERIFIED'");
+  await ensureColumn(db, "payment_orders", "expected_amount", "INTEGER NOT NULL DEFAULT 0");
+  await ensureColumn(db, "payment_orders", "unique_remark", "TEXT");
+  await ensureColumn(db, "payment_orders", "payer_name_reference", "TEXT NOT NULL DEFAULT ''");
+  await ensureColumn(db, "payment_orders", "verification_status", "TEXT NOT NULL DEFAULT 'PENDING'");
+  await ensureColumn(db, "payment_orders", "transaction_id", "TEXT");
+  await ensureColumn(db, "payment_orders", "utr", "TEXT");
+  await ensureColumn(db, "payment_orders", "provider_reference", "TEXT NOT NULL DEFAULT ''");
+  await ensureColumn(db, "payment_orders", "activation_key_id", "TEXT NOT NULL DEFAULT ''");
+  await ensureColumn(db, "payment_orders", "verified_at", "TEXT NOT NULL DEFAULT ''");
   await ensureColumn(db, "payment_orders", "verification_result", "TEXT NOT NULL DEFAULT 'NONE'");
   await ensureColumn(db, "payment_orders", "verification_reasons", "TEXT NOT NULL DEFAULT ''");
   await ensureColumn(db, "payment_orders", "verification_confidence", "INTEGER NOT NULL DEFAULT 0");
@@ -709,6 +734,7 @@ async function init(db) {
   await ensureColumn(db, "payment_orders", "payment_timestamp", "TEXT NOT NULL DEFAULT ''");
   await ensureColumn(db, "payment_orders", "screenshot_id", "TEXT NOT NULL DEFAULT ''");
   await ensureColumn(db, "payment_orders", "screenshot_uploaded_at", "TEXT NOT NULL DEFAULT ''");
+  await ensureColumn(db, "payment_orders", "payment_tracking_id", "TEXT");
   await ensureColumn(db, "payment_orders", "duplicate_screenshot_warning", "INTEGER NOT NULL DEFAULT 0");
   await ensureColumn(db, "payment_orders", "duplicate_screenshot_refs", "TEXT NOT NULL DEFAULT ''");
   await ensureColumn(db, "payment_orders", "expires_at", "TEXT NOT NULL DEFAULT ''");
@@ -716,6 +742,54 @@ async function init(db) {
   await ensureColumn(db, "payment_orders", "deleted", "INTEGER NOT NULL DEFAULT 0");
   await ensureColumn(db, "payment_orders", "deleted_at", "TEXT NOT NULL DEFAULT ''");
   await ensureColumn(db, "payment_orders", "deleted_by", "TEXT NOT NULL DEFAULT ''");
+
+  await db.prepare(`CREATE TABLE IF NOT EXISTS payment_tracking_records (
+    payment_tracking_id TEXT PRIMARY KEY,
+    order_id TEXT NOT NULL UNIQUE,
+    user_id TEXT NOT NULL,
+    package_id TEXT NOT NULL DEFAULT '',
+    package_name TEXT NOT NULL DEFAULT '',
+    expected_amount INTEGER NOT NULL DEFAULT 0,
+    currency TEXT NOT NULL DEFAULT 'INR',
+    recipient_upi TEXT NOT NULL DEFAULT '',
+    unique_remark TEXT NOT NULL DEFAULT '',
+    screenshot_object_key TEXT NOT NULL DEFAULT '',
+    screenshot_submitted_at TEXT NOT NULL DEFAULT '',
+    verification_status TEXT NOT NULL DEFAULT 'SUBMITTED',
+    verification_reason TEXT NOT NULL DEFAULT '',
+    extracted_transaction_id TEXT NOT NULL DEFAULT '',
+    extracted_utr TEXT NOT NULL DEFAULT '',
+    extracted_amount INTEGER NOT NULL DEFAULT 0,
+    extracted_remark TEXT NOT NULL DEFAULT '',
+    provider_reference TEXT NOT NULL DEFAULT '',
+    manual_review_note TEXT NOT NULL DEFAULT '',
+    activation_key_id TEXT NOT NULL DEFAULT '',
+    activation_key_generated_at TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  )`).run();
+
+  await db.prepare(`CREATE TABLE IF NOT EXISTS upi_configuration (
+    id INTEGER PRIMARY KEY CHECK(id=1),
+    active_upi_id TEXT NOT NULL DEFAULT '',
+    receiver_name TEXT NOT NULL DEFAULT '',
+    verification_status TEXT NOT NULL DEFAULT 'UNVERIFIED',
+    verification_provider TEXT NOT NULL DEFAULT '',
+    updated_at TEXT NOT NULL DEFAULT '',
+    updated_by TEXT NOT NULL DEFAULT ''
+  )`).run();
+
+  await db.prepare(`CREATE TABLE IF NOT EXISTS payment_webhook_events (
+    event_id TEXT PRIMARY KEY,
+    provider TEXT NOT NULL DEFAULT '',
+    order_id TEXT NOT NULL DEFAULT '',
+    transaction_id TEXT NOT NULL DEFAULT '',
+    utr TEXT NOT NULL DEFAULT '',
+    amount INTEGER NOT NULL DEFAULT 0,
+    payload_hash TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'PROCESSED',
+    created_at TEXT NOT NULL
+  )`).run();
 
   await db.prepare(`CREATE TABLE IF NOT EXISTS payment_screenshots (
     id TEXT PRIMARY KEY,
@@ -725,14 +799,20 @@ async function init(db) {
     width INTEGER NOT NULL,
     height INTEGER NOT NULL,
     sha256_hash TEXT NOT NULL,
-    image_data TEXT NOT NULL,
+    storage_backend TEXT NOT NULL DEFAULT 'D1',
+    object_key TEXT NOT NULL DEFAULT '',
+    image_data TEXT NOT NULL DEFAULT '',
     ocr_text TEXT NOT NULL DEFAULT '',
     extracted_json TEXT NOT NULL DEFAULT '{}',
+    purged_at TEXT NOT NULL DEFAULT '',
     uploaded_at TEXT NOT NULL
   )`).run();
 
+  await ensureColumn(db, "payment_screenshots", "storage_backend", "TEXT NOT NULL DEFAULT 'D1'");
+  await ensureColumn(db, "payment_screenshots", "object_key", "TEXT NOT NULL DEFAULT ''");
   await ensureColumn(db, "payment_screenshots", "ocr_text", "TEXT NOT NULL DEFAULT ''");
   await ensureColumn(db, "payment_screenshots", "extracted_json", "TEXT NOT NULL DEFAULT '{}'");
+  await ensureColumn(db, "payment_screenshots", "purged_at", "TEXT NOT NULL DEFAULT ''");
   await migratePaymentScreenshotsNonUniqueHash(db);
 
   await db.prepare(`CREATE TABLE IF NOT EXISTS purchase_audit_logs (
@@ -938,7 +1018,7 @@ async function init(db) {
     subadmin_id TEXT NOT NULL,
     amount INTEGER NOT NULL,
     payment_method TEXT NOT NULL DEFAULT 'UPI',
-    recipient_upi TEXT NOT NULL DEFAULT '8116598478-2@ybl',
+    recipient_upi TEXT NOT NULL DEFAULT '',
     screenshot_id TEXT NOT NULL DEFAULT '',
     utr_ref TEXT NOT NULL DEFAULT '',
     duplicate_screenshot_warning INTEGER NOT NULL DEFAULT 0,
@@ -1027,10 +1107,20 @@ async function init(db) {
     VALUES('key_price','200')
   `).run();
 
-  await db.prepare(`
-    INSERT OR IGNORE INTO ul_settings(setting_key,setting_value)
-    VALUES('owner_upi_id', ?)
-  `).bind(OWNER_UPI_ID).run();
+  const existingUpiCfg = await db.prepare("SELECT id FROM upi_configuration WHERE id=1").first();
+  if (!existingUpiCfg) {
+    const legacySetting = await db.prepare(
+      "SELECT setting_value FROM ul_settings WHERE setting_key='owner_upi_id'"
+    ).first();
+    const legacyVal = str(legacySetting?.setting_value || "", 120);
+    if (legacyVal && isValidUpiId(legacyVal)) {
+      await db.prepare(`
+        INSERT OR IGNORE INTO upi_configuration(
+          id, active_upi_id, receiver_name, verification_status, verification_provider, updated_at, updated_by
+        ) VALUES(1, ?, '', 'UNVERIFIED', '', ?, 'MIGRATION')
+      `).bind(legacyVal, nowISO()).run();
+    }
+  }
 
   await db.prepare(`
     INSERT OR IGNORE INTO ul_settings(setting_key,setting_value)
@@ -1068,10 +1158,16 @@ async function init(db) {
   await db.prepare("CREATE INDEX IF NOT EXISTS idx_key_tx_key ON key_transactions(key_hash,created_at)").run();
   await db.prepare("CREATE INDEX IF NOT EXISTS idx_key_tx_owner ON key_transactions(owner_id,created_at)").run();
   await db.prepare("CREATE INDEX IF NOT EXISTS idx_package_history_created ON package_history(package_id, created_at)").run();
+  await db.prepare("CREATE UNIQUE INDEX IF NOT EXISTS idx_payment_orders_unique_remark ON payment_orders(unique_remark) WHERE unique_remark IS NOT NULL AND unique_remark <> ''").run();
   await db.prepare("CREATE UNIQUE INDEX IF NOT EXISTS idx_payment_orders_tx ON payment_orders(upi_txn_ref) WHERE upi_txn_ref IS NOT NULL AND upi_txn_ref <> ''").run();
+  await db.prepare("CREATE UNIQUE INDEX IF NOT EXISTS idx_payment_orders_transaction_id ON payment_orders(transaction_id) WHERE transaction_id IS NOT NULL AND transaction_id <> ''").run();
+  await db.prepare("CREATE UNIQUE INDEX IF NOT EXISTS idx_payment_orders_utr ON payment_orders(utr) WHERE utr IS NOT NULL AND utr <> ''").run();
   await db.prepare("CREATE UNIQUE INDEX IF NOT EXISTS idx_payment_orders_key ON payment_orders(generated_key_hash) WHERE generated_key_hash IS NOT NULL AND generated_key_hash <> ''").run();
+  await db.prepare("CREATE UNIQUE INDEX IF NOT EXISTS idx_payment_orders_tracking_id ON payment_orders(payment_tracking_id) WHERE payment_tracking_id IS NOT NULL AND payment_tracking_id <> ''").run();
   await db.prepare("CREATE INDEX IF NOT EXISTS idx_payment_orders_device ON payment_orders(device_id, created_at)").run();
   await db.prepare("CREATE INDEX IF NOT EXISTS idx_payment_orders_deleted_status ON payment_orders(deleted, payment_status, activation_status, created_at)").run();
+  await db.prepare("CREATE INDEX IF NOT EXISTS idx_payment_tracking_user ON payment_tracking_records(user_id, created_at)").run();
+  await db.prepare("CREATE INDEX IF NOT EXISTS idx_payment_tracking_status ON payment_tracking_records(verification_status, updated_at)").run();
   await db.prepare("CREATE INDEX IF NOT EXISTS idx_payment_screenshots_order ON payment_screenshots(order_id)").run();
   await db.prepare("CREATE INDEX IF NOT EXISTS idx_payment_screenshots_sha256 ON payment_screenshots(sha256_hash)").run();
   await db.prepare("CREATE INDEX IF NOT EXISTS idx_purchase_audit_order ON purchase_audit_logs(order_id, created_at)").run();
@@ -1179,17 +1275,356 @@ async function getSystemSettings(db) {
   };
 }
 
-async function getOwnerUpiId(db) {
+async function getActiveUpiConfig(db) {
+  try {
+    const row = await db.prepare(
+      "SELECT active_upi_id, receiver_name, verification_status, verification_provider, updated_at, updated_by FROM upi_configuration WHERE id=1"
+    ).first();
+    const activeUpi = str(row?.active_upi_id || "", 120);
+    if (activeUpi && isValidUpiId(activeUpi)) {
+      return {
+        upiId: activeUpi,
+        receiverName: str(row?.receiver_name || "", 160),
+        verificationStatus: str(row?.verification_status || "UNVERIFIED", 40) || "UNVERIFIED",
+        verificationProvider: str(row?.verification_provider || "", 60),
+        updatedAt: str(row?.updated_at || "", 60),
+        updatedBy: str(row?.updated_by || "", 60),
+        configured: true
+      };
+    }
+  } catch {}
   try {
     const row = await db.prepare(
       "SELECT setting_value FROM ul_settings WHERE setting_key='owner_upi_id'"
     ).first();
     const val = str(row?.setting_value || "", 120);
-    if (val && /^[a-zA-Z0-9._-]+@[a-zA-Z0-9.-]+$/.test(val)) {
-      return val;
+    if (val && isValidUpiId(val)) {
+      return {
+        upiId: val,
+        receiverName: "",
+        verificationStatus: "UNVERIFIED",
+        verificationProvider: "",
+        updatedAt: "",
+        updatedBy: "",
+        configured: true
+      };
     }
   } catch {}
-  return OWNER_UPI_ID;
+  return {
+    upiId: "",
+    receiverName: "",
+    verificationStatus: "UNCONFIGURED",
+    verificationProvider: "",
+    updatedAt: "",
+    updatedBy: "",
+    configured: false
+  };
+}
+
+async function getOwnerUpiId(db) {
+  const cfg = await getActiveUpiConfig(db);
+  return cfg.upiId;
+}
+
+async function verifyUpiVpaWithProvider(upiId, env) {
+  const cleanUpi = str(upiId, 120);
+  if (!isValidUpiId(cleanUpi)) {
+    return {
+      ok: false,
+      configured: false,
+      verified: false,
+      upiId: cleanUpi,
+      receiverName: "",
+      verificationStatus: "INVALID_FORMAT",
+      provider: "",
+      message: "Enter a valid UPI ID format (e.g. merchant@okaxis)."
+    };
+  }
+
+  if (typeof env?.UPI_VERIFY_API === "function") {
+    try {
+      const out = await env.UPI_VERIFY_API(cleanUpi);
+      if (out?.verified && str(out.receiverName || "", 160)) {
+        return {
+          ok: true,
+          configured: true,
+          verified: true,
+          upiId: cleanUpi,
+          receiverName: str(out.receiverName, 160),
+          verificationStatus: "VERIFIED",
+          provider: str(out.provider || "CUSTOM_PSP", 60),
+          message: "UPI ID verified via PSP provider."
+        };
+      }
+      return {
+        ok: false,
+        configured: out?.configured !== false,
+        verified: false,
+        upiId: cleanUpi,
+        receiverName: "",
+        verificationStatus: out?.configured === false ? "UNAVAILABLE" : "UNVERIFIED",
+        provider: str(out?.provider || "CUSTOM_PSP", 60),
+        message: str(out?.message || "UPI NAME VERIFICATION UNAVAILABLE", 200)
+      };
+    } catch (e) {
+      return {
+        ok: false,
+        configured: true,
+        verified: false,
+        upiId: cleanUpi,
+        receiverName: "",
+        verificationStatus: "UNAVAILABLE",
+        provider: "CUSTOM_PSP",
+        message: `UPI NAME VERIFICATION UNAVAILABLE (${str(e?.message || "provider error", 120)})`
+      };
+    }
+  }
+
+  const customUrl = str(env?.UPI_VERIFY_API_URL || "", 500);
+  if (customUrl && /^https:\/\//i.test(customUrl)) {
+    try {
+      const headers = { "Content-Type": "application/json" };
+      const token = str(env?.UPI_VERIFY_API_TOKEN || "", 400);
+      if (token) headers.Authorization = `Bearer ${token}`;
+      const resp = await fetch(customUrl, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ vpa: cleanUpi, upiId: cleanUpi })
+      });
+      const data = await resp.json().catch(() => null);
+      const name = str(
+        data?.receiverName ||
+        data?.accountHolderName ||
+        data?.account_holder_name ||
+        data?.customer_name ||
+        data?.name_at_bank ||
+        data?.vpa_name ||
+        data?.beneficiary_name ||
+        data?.name ||
+        "",
+        160
+      );
+      const valid = resp.ok && (data?.valid === true || data?.verified === true || data?.success === true) && Boolean(name);
+      if (valid) {
+        return {
+          ok: true,
+          configured: true,
+          verified: true,
+          upiId: cleanUpi,
+          receiverName: name,
+          verificationStatus: "VERIFIED",
+          provider: str(data?.provider || "PSP_API", 60),
+          message: "UPI ID verified via PSP API."
+        };
+      }
+      return {
+        ok: false,
+        configured: true,
+        verified: false,
+        upiId: cleanUpi,
+        receiverName: "",
+        verificationStatus: "UNVERIFIED",
+        provider: "PSP_API",
+        message: "UPI NAME VERIFICATION UNAVAILABLE"
+      };
+    } catch {
+      return {
+        ok: false,
+        configured: true,
+        verified: false,
+        upiId: cleanUpi,
+        receiverName: "",
+        verificationStatus: "UNAVAILABLE",
+        provider: "PSP_API",
+        message: "UPI NAME VERIFICATION UNAVAILABLE"
+      };
+    }
+  }
+
+  const cfId = str(env?.CASHFREE_CLIENT_ID || "", 200);
+  const cfSecret = str(env?.CASHFREE_CLIENT_SECRET || "", 200);
+  if (cfId && cfSecret) {
+    try {
+      const base = str(env?.CASHFREE_API_BASE || "https://api.cashfree.com", 200).replace(/\/+$/, "");
+      const resp = await fetch(`${base}/verification/upi/validate`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "x-client-id": cfId,
+          "x-client-secret": cfSecret
+        },
+        body: JSON.stringify({ vpa: cleanUpi })
+      });
+      const data = await resp.json().catch(() => null);
+      const name = str(data?.name_at_bank || data?.account_holder_name || "", 160);
+      if (resp.ok && (data?.status === "VALID" || data?.valid === true) && name) {
+        return {
+          ok: true,
+          configured: true,
+          verified: true,
+          upiId: cleanUpi,
+          receiverName: name,
+          verificationStatus: "VERIFIED",
+          provider: "CASHFREE",
+          message: "UPI ID verified via Cashfree VPA Validation."
+        };
+      }
+      return {
+        ok: false,
+        configured: true,
+        verified: false,
+        upiId: cleanUpi,
+        receiverName: "",
+        verificationStatus: "UNVERIFIED",
+        provider: "CASHFREE",
+        message: "UPI NAME VERIFICATION UNAVAILABLE"
+      };
+    } catch {
+      return {
+        ok: false,
+        configured: true,
+        verified: false,
+        upiId: cleanUpi,
+        receiverName: "",
+        verificationStatus: "UNAVAILABLE",
+        provider: "CASHFREE",
+        message: "UPI NAME VERIFICATION UNAVAILABLE"
+      };
+    }
+  }
+
+  const rzpKey = str(env?.RAZORPAY_KEY_ID || "", 200);
+  const rzpSecret = str(env?.RAZORPAY_KEY_SECRET || "", 200);
+  if (rzpKey && rzpSecret) {
+    try {
+      const basic = btoa(`${rzpKey}:${rzpSecret}`);
+      const resp = await fetch("https://api.razorpay.com/v1/payments/validate/vpa", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "Authorization": `Basic ${basic}`
+        },
+        body: JSON.stringify({ vpa: cleanUpi })
+      });
+      const data = await resp.json().catch(() => null);
+      const name = str(data?.customer_name || "", 160);
+      if (resp.ok && data?.success === true && name) {
+        return {
+          ok: true,
+          configured: true,
+          verified: true,
+          upiId: cleanUpi,
+          receiverName: name,
+          verificationStatus: "VERIFIED",
+          provider: "RAZORPAY",
+          message: "UPI ID verified via Razorpay VPA Validation."
+        };
+      }
+      return {
+        ok: false,
+        configured: true,
+        verified: false,
+        upiId: cleanUpi,
+        receiverName: "",
+        verificationStatus: "UNVERIFIED",
+        provider: "RAZORPAY",
+        message: "UPI NAME VERIFICATION UNAVAILABLE"
+      };
+    } catch {
+      return {
+        ok: false,
+        configured: true,
+        verified: false,
+        upiId: cleanUpi,
+        receiverName: "",
+        verificationStatus: "UNAVAILABLE",
+        provider: "RAZORPAY",
+        message: "UPI NAME VERIFICATION UNAVAILABLE"
+      };
+    }
+  }
+
+  return {
+    ok: false,
+    configured: false,
+    verified: false,
+    upiId: cleanUpi,
+    receiverName: "",
+    verificationStatus: "UNAVAILABLE",
+    provider: "",
+    message: "UPI NAME VERIFICATION UNAVAILABLE"
+  };
+}
+
+async function storeScreenshotBinary(env, { shotId, orderId, imageBytes, mimeType }) {
+  const objectKey = `screenshots/${orderId}/${shotId}`;
+  if (env?.SCREENSHOTS_R2 && typeof env.SCREENSHOTS_R2.put === "function") {
+    await env.SCREENSHOTS_R2.put(objectKey, imageBytes, {
+      httpMetadata: { contentType: mimeType || "image/png" },
+      customMetadata: { orderId, shotId }
+    });
+    return {
+      storageBackend: "R2",
+      objectKey,
+      imageData: ""
+    };
+  }
+  return {
+    storageBackend: "D1",
+    objectKey: "",
+    imageData: bytesToBase64(imageBytes)
+  };
+}
+
+async function loadScreenshotBytes(env, shot) {
+  if (!shot) return { missing: true, purged: false, bytes: null };
+  if (shot.purged_at) return { missing: false, purged: true, bytes: null };
+  if (shot.storage_backend === "R2" && shot.object_key && env?.SCREENSHOTS_R2 && typeof env.SCREENSHOTS_R2.get === "function") {
+    const obj = await env.SCREENSHOTS_R2.get(shot.object_key);
+    if (!obj) return { missing: true, purged: false, bytes: null };
+    const buf = await obj.arrayBuffer();
+    return { missing: false, purged: false, bytes: new Uint8Array(buf) };
+  }
+  if (shot.image_data) {
+    return { missing: false, purged: false, bytes: base64ToBytes(shot.image_data) };
+  }
+  return { missing: true, purged: false, bytes: null };
+}
+
+async function cleanupExpiredScreenshots(db, env, nowMs = Date.now()) {
+  const retentionDays = Math.max(1, Number(env?.SCREENSHOT_RETENTION_DAYS || DEFAULT_SCREENSHOT_RETENTION_DAYS));
+  const cutoffIso = new Date(nowMs - retentionDays * 86400 * 1000).toISOString();
+  const now = new Date(nowMs).toISOString();
+
+  const rows = await db.prepare(`
+    SELECT ps.id, ps.order_id, ps.storage_backend, ps.object_key,
+           po.payment_status, po.verification_status
+    FROM payment_screenshots ps
+    LEFT JOIN payment_orders po ON po.id = ps.order_id
+    WHERE COALESCE(ps.purged_at,'') = ''
+      AND ps.uploaded_at <= ?
+      AND (
+        po.id IS NULL
+        OR (
+          po.payment_status IN ('Successful', 'Rejected', 'Cancelled', 'Expired', 'Failed')
+          AND COALESCE(po.verification_status,'') NOT IN ('MANUAL_REVIEW', 'DISPUTED', 'PENDING_PROVIDER_CONFIRMATION')
+        )
+      )
+    LIMIT 200
+  `).bind(cutoffIso).all();
+
+  const targets = rows.results || [];
+  let purgedCount = 0;
+  for (const r of targets) {
+    if (r.storage_backend === "R2" && r.object_key && env?.SCREENSHOTS_R2 && typeof env.SCREENSHOTS_R2.delete === "function") {
+      await env.SCREENSHOTS_R2.delete(r.object_key).catch(() => {});
+    }
+    await db.prepare(
+      "UPDATE payment_screenshots SET image_data='', ocr_text='', purged_at=? WHERE id=?"
+    ).bind(now, r.id).run();
+    purgedCount++;
+  }
+  return purgedCount;
 }
 
 function recordPurchaseAuditStmt(db, {
@@ -1340,21 +1775,29 @@ function normalizeCurrency(raw) {
 }
 
 function buildUpiIntentUri({
-  upiId = OWNER_UPI_ID,
-  payeeName = OWNER_UPI_NAME,
+  upiId = "",
+  payeeName = "",
   orderId,
+  uniqueRemark = "",
   packageName,
   amount,
   currency = "INR"
 }) {
-  const params = new URLSearchParams({
-    pa: upiId,
-    pn: payeeName,
-    tr: orderId,
-    tn: `Ultra Loader ${packageName}`.slice(0, 80),
-    am: String(Number(amount).toFixed(2)),
-    cu: normalizeCurrency(currency)
-  });
+  const params = new URLSearchParams();
+  params.set("pa", upiId);
+  if (str(payeeName, 120)) {
+    params.set("pn", str(payeeName, 120));
+  }
+  if (str(uniqueRemark, 80)) {
+    params.set("tn", str(uniqueRemark, 80));
+  } else {
+    params.set("tn", `Ultra Loader ${packageName}`.slice(0, 80));
+  }
+  if (str(orderId, 80)) {
+    params.set("tr", str(orderId, 80));
+  }
+  params.set("am", String(Number(amount).toFixed(2)));
+  params.set("cu", normalizeCurrency(currency));
   return `upi://pay?${params.toString().replace(/\+/g, "%20")}`;
 }
 
@@ -1414,21 +1857,236 @@ function computeLiveKeyStatus(row) {
   return row.key_status || "ACTIVE";
 }
 
+const TRACKING_ID_CHARS = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ";
+const TRACKING_STATUS_META = {
+  SUBMITTED: {
+    customerLabel: "Pending",
+    title: "Screenshot Submitted",
+    message: "Your payment screenshot has been securely submitted and saved. Verification will begin shortly."
+  },
+  PROCESSING: {
+    customerLabel: "Processing",
+    title: "Verification In Progress",
+    message: "We are currently verifying your payment screenshot and transaction details."
+  },
+  SCREENSHOT_MATCHED: {
+    customerLabel: "PENDING VERIFICATION",
+    title: "Screenshot Matched — Awaiting Confirmation",
+    message: "Your screenshot details matched the order. Awaiting verified payment confirmation before generating your Activation Key."
+  },
+  PENDING_PROVIDER_CONFIRMATION: {
+    customerLabel: "PENDING VERIFICATION",
+    title: "Awaiting Provider / Admin Confirmation",
+    message: "Your payment proof matched our initial checks. Waiting for payment provider confirmation or Main Admin approval to issue your Activation Key."
+  },
+  MANUAL_REVIEW: {
+    customerLabel: "UNDER MANUAL REVIEW",
+    title: "Under Manual Admin Review",
+    message: "Your payment requires a quick manual verification check by our administrator. Your submission is safely saved."
+  },
+  VERIFIED: {
+    customerLabel: "Verified",
+    title: "Payment Verified",
+    message: "Your payment has been verified."
+  },
+  ACTIVATION_KEY_GENERATED: {
+    customerLabel: "SUCCESSFUL",
+    title: "Payment Verified — Activation Key Ready",
+    message: "Your payment is confirmed and your Activation Key has been generated. Copy your key below to activate Ultra Loader."
+  },
+  REJECTED: {
+    customerLabel: "Rejected",
+    title: "Payment Verification Rejected",
+    message: "This payment submission could not be approved. Please review the reason below or contact our WhatsApp support team with your Payment Tracking ID."
+  },
+  EXPIRED: {
+    customerLabel: "Expired",
+    title: "Order Payment Window Expired",
+    message: "The 5-minute payment window expired before payment was confirmed. If money was deducted, share your Payment Tracking ID with WhatsApp Support."
+  }
+};
+
+function generatePaymentTrackingId() {
+  const bytes = crypto.getRandomValues(new Uint8Array(8));
+  let suffix = "";
+  for (let i = 0; i < bytes.length; i++) {
+    suffix += TRACKING_ID_CHARS[bytes[i] % TRACKING_ID_CHARS.length];
+  }
+  return `ULTX-${suffix}`;
+}
+
+function formatRemainingValidity(expiresAt) {
+  const expMs = Date.parse(expiresAt || "");
+  if (!Number.isFinite(expMs)) return { remainingMs: 0, remainingValidity: "Unknown" };
+  const diff = expMs - Date.now();
+  if (diff <= 0) return { remainingMs: 0, remainingValidity: "Expired" };
+  const totalMinutes = Math.floor(diff / 60000);
+  const days = Math.floor(totalMinutes / 1440);
+  const hours = Math.floor((totalMinutes % 1440) / 60);
+  const mins = totalMinutes % 60;
+  const parts = [];
+  if (days > 0) parts.push(`${days}d`);
+  if (hours > 0) parts.push(`${hours}h`);
+  if (days === 0 && mins >= 0) parts.push(`${mins}m`);
+  return { remainingMs: diff, remainingValidity: parts.join(" ") || "< 1m" };
+}
+
+function deriveTrackingStatus(row, trackingRow = null) {
+  const isConfirmedPaid = row?.payment_status === "Successful" && (
+    row?.confirmed_by === "MAIN" ||
+    row?.verification_mode === "GATEWAY_WEBHOOK" ||
+    row?.verification_status === "VERIFIED"
+  );
+  if (isConfirmedPaid && row?.generated_key_hash) return "ACTIVATION_KEY_GENERATED";
+  if (isConfirmedPaid) return "VERIFIED";
+
+  const trackedStatus = str(trackingRow?.verification_status || row?.tracking_verification_status || row?.verification_status || "", 50).toUpperCase();
+  if (row?.payment_status === "Rejected" || trackedStatus === "REJECTED" || row?.verification_result === "REJECTED") {
+    return "REJECTED";
+  }
+  if (row?.payment_status === "Cancelled" || trackedStatus === "CANCELLED") {
+    return "REJECTED";
+  }
+  if (row?.payment_status === "Expired" || trackedStatus === "EXPIRED") {
+    return "EXPIRED";
+  }
+  const expiresAt = row?.expires_at || "";
+  if (expiresAt && Date.parse(expiresAt) <= Date.now() && !row?.screenshot_id && row?.payment_status !== "Pending Review") {
+    return "EXPIRED";
+  }
+  if (TRACKING_STATUS_META[trackedStatus]) return trackedStatus;
+  if (row?.verification_result === "SCREENSHOT_MATCHED") return "PENDING_PROVIDER_CONFIRMATION";
+  if (row?.payment_status === "Pending Review") return "MANUAL_REVIEW";
+  if (row?.screenshot_id) return "SUBMITTED";
+  return "SUBMITTED";
+}
+
+function upsertTrackingRecordStmt(db, {
+  trackingId,
+  orderId,
+  userId,
+  packageId = "",
+  packageName = "",
+  expectedAmount = 0,
+  currency = "INR",
+  recipientUpi = "",
+  uniqueRemark = "",
+  screenshotObjectKey = "",
+  screenshotSubmittedAt = "",
+  verificationStatus = "SUBMITTED",
+  verificationReason = "",
+  extractedTransactionId = "",
+  extractedUtr = "",
+  extractedAmount = 0,
+  extractedRemark = "",
+  providerReference = "",
+  manualReviewNote = "",
+  activationKeyId = "",
+  activationKeyGeneratedAt = "",
+  now = nowISO()
+}) {
+  return db.prepare(`
+    INSERT INTO payment_tracking_records(
+      payment_tracking_id, order_id, user_id, package_id, package_name,
+      expected_amount, currency, recipient_upi, unique_remark,
+      screenshot_object_key, screenshot_submitted_at, verification_status, verification_reason,
+      extracted_transaction_id, extracted_utr, extracted_amount, extracted_remark,
+      provider_reference, manual_review_note, activation_key_id, activation_key_generated_at,
+      created_at, updated_at
+    ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+    ON CONFLICT(order_id) DO UPDATE SET
+      screenshot_object_key=CASE WHEN excluded.screenshot_object_key<>'' THEN excluded.screenshot_object_key ELSE payment_tracking_records.screenshot_object_key END,
+      screenshot_submitted_at=CASE WHEN excluded.screenshot_submitted_at<>'' THEN excluded.screenshot_submitted_at ELSE payment_tracking_records.screenshot_submitted_at END,
+      verification_status=excluded.verification_status,
+      verification_reason=CASE WHEN excluded.verification_reason<>'' THEN excluded.verification_reason ELSE payment_tracking_records.verification_reason END,
+      extracted_transaction_id=CASE WHEN excluded.extracted_transaction_id<>'' THEN excluded.extracted_transaction_id ELSE payment_tracking_records.extracted_transaction_id END,
+      extracted_utr=CASE WHEN excluded.extracted_utr<>'' THEN excluded.extracted_utr ELSE payment_tracking_records.extracted_utr END,
+      extracted_amount=CASE WHEN excluded.extracted_amount>0 THEN excluded.extracted_amount ELSE payment_tracking_records.extracted_amount END,
+      extracted_remark=CASE WHEN excluded.extracted_remark<>'' THEN excluded.extracted_remark ELSE payment_tracking_records.extracted_remark END,
+      provider_reference=CASE WHEN excluded.provider_reference<>'' THEN excluded.provider_reference ELSE payment_tracking_records.provider_reference END,
+      manual_review_note=CASE WHEN excluded.manual_review_note<>'' THEN excluded.manual_review_note ELSE payment_tracking_records.manual_review_note END,
+      activation_key_id=CASE WHEN excluded.activation_key_id<>'' THEN excluded.activation_key_id ELSE payment_tracking_records.activation_key_id END,
+      activation_key_generated_at=CASE WHEN excluded.activation_key_generated_at<>'' THEN excluded.activation_key_generated_at ELSE payment_tracking_records.activation_key_generated_at END,
+      updated_at=excluded.updated_at
+  `).bind(
+    trackingId,
+    orderId,
+    userId,
+    packageId,
+    packageName,
+    Math.round(Number(expectedAmount || 0)),
+    normalizeCurrency(currency),
+    recipientUpi,
+    uniqueRemark,
+    screenshotObjectKey,
+    screenshotSubmittedAt,
+    verificationStatus,
+    str(verificationReason, 1000),
+    extractedTransactionId,
+    extractedUtr,
+    Math.round(Number(extractedAmount || 0)),
+    extractedRemark,
+    providerReference,
+    str(manualReviewNote, 500),
+    activationKeyId,
+    activationKeyGeneratedAt,
+    now,
+    now
+  );
+}
+
+function syncTrackingOnOrderUpdateStmt(db, {
+  orderId,
+  verificationStatus,
+  verificationReason = "",
+  extractedTransactionId = "",
+  extractedUtr = "",
+  providerReference = "",
+  manualReviewNote = "",
+  activationKeyId = "",
+  activationKeyGeneratedAt = "",
+  now = nowISO()
+}) {
+  return db.prepare(`
+    UPDATE payment_tracking_records
+    SET verification_status=?,
+        verification_reason=CASE WHEN ?<>'' THEN ? ELSE verification_reason END,
+        extracted_transaction_id=CASE WHEN ?<>'' THEN ? ELSE extracted_transaction_id END,
+        extracted_utr=CASE WHEN ?<>'' THEN ? ELSE extracted_utr END,
+        provider_reference=CASE WHEN ?<>'' THEN ? ELSE provider_reference END,
+        manual_review_note=CASE WHEN ?<>'' THEN ? ELSE manual_review_note END,
+        activation_key_id=CASE WHEN ?<>'' THEN ? ELSE activation_key_id END,
+        activation_key_generated_at=CASE WHEN ?<>'' THEN ? ELSE activation_key_generated_at END,
+        updated_at=?
+    WHERE order_id=?
+  `).bind(
+    verificationStatus,
+    str(verificationReason, 1000), str(verificationReason, 1000),
+    extractedTransactionId, extractedTransactionId,
+    extractedUtr, extractedUtr,
+    providerReference, providerReference,
+    str(manualReviewNote, 500), str(manualReviewNote, 500),
+    activationKeyId, activationKeyId,
+    activationKeyGeneratedAt, activationKeyGeneratedAt,
+    now,
+    orderId
+  );
+}
+
 function formatPaymentOrder(row, includeKey = false) {
   if (!row) return null;
   const nowMs = Date.now();
-  const isConfirmedPaid = row.payment_status === "Successful";
-  const isAiVerified =
-    row.verification_result === "SCREENSHOT_VERIFIED" ||
-    row.verification_result === "VERIFIED" ||
-    row.verification_result === "PROVISIONAL_APPROVED" ||
-    row.verification_mode === "AI_SCREENSHOT_AUTO" ||
-    row.payment_status === "Provisional";
+  const isConfirmedPaid = row.payment_status === "Successful" && (
+    row.confirmed_by === "MAIN" ||
+    row.verification_mode === "GATEWAY_WEBHOOK" ||
+    row.verification_status === "VERIFIED"
+  );
+  const screenshotMatched = row.verification_result === "SCREENSHOT_MATCHED" || row.verification_status === "PENDING_PROVIDER_CONFIRMATION" || row.verification_status === "SCREENSHOT_MATCHED";
   const keyStatus = row.key_status !== undefined
     ? computeLiveKeyStatus(row)
     : (row.generated_key_hash ? (isConfirmedPaid ? "ACTIVE" : "NONE") : "NONE");
   const expiresAt = row.expires_at || (row.created_at ? new Date(Date.parse(row.created_at) + ORDER_WINDOW_MS).toISOString() : "");
-  const isExpired = !isConfirmedPaid && !isAiVerified && row.payment_status === "Pending" && !!expiresAt && Date.parse(expiresAt) <= nowMs;
+  const isExpired = !isConfirmedPaid && row.payment_status !== "Successful" && row.payment_status !== "Rejected" && row.payment_status !== "Cancelled" && !!expiresAt && Date.parse(expiresAt) <= nowMs;
   let reasons = [];
   if (row.verification_reasons) {
     try {
@@ -1448,10 +2106,22 @@ function formatPaymentOrder(row, includeKey = false) {
     }
   }
   const duplicateScreenshotWarning = Boolean(Number(row.duplicate_screenshot_warning || 0)) || duplicateScreenshotOrders.length > 0;
-  const canExposeKey = includeKey && !!row.generated_key_hint && keyStatus !== "REVOKED" && (isConfirmedPaid || isAiVerified);
-  const bankVerified = row.verification_mode === "GATEWAY_WEBHOOK" || row.confirmed_by === "MAIN";
+  const canExposeKey = includeKey && !!row.generated_key_hint && keyStatus !== "REVOKED" && isConfirmedPaid;
+  const bankVerified = row.verification_mode === "GATEWAY_WEBHOOK" || row.confirmed_by === "MAIN" || row.verification_status === "VERIFIED";
+  const derivedPayStatus = (isExpired && (row.payment_status === "Pending" || row.payment_status === "Pending Review"))
+    ? "Expired"
+    : (row.payment_status || "Pending");
+  const trackingStatus = deriveTrackingStatus(row);
+  const trackingMeta = TRACKING_STATUS_META[trackingStatus] || TRACKING_STATUS_META.SUBMITTED;
   return {
     orderId: row.id,
+    paymentTrackingId: row.payment_tracking_id || "",
+    trackingStatus,
+    trackingStatusTitle: trackingMeta.title,
+    trackingStatusCustomerLabel: trackingMeta.customerLabel,
+    trackingStatusMessage: trackingMeta.message,
+    manualReviewNote: row.tracking_manual_review_note || row.admin_note || "",
+    screenshotObjectKey: row.tracking_screenshot_object_key || row.screenshot_object_key || "",
     requestId: row.request_id,
     deviceId: row.device_id,
     customerRef: row.customer_ref || "",
@@ -1459,12 +2129,20 @@ function formatPaymentOrder(row, includeKey = false) {
     packageName: row.package_name_snapshot,
     durationDays: Number(row.duration_days_snapshot || 0),
     durationMinutes: Number(row.duration_minutes_snapshot || 0),
+    expectedAmount: Number(row.expected_amount || row.amount || 0),
     amount: Number(row.amount || 0),
     currency: normalizeCurrency(row.currency),
     paymentMethod: row.payment_method,
-    recipientUpi: row.recipient_upi || OWNER_UPI_ID,
+    recipientUpi: row.recipient_upi || "",
+    recipientName: row.recipient_name || "",
+    recipientNameVerificationStatus: row.recipient_name_verification_status || "UNVERIFIED",
+    uniqueRemark: row.unique_remark || "",
+    payerNameReference: row.payer_name_reference || "",
     verificationMode: row.verification_mode || "UPI_ADMIN_CONFIRM",
-    paymentStatus: (isExpired && row.payment_status === "Pending") ? "Expired" : (row.payment_status || "Pending"),
+    verificationStatus: (isExpired && (row.verification_status === "PENDING" || !row.verification_status))
+      ? "EXPIRED"
+      : (row.verification_status || "PENDING"),
+    paymentStatus: derivedPayStatus,
     activationStatus: row.activation_status || "Pending",
     verificationResult: row.verification_result || "NONE",
     verificationReasons: reasons,
@@ -1477,6 +2155,9 @@ function formatPaymentOrder(row, includeKey = false) {
     clientSignalSource: row.client_signal_source || "",
     clientSignalDetail: row.client_signal_detail || "",
     upiTxnRef: row.upi_txn_ref || "",
+    transactionId: row.transaction_id || row.upi_txn_ref || "",
+    utr: row.utr || row.upi_txn_ref || "",
+    providerReference: row.provider_reference || "",
     paymentDate: row.payment_date || "",
     paymentTime: row.payment_time || "",
     paymentTimestamp: row.payment_timestamp || "",
@@ -1485,18 +2166,21 @@ function formatPaymentOrder(row, includeKey = false) {
     screenshotUploadedAt: row.screenshot_uploaded_at || "",
     confirmedBy: row.confirmed_by || "",
     adminNote: row.admin_note || "",
-    generatedKeyHint: row.generated_key_hint || "",
+    activationKeyId: row.activation_key_id || row.generated_key_hash || "",
+    generatedKeyHint: canExposeKey ? (row.generated_key_hint || "") : "",
     keyStatus,
     activationKey: canExposeKey ? row.generated_key_hint : null,
     bankVerified,
-    screenshotVerified: isAiVerified && keyStatus !== "REVOKED",
-    provisionalApproved: isAiVerified && !bankVerified && row.payment_status === "Provisional" && keyStatus !== "REVOKED",
+    screenshotVerified: (screenshotMatched || isConfirmedPaid) && !!row.screenshot_id && row.payment_status !== "Rejected" && keyStatus !== "REVOKED",
+    screenshotMatched,
+    provisionalApproved: false,
     adminConfirmed: row.confirmed_by === "MAIN",
     cancelledAt: row.cancelled_at || "",
     expiresAt,
     expired: isExpired,
     serverNow: new Date(nowMs).toISOString(),
     paidAt: row.paid_at || "",
+    verifiedAt: row.verified_at || "",
     keyGeneratedAt: row.key_generated_at || "",
     activatedAt: row.activated_at || "",
     createdAt: row.created_at || "",
@@ -2333,6 +3017,23 @@ async function adminRoutes(req, env, db, path) {
       "SELECT * FROM payment_screenshots WHERE order_id=?"
     ).bind(orderId).first();
     if (!shot) return json({ error: "No uploaded screenshot found for this order" }, 404);
+    if (shot.purged_at) {
+      return json({
+        error: "Screenshot binary was purged after the retention window; financial and transaction records are retained.",
+        purgedAt: shot.purged_at
+      }, 410);
+    }
+
+    const loaded = await loadScreenshotBytes(env, shot);
+    if (loaded.purged) {
+      return json({
+        error: "Screenshot binary was purged after the retention window; financial and transaction records are retained.",
+        purgedAt: shot.purged_at
+      }, 410);
+    }
+    if (loaded.missing || !loaded.bytes) {
+      return json({ error: "Screenshot binary unavailable" }, 404);
+    }
 
     if (format === "json") {
       return json({
@@ -2345,16 +3046,17 @@ async function adminRoutes(req, env, db, path) {
           width: shot.width,
           height: shot.height,
           sha256Hash: shot.sha256_hash,
+          storageBackend: shot.storage_backend || "D1",
+          objectKey: shot.object_key || "",
           ocrText: shot.ocr_text || "",
           extractedJson: shot.extracted_json || "{}",
           uploadedAt: shot.uploaded_at,
-          dataUrl: `data:${shot.mime_type};base64,${shot.image_data}`
+          dataUrl: `data:${shot.mime_type || "image/png"};base64,${bytesToBase64(loaded.bytes)}`
         }
       }, 200, { "Cache-Control": "no-store" });
     }
 
-    const bytes = base64ToBytes(shot.image_data);
-    return new Response(bytes, {
+    return new Response(loaded.bytes, {
       status: 200,
       headers: {
         ...CORS,
@@ -3293,17 +3995,30 @@ async function adminRoutes(req, env, db, path) {
     if (st === "ENABLED" || st === "ACTIVE") packages = packages.filter(p => p.active);
     if (st === "DISABLED") packages = packages.filter(p => !p.active);
     if (qLower) packages = packages.filter(p => `${p.id} ${p.name} ${p.description} ${p.currency}`.toLowerCase().includes(qLower));
-    const activeUpiId = await getOwnerUpiId(db);
+    const upiCfg = await getActiveUpiConfig(db);
     if (u.searchParams.has("page") || u.searchParams.has("pageSize")) {
       const { page, pageSize } = parsePaging(u, 12, 100);
       const paged = paginateSlice(packages, page, pageSize);
-      return json({ ok: true, version: meta.version, updatedAt: meta.updatedAt, upiId: activeUpiId, packages: paged.rows, pagination: paged.pagination });
+      return json({
+        ok: true,
+        version: meta.version,
+        updatedAt: meta.updatedAt,
+        upiId: upiCfg.upiId,
+        receiverName: upiCfg.receiverName,
+        upiVerificationStatus: upiCfg.verificationStatus,
+        upiConfigured: upiCfg.configured,
+        packages: paged.rows,
+        pagination: paged.pagination
+      });
     }
     return json({
       ok: true,
       version: meta.version,
       updatedAt: meta.updatedAt,
-      upiId: activeUpiId,
+      upiId: upiCfg.upiId,
+      receiverName: upiCfg.receiverName,
+      upiVerificationStatus: upiCfg.verificationStatus,
+      upiConfigured: upiCfg.configured,
       packages,
       pagination: paginateMeta(packages.length, 1, Math.max(1, packages.length || 12))
     });
@@ -3428,8 +4143,8 @@ async function adminRoutes(req, env, db, path) {
 
     if (q) {
       const like = `%${q}%`;
-      where.push("(po.id LIKE ? OR po.device_id LIKE ? OR po.customer_ref LIKE ? OR COALESCE(po.upi_txn_ref,'') LIKE ? OR po.generated_key_hint LIKE ? OR po.package_name_snapshot LIKE ?)");
-      params.push(like, like, like, like, like, like);
+      where.push("(po.id LIKE ? OR COALESCE(po.payment_tracking_id,'') LIKE ? OR COALESCE(ptr.payment_tracking_id,'') LIKE ? OR po.device_id LIKE ? OR po.customer_ref LIKE ? OR COALESCE(po.upi_txn_ref,'') LIKE ? OR COALESCE(po.transaction_id,'') LIKE ? OR COALESCE(po.utr,'') LIKE ? OR COALESCE(ptr.extracted_transaction_id,'') LIKE ? OR COALESCE(ptr.extracted_utr,'') LIKE ? OR COALESCE(po.unique_remark,'') LIKE ? OR COALESCE(po.payer_name_reference,'') LIKE ? OR po.generated_key_hint LIKE ? OR po.package_name_snapshot LIKE ?)");
+      params.push(like, like, like, like, like, like, like, like, like, like, like, like, like, like);
     }
     if (packageId) {
       where.push("po.package_id=?");
@@ -3470,9 +4185,13 @@ async function adminRoutes(req, env, db, path) {
       SELECT po.*,
              k.status AS key_status,
              k.revoked AS key_revoked,
-             k.expires_at AS key_expires_at
+             k.expires_at AS key_expires_at,
+             ptr.verification_status AS tracking_verification_status,
+             ptr.manual_review_note AS tracking_manual_review_note,
+             ptr.screenshot_object_key AS tracking_screenshot_object_key
       FROM payment_orders po
       LEFT JOIN activation_keys k ON k.key_hash = po.generated_key_hash
+      LEFT JOIN payment_tracking_records ptr ON ptr.order_id = po.id
       WHERE ${where.join(" AND ")}
       ORDER BY po.created_at DESC LIMIT 2000
     `;
@@ -3485,8 +4204,11 @@ async function adminRoutes(req, env, db, path) {
       SELECT
         COUNT(*) AS total_orders,
         SUM(CASE WHEN payment_status='Pending' THEN 1 ELSE 0 END) AS pending_orders,
-        SUM(CASE WHEN verification_result IN ('REVIEW REQUIRED','PENDING_REVIEW') OR payment_status='Pending Review' THEN 1 ELSE 0 END) AS pending_review_orders,
-        SUM(CASE WHEN verification_result IN ('SCREENSHOT_VERIFIED','VERIFIED','PROVISIONAL_APPROVED') THEN 1 ELSE 0 END) AS provisional_orders,
+        SUM(CASE WHEN verification_status IN ('MANUAL_REVIEW','PENDING_PROVIDER_CONFIRMATION') OR verification_result IN ('REVIEW REQUIRED','PENDING_REVIEW','SCREENSHOT_MATCHED') OR payment_status='Pending Review' THEN 1 ELSE 0 END) AS pending_review_orders,
+        SUM(CASE WHEN verification_status='PENDING_PROVIDER_CONFIRMATION' OR verification_result='SCREENSHOT_MATCHED' THEN 1 ELSE 0 END) AS pending_provider_confirmation_orders,
+        SUM(CASE WHEN verification_result IN ('SCREENSHOT_VERIFIED','VERIFIED','PROVISIONAL_APPROVED','ADMIN_CONFIRMED') OR verification_status='VERIFIED' THEN 1 ELSE 0 END) AS verified_orders,
+        SUM(CASE WHEN payment_status='Rejected' OR verification_status='REJECTED' THEN 1 ELSE 0 END) AS rejected_orders,
+        SUM(CASE WHEN payment_status='Expired' OR verification_status='EXPIRED' THEN 1 ELSE 0 END) AS expired_orders,
         SUM(CASE WHEN payment_status='Pending' AND client_signal='DETECTED_SUCCESS' THEN 1 ELSE 0 END) AS pending_detected_signals,
         SUM(CASE WHEN payment_status='Successful' THEN 1 ELSE 0 END) AS successful_orders,
         SUM(CASE WHEN payment_status='Successful' THEN amount ELSE 0 END) AS confirmed_revenue
@@ -3498,19 +4220,24 @@ async function adminRoutes(req, env, db, path) {
       totalOrders: Number(statsRow?.total_orders || 0),
       pendingOrders: Number(statsRow?.pending_orders || 0),
       pendingReviewOrders: Number(statsRow?.pending_review_orders || 0),
-      provisionalOrders: Number(statsRow?.provisional_orders || 0),
+      pendingProviderConfirmationOrders: Number(statsRow?.pending_provider_confirmation_orders || 0),
+      provisionalOrders: Number(statsRow?.pending_provider_confirmation_orders || 0),
+      verifiedOrders: Number(statsRow?.verified_orders || 0),
+      rejectedOrders: Number(statsRow?.rejected_orders || 0),
+      expiredOrders: Number(statsRow?.expired_orders || 0),
       pendingDetectedSignals: Number(statsRow?.pending_detected_signals || 0),
       successfulOrders: Number(statsRow?.successful_orders || 0),
       confirmedRevenue: Number(statsRow?.confirmed_revenue || 0)
     };
 
-    const activeUpiId = await getOwnerUpiId(db);
+    const upiCfg = await getActiveUpiConfig(db);
     if (u.searchParams.has("page") || u.searchParams.has("pageSize")) {
       const { page, pageSize } = parsePaging(u, 12, 100);
       const paged = paginateSlice(allPurchases, page, pageSize);
       return json({
         ok: true,
-        recipientUpi: activeUpiId,
+        recipientUpi: upiCfg.upiId,
+        upiConfig: upiCfg,
         purchases: paged.rows,
         pagination: paged.pagination,
         summary
@@ -3519,7 +4246,8 @@ async function adminRoutes(req, env, db, path) {
 
     return json({
       ok: true,
-      recipientUpi: activeUpiId,
+      recipientUpi: upiCfg.upiId,
+      upiConfig: upiCfg,
       purchases: allPurchases,
       pagination: paginateMeta(allPurchases.length, 1, Math.max(1, allPurchases.length || 12)),
       summary
@@ -3532,9 +4260,13 @@ async function adminRoutes(req, env, db, path) {
     if (!orderId) return json({ error: "orderId is required" }, 400);
 
     const row = await db.prepare(`
-      SELECT po.*, k.status AS key_status, k.revoked AS key_revoked, k.expires_at AS key_expires_at
+      SELECT po.*, k.status AS key_status, k.revoked AS key_revoked, k.expires_at AS key_expires_at,
+             ptr.verification_status AS tracking_verification_status,
+             ptr.manual_review_note AS tracking_manual_review_note,
+             ptr.screenshot_object_key AS tracking_screenshot_object_key
       FROM payment_orders po
       LEFT JOIN activation_keys k ON k.key_hash = po.generated_key_hash
+      LEFT JOIN payment_tracking_records ptr ON ptr.order_id = po.id
       WHERE po.id=?
     `).bind(orderId).first();
     if (!row) return json({ error: "Order not found" }, 404);
@@ -3552,7 +4284,11 @@ async function adminRoutes(req, env, db, path) {
     }
 
     const screenshotMeta = await db.prepare(
-      "SELECT id,order_id,mime_type,byte_size,width,height,sha256_hash,ocr_text,extracted_json,uploaded_at FROM payment_screenshots WHERE order_id=?"
+      "SELECT id,order_id,mime_type,byte_size,width,height,sha256_hash,storage_backend,object_key,purged_at,ocr_text,extracted_json,uploaded_at FROM payment_screenshots WHERE order_id=?"
+    ).bind(orderId).first();
+
+    const trackingRecord = await db.prepare(
+      "SELECT * FROM payment_tracking_records WHERE order_id=?"
     ).bind(orderId).first();
 
     const matchedScreenshotRows = screenshotMeta?.sha256_hash
@@ -3578,6 +4314,7 @@ async function adminRoutes(req, env, db, path) {
     return json({
       ok: true,
       purchase: formattedPurchase,
+      trackingRecord: trackingRecord || null,
       aiAnalysis,
       keyInfo,
       devices: boundDevices,
@@ -3597,7 +4334,6 @@ async function adminRoutes(req, env, db, path) {
     `).bind(orderId).first();
     if (!order) return { status: 404, payload: { error: "Purchase order not found" } };
 
-    // If order already has an auto-generated key (or provisional key), promote / confirm bank settlement without creating a second key.
     if (order.generated_key_hash && order.generated_key_hint) {
       if (order.payment_status === "Successful" && order.key_status === "ACTIVE" && (order.confirmed_by === "MAIN" || order.verification_mode === "GATEWAY_WEBHOOK")) {
         return {
@@ -3613,8 +4349,8 @@ async function adminRoutes(req, env, db, path) {
 
       if (cleanTxnRef) {
         const dupUtr = await db.prepare(
-          `SELECT id FROM payment_orders WHERE ${utrNormSql("upi_txn_ref")}=? AND COALESCE(upi_txn_ref,'')<>'' AND id<>?`
-        ).bind(cleanTxnRef, orderId).first();
+          `SELECT id FROM payment_orders WHERE (${utrNormSql("upi_txn_ref")}=? OR ${utrNormSql("transaction_id")}=? OR ${utrNormSql("utr")}=?) AND id<>?`
+        ).bind(cleanTxnRef, cleanTxnRef, cleanTxnRef, orderId).first();
         const dupBalUtr = await db.prepare(
           `SELECT id FROM subadmin_balance_requests WHERE ${utrNormSql("utr_ref")}=? AND COALESCE(utr_ref,'')<>''`
         ).bind(cleanTxnRef).first();
@@ -3629,15 +4365,26 @@ async function adminRoutes(req, env, db, path) {
         db.prepare(`
           UPDATE payment_orders
           SET payment_status='Successful',
+              verification_status='VERIFIED',
               verification_mode='UPI_ADMIN_CONFIRM',
               verification_result='ADMIN_CONFIRMED',
               upi_txn_ref=CASE WHEN ?<>'' THEN ? ELSE upi_txn_ref END,
+              transaction_id=CASE WHEN ?<>'' THEN ? ELSE COALESCE(transaction_id, upi_txn_ref) END,
+              utr=CASE WHEN ?<>'' THEN ? ELSE COALESCE(utr, upi_txn_ref) END,
+              activation_key_id=generated_key_hash,
               confirmed_by='MAIN',
               admin_note=CASE WHEN ?<>'' THEN ? ELSE admin_note END,
+              verified_at=CASE WHEN verified_at='' THEN ? ELSE verified_at END,
               paid_at=CASE WHEN paid_at='' THEN ? ELSE paid_at END,
               updated_at=?
           WHERE id=?
-        `).bind(cleanTxnRef, cleanTxnRef, adminNote, adminNote, now, now, orderId),
+        `).bind(
+          cleanTxnRef, cleanTxnRef,
+          cleanTxnRef, cleanTxnRef,
+          cleanTxnRef, cleanTxnRef,
+          adminNote, adminNote,
+          now, now, now, orderId
+        ),
         db.prepare(`
           UPDATE activation_keys
           SET revoked=0, status=?
@@ -3648,16 +4395,33 @@ async function adminRoutes(req, env, db, path) {
           keyHash: order.generated_key_hash,
           keyHint: order.generated_key_hint,
           actor: "MAIN",
-          action: "ADMIN_PROMOTE_PROVISIONAL_TO_ACTIVE",
-          reason: adminNote || "Main Admin confirmed payment and promoted provisional key to ACTIVE",
+          action: "ADMIN_PROMOTE_TO_ACTIVE",
+          reason: adminNote || "Main Admin confirmed payment and promoted key to ACTIVE",
           details: { upiTxnRef: cleanTxnRef || order.upi_txn_ref || "", targetKeyStatus },
           createdAt: now
+        }),
+        syncTrackingOnOrderUpdateStmt(db, {
+          orderId,
+          verificationStatus: "ACTIVATION_KEY_GENERATED",
+          verificationReason: adminNote || "Main Admin confirmed payment and activated key.",
+          extractedTransactionId: cleanTxnRef || "",
+          extractedUtr: cleanTxnRef || "",
+          manualReviewNote: adminNote || "",
+          activationKeyId: order.generated_key_hash,
+          activationKeyGeneratedAt: order.key_generated_at || now,
+          now
         })
       ]);
 
       const updated = await db.prepare(`
-        SELECT po.*, k.status AS key_status, k.revoked AS key_revoked, k.expires_at AS key_expires_at
-        FROM payment_orders po LEFT JOIN activation_keys k ON k.key_hash=po.generated_key_hash WHERE po.id=?
+        SELECT po.*, k.status AS key_status, k.revoked AS key_revoked, k.expires_at AS key_expires_at,
+               ptr.verification_status AS tracking_verification_status,
+               ptr.manual_review_note AS tracking_manual_review_note,
+               ptr.screenshot_object_key AS tracking_screenshot_object_key
+        FROM payment_orders po
+        LEFT JOIN activation_keys k ON k.key_hash=po.generated_key_hash
+        LEFT JOIN payment_tracking_records ptr ON ptr.order_id=po.id
+        WHERE po.id=?
       `).bind(orderId).first();
       return {
         status: 200,
@@ -3673,8 +4437,8 @@ async function adminRoutes(req, env, db, path) {
 
     if (cleanTxnRef) {
       const dupUtr = await db.prepare(
-        `SELECT id FROM payment_orders WHERE ${utrNormSql("upi_txn_ref")}=? AND COALESCE(upi_txn_ref,'')<>'' AND id<>?`
-      ).bind(cleanTxnRef, orderId).first();
+        `SELECT id FROM payment_orders WHERE (${utrNormSql("upi_txn_ref")}=? OR ${utrNormSql("transaction_id")}=? OR ${utrNormSql("utr")}=?) AND id<>?`
+      ).bind(cleanTxnRef, cleanTxnRef, cleanTxnRef, orderId).first();
       const dupBalUtr = await db.prepare(
         `SELECT id FROM subadmin_balance_requests WHERE ${utrNormSql("utr_ref")}=? AND COALESCE(utr_ref,'')<>''`
       ).bind(cleanTxnRef).first();
@@ -3687,19 +4451,25 @@ async function adminRoutes(req, env, db, path) {
     const now = new Date(nowMs).toISOString();
     const keyData = await prepareOrderActivationKey(order, nowMs, maxDevices);
     const txRequestId = `order_confirm_${orderId}`;
-    const orderWithUtr = { ...order, upi_txn_ref: cleanTxnRef || order.upi_txn_ref || "" };
+    const effectiveTxnRef = cleanTxnRef || normalizeUtr(order.transaction_id || order.utr || order.upi_txn_ref || "");
+    const orderWithUtr = { ...order, upi_txn_ref: effectiveTxnRef };
 
     const batchResults = await db.batch([
       db.prepare(`
         UPDATE payment_orders
         SET payment_status='Successful',
+            verification_status='VERIFIED',
             verification_mode='UPI_ADMIN_CONFIRM',
             verification_result='ADMIN_CONFIRMED',
             upi_txn_ref=CASE WHEN ?<>'' THEN ? ELSE upi_txn_ref END,
+            transaction_id=CASE WHEN ?<>'' THEN ? ELSE COALESCE(transaction_id, upi_txn_ref) END,
+            utr=CASE WHEN ?<>'' THEN ? ELSE COALESCE(utr, upi_txn_ref) END,
             confirmed_by='MAIN',
             admin_note=CASE WHEN ?<>'' THEN ? ELSE admin_note END,
+            activation_key_id=?,
             generated_key_hash=?,
             generated_key_hint=?,
+            verified_at=?,
             paid_at=CASE WHEN paid_at='' THEN ? ELSE paid_at END,
             key_generated_at=?,
             updated_at=?
@@ -3708,9 +4478,11 @@ async function adminRoutes(req, env, db, path) {
           AND payment_status IN ('Pending','Pending Review','Cancelled','Failed','Rejected','Expired')
       `).bind(
         cleanTxnRef, cleanTxnRef,
+        cleanTxnRef, cleanTxnRef,
+        cleanTxnRef, cleanTxnRef,
         adminNote, adminNote,
-        keyData.keyHash, keyData.key,
-        now, now, now,
+        keyData.keyHash, keyData.keyHash, keyData.key,
+        now, now, now, now,
         orderId
       ),
       ...buildOrderKeyIssueStmts(db, {
@@ -3721,7 +4493,7 @@ async function adminRoutes(req, env, db, path) {
         actorId: "MAIN",
         actionType: "CUSTOMER_PURCHASE",
         txRequestId,
-        note: `Customer UPI Purchase (${order.payment_method}, Order ${orderId}${cleanTxnRef ? ", UTR: " + cleanTxnRef : ""})`
+        note: `Customer UPI Purchase (${order.payment_method}, Order ${orderId}${effectiveTxnRef ? ", UTR: " + effectiveTxnRef : ""})`
       }),
       recordPurchaseAuditStmt(db, {
         orderId,
@@ -3730,8 +4502,19 @@ async function adminRoutes(req, env, db, path) {
         actor: "MAIN",
         action: "ADMIN_CONFIRM_AND_GENERATE_KEY",
         reason: adminNote || "Main Admin confirmed payment and generated ACTIVE key",
-        details: { upiTxnRef: cleanTxnRef, maxDevices },
+        details: { upiTxnRef: effectiveTxnRef, maxDevices },
         createdAt: now
+      }),
+      syncTrackingOnOrderUpdateStmt(db, {
+        orderId,
+        verificationStatus: "ACTIVATION_KEY_GENERATED",
+        verificationReason: adminNote || "Payment approved by Main Admin and Activation Key generated.",
+        extractedTransactionId: effectiveTxnRef,
+        extractedUtr: effectiveTxnRef,
+        manualReviewNote: adminNote || "",
+        activationKeyId: keyData.keyHash,
+        activationKeyGeneratedAt: now,
+        now
       })
     ]);
     const key = keyData.key;
@@ -3739,8 +4522,14 @@ async function adminRoutes(req, env, db, path) {
 
     if (!(batchResults[0]?.meta?.changes > 0)) {
       const latest = await db.prepare(`
-        SELECT po.*, k.status AS key_status, k.revoked AS key_revoked, k.expires_at AS key_expires_at
-        FROM payment_orders po LEFT JOIN activation_keys k ON k.key_hash=po.generated_key_hash WHERE po.id=?
+        SELECT po.*, k.status AS key_status, k.revoked AS key_revoked, k.expires_at AS key_expires_at,
+               ptr.verification_status AS tracking_verification_status,
+               ptr.manual_review_note AS tracking_manual_review_note,
+               ptr.screenshot_object_key AS tracking_screenshot_object_key
+        FROM payment_orders po
+        LEFT JOIN activation_keys k ON k.key_hash=po.generated_key_hash
+        LEFT JOIN payment_tracking_records ptr ON ptr.order_id=po.id
+        WHERE po.id=?
       `).bind(orderId).first();
       if (latest?.generated_key_hash && latest?.generated_key_hint) {
         return {
@@ -3757,8 +4546,14 @@ async function adminRoutes(req, env, db, path) {
     }
 
     const updated = await db.prepare(`
-      SELECT po.*, k.status AS key_status, k.revoked AS key_revoked, k.expires_at AS key_expires_at
-      FROM payment_orders po LEFT JOIN activation_keys k ON k.key_hash=po.generated_key_hash WHERE po.id=?
+      SELECT po.*, k.status AS key_status, k.revoked AS key_revoked, k.expires_at AS key_expires_at,
+             ptr.verification_status AS tracking_verification_status,
+             ptr.manual_review_note AS tracking_manual_review_note,
+             ptr.screenshot_object_key AS tracking_screenshot_object_key
+      FROM payment_orders po
+      LEFT JOIN activation_keys k ON k.key_hash=po.generated_key_hash
+      LEFT JOIN payment_tracking_records ptr ON ptr.order_id=po.id
+      WHERE po.id=?
     `).bind(orderId).first();
     return {
       status: 200,
@@ -3789,7 +4584,7 @@ async function adminRoutes(req, env, db, path) {
   if (path === "/api/admin/purchases/decision" && method === "POST") {
     const orderId = str(b.orderId, 100);
     const action = str(b.action, 40).toUpperCase();
-    const reason = str(b.reason || b.adminNote || "", 400);
+    const reason = str(b.reason || b.manualReviewNote || b.adminNote || "", 400);
     const upiTxnRef = str(b.upiTxnRef || "", 120);
 
     if (!orderId || !["APPROVE", "CONFIRM", "REVOKE", "ENABLE", "REJECT", "CANCEL"].includes(action)) {
@@ -3829,12 +4624,20 @@ async function adminRoutes(req, env, db, path) {
         db.prepare("DELETE FROM devices WHERE key_hash=?").bind(order.generated_key_hash),
         db.prepare(`
           UPDATE payment_orders
-          SET verification_result='REVOKED',
+          SET verification_status='REVOKED',
+              verification_result='REVOKED',
               confirmed_by='MAIN',
               admin_note=CASE WHEN ?<>'' THEN ? ELSE admin_note END,
               updated_at=?
           WHERE id=?
         `).bind(reason, reason, now, orderId),
+        syncTrackingOnOrderUpdateStmt(db, {
+          orderId,
+          verificationStatus: "REJECTED",
+          verificationReason: reason || "Main Admin revoked generated activation key.",
+          manualReviewNote: reason,
+          now
+        }),
         recordPurchaseAuditStmt(db, {
           orderId,
           keyHash: order.generated_key_hash,
@@ -3854,8 +4657,13 @@ async function adminRoutes(req, env, db, path) {
         })
       ]);
       const updated = await db.prepare(`
-        SELECT po.*, k.status AS key_status, k.revoked AS key_revoked, k.expires_at AS key_expires_at
-        FROM payment_orders po LEFT JOIN activation_keys k ON k.key_hash=po.generated_key_hash WHERE po.id=?
+        SELECT po.*, k.status AS key_status, k.revoked AS key_revoked, k.expires_at AS key_expires_at,
+               ptr.verification_status AS tracking_verification_status,
+               ptr.manual_review_note AS tracking_manual_review_note
+        FROM payment_orders po
+        LEFT JOIN activation_keys k ON k.key_hash=po.generated_key_hash
+        LEFT JOIN payment_tracking_records ptr ON ptr.order_id=po.id
+        WHERE po.id=?
       `).bind(orderId).first();
       return json({ ok: true, purchase: formatPaymentOrder(updated, true) });
     }
@@ -3868,11 +4676,19 @@ async function adminRoutes(req, env, db, path) {
       await db.batch([
         db.prepare(`
           UPDATE payment_orders
-          SET verification_result=CASE WHEN confirmed_by='MAIN' THEN 'ADMIN_CONFIRMED' WHEN verification_mode='AI_SCREENSHOT_AUTO' THEN 'SCREENSHOT_VERIFIED' ELSE 'VERIFIED' END,
+          SET verification_status='VERIFIED',
+              verification_result=CASE WHEN confirmed_by='MAIN' THEN 'ADMIN_CONFIRMED' ELSE 'VERIFIED' END,
               admin_note=CASE WHEN ?<>'' THEN ? ELSE admin_note END,
               updated_at=?
           WHERE id=?
         `).bind(reason, reason, now, orderId),
+        syncTrackingOnOrderUpdateStmt(db, {
+          orderId,
+          verificationStatus: "ACTIVATION_KEY_GENERATED",
+          verificationReason: reason || "Main Admin re-enabled activation key.",
+          manualReviewNote: reason,
+          now
+        }),
         recordPurchaseAuditStmt(db, {
           orderId,
           keyHash: order.generated_key_hash,
@@ -3892,8 +4708,13 @@ async function adminRoutes(req, env, db, path) {
         })
       ]);
       const updated = await db.prepare(`
-        SELECT po.*, k.status AS key_status, k.revoked AS key_revoked, k.expires_at AS key_expires_at
-        FROM payment_orders po LEFT JOIN activation_keys k ON k.key_hash=po.generated_key_hash WHERE po.id=?
+        SELECT po.*, k.status AS key_status, k.revoked AS key_revoked, k.expires_at AS key_expires_at,
+               ptr.verification_status AS tracking_verification_status,
+               ptr.manual_review_note AS tracking_manual_review_note
+        FROM payment_orders po
+        LEFT JOIN activation_keys k ON k.key_hash=po.generated_key_hash
+        LEFT JOIN payment_tracking_records ptr ON ptr.order_id=po.id
+        WHERE po.id=?
       `).bind(orderId).first();
       return json({ ok: true, purchase: formatPaymentOrder(updated, true) });
     }
@@ -3913,6 +4734,7 @@ async function adminRoutes(req, env, db, path) {
         db.prepare(`
           UPDATE payment_orders
           SET payment_status='Cancelled',
+              verification_status='CANCELLED',
               verification_result='CANCELLED',
               cancelled_at=?,
               confirmed_by='MAIN',
@@ -3920,6 +4742,13 @@ async function adminRoutes(req, env, db, path) {
               updated_at=?
           WHERE id=?
         `).bind(now, reason, reason, now, orderId),
+        syncTrackingOnOrderUpdateStmt(db, {
+          orderId,
+          verificationStatus: "REJECTED",
+          verificationReason: reason || "Order cancelled by Main Admin.",
+          manualReviewNote: reason,
+          now
+        }),
         recordPurchaseAuditStmt(db, {
           orderId,
           keyHash: order.generated_key_hash,
@@ -3940,13 +4769,17 @@ async function adminRoutes(req, env, db, path) {
       );
       await db.batch(stmts);
       const updated = await db.prepare(`
-        SELECT po.*, k.status AS key_status, k.revoked AS key_revoked, k.expires_at AS key_expires_at
-        FROM payment_orders po LEFT JOIN activation_keys k ON k.key_hash=po.generated_key_hash WHERE po.id=?
+        SELECT po.*, k.status AS key_status, k.revoked AS key_revoked, k.expires_at AS key_expires_at,
+               ptr.verification_status AS tracking_verification_status,
+               ptr.manual_review_note AS tracking_manual_review_note
+        FROM payment_orders po
+        LEFT JOIN activation_keys k ON k.key_hash=po.generated_key_hash
+        LEFT JOIN payment_tracking_records ptr ON ptr.order_id=po.id
+        WHERE po.id=?
       `).bind(orderId).first();
       return json({ ok: true, purchase: formatPaymentOrder(updated, true) });
     }
 
-    // REJECT: revokes any provisional/verified key if present, blocks devices, marks order Rejected
     const stmts = [];
     if (order.generated_key_hash) {
       stmts.push(
@@ -3958,12 +4791,20 @@ async function adminRoutes(req, env, db, path) {
       db.prepare(`
         UPDATE payment_orders
         SET payment_status='Rejected',
+            verification_status='REJECTED',
             verification_result='REJECTED',
             confirmed_by='MAIN',
             admin_note=CASE WHEN ?<>'' THEN ? ELSE admin_note END,
             updated_at=?
         WHERE id=?
       `).bind(reason, reason, now, orderId),
+      syncTrackingOnOrderUpdateStmt(db, {
+        orderId,
+        verificationStatus: "REJECTED",
+        verificationReason: reason || "Main Admin rejected payment verification.",
+        manualReviewNote: reason,
+        now
+      }),
       recordPurchaseAuditStmt(db, {
         orderId,
         keyHash: order.generated_key_hash,
@@ -3984,8 +4825,43 @@ async function adminRoutes(req, env, db, path) {
     );
     await db.batch(stmts);
     const updated = await db.prepare(`
-      SELECT po.*, k.status AS key_status, k.revoked AS key_revoked, k.expires_at AS key_expires_at
-      FROM payment_orders po LEFT JOIN activation_keys k ON k.key_hash=po.generated_key_hash WHERE po.id=?
+      SELECT po.*, k.status AS key_status, k.revoked AS key_revoked, k.expires_at AS key_expires_at,
+             ptr.verification_status AS tracking_verification_status,
+             ptr.manual_review_note AS tracking_manual_review_note
+      FROM payment_orders po
+      LEFT JOIN activation_keys k ON k.key_hash=po.generated_key_hash
+      LEFT JOIN payment_tracking_records ptr ON ptr.order_id=po.id
+      WHERE po.id=?
+    `).bind(orderId).first();
+    return json({ ok: true, purchase: formatPaymentOrder(updated, true) });
+  }
+
+  if (path === "/api/admin/purchases/review-note" && method === "POST") {
+    const orderId = str(b.orderId, 100);
+    const manualReviewNote = str(b.manualReviewNote ?? b.adminNote ?? b.note ?? "", 500);
+    if (!orderId) return json({ error: "orderId is required" }, 400);
+    const existing = await db.prepare("SELECT * FROM payment_orders WHERE id=?").bind(orderId).first();
+    if (!existing) return json({ error: "Purchase order not found" }, 404);
+    const now = nowISO();
+    await db.batch([
+      db.prepare("UPDATE payment_orders SET admin_note=?, updated_at=? WHERE id=?").bind(manualReviewNote, now, orderId),
+      db.prepare("UPDATE payment_tracking_records SET manual_review_note=?, updated_at=? WHERE order_id=?").bind(manualReviewNote, now, orderId),
+      recordPurchaseAuditStmt(db, {
+        orderId,
+        actor: "MAIN",
+        action: "ADMIN_REVIEW_NOTE_UPDATED",
+        reason: manualReviewNote || "Cleared manual review note",
+        createdAt: now
+      })
+    ]);
+    const updated = await db.prepare(`
+      SELECT po.*, k.status AS key_status, k.revoked AS key_revoked, k.expires_at AS key_expires_at,
+             ptr.verification_status AS tracking_verification_status,
+             ptr.manual_review_note AS tracking_manual_review_note
+      FROM payment_orders po
+      LEFT JOIN activation_keys k ON k.key_hash=po.generated_key_hash
+      LEFT JOIN payment_tracking_records ptr ON ptr.order_id=po.id
+      WHERE po.id=?
     `).bind(orderId).first();
     return json({ ok: true, purchase: formatPaymentOrder(updated, true) });
   }
@@ -3993,7 +4869,7 @@ async function adminRoutes(req, env, db, path) {
   if (path === "/api/admin/purchases/reject" && method === "POST") {
     const orderId = str(b.orderId, 100);
     const nextStatus = str(b.status, 30);
-    const adminNote = str(b.adminNote || "", 400);
+    const adminNote = str(b.adminNote || b.manualReviewNote || "", 400);
 
     if (!orderId || !["Cancelled", "Failed", "Pending", "Rejected"].includes(nextStatus)) {
       return json({ error: "Valid orderId and status (Failed, Cancelled, Rejected, Pending) required" }, 400);
@@ -4007,15 +4883,25 @@ async function adminRoutes(req, env, db, path) {
 
     const now = nowISO();
     const nextVr = nextStatus === "Rejected" ? "REJECTED" : (nextStatus === "Pending" ? existing.verification_result : existing.verification_result);
+    const nextVs = nextStatus === "Pending" ? "PENDING" : nextStatus.toUpperCase();
+    const nextTrackStatus = nextStatus === "Pending" ? "SUBMITTED" : "REJECTED";
     await db.batch([
       db.prepare(`
         UPDATE payment_orders
         SET payment_status=?,
+            verification_status=?,
             verification_result=?,
             admin_note=CASE WHEN ?<>'' THEN ? ELSE admin_note END,
             updated_at=?
         WHERE id=? AND generated_key_hash=''
-      `).bind(nextStatus, nextVr, adminNote, adminNote, now, orderId),
+      `).bind(nextStatus, nextVs, nextVr, adminNote, adminNote, now, orderId),
+      syncTrackingOnOrderUpdateStmt(db, {
+        orderId,
+        verificationStatus: nextTrackStatus,
+        verificationReason: adminNote || `Marked ${nextStatus} by Main Admin.`,
+        manualReviewNote: adminNote,
+        now
+      }),
       recordPurchaseAuditStmt(db, {
         orderId,
         actor: "MAIN",
@@ -4025,7 +4911,10 @@ async function adminRoutes(req, env, db, path) {
       })
     ]);
 
-    const updated = await db.prepare("SELECT * FROM payment_orders WHERE id=?").bind(orderId).first();
+    const updated = await db.prepare(`
+      SELECT po.*, ptr.verification_status AS tracking_verification_status, ptr.manual_review_note AS tracking_manual_review_note
+      FROM payment_orders po LEFT JOIN payment_tracking_records ptr ON ptr.order_id=po.id WHERE po.id=?
+    `).bind(orderId).first();
     return json({ ok: true, purchase: formatPaymentOrder(updated, false) });
   }
 
@@ -4053,14 +4942,21 @@ async function adminRoutes(req, env, db, path) {
     }
 
     const shot = await db.prepare("SELECT * FROM payment_screenshots WHERE order_id=?").bind(orderId).first();
-    if (!shot || !shot.image_data) {
+    if (!shot) {
+      return json({ error: "No saved screenshot found for this order" }, 404);
+    }
+    if (shot.purged_at) {
+      return json({ error: "Screenshot binary was purged after the retention window." }, 410);
+    }
+
+    const loaded = await loadScreenshotBytes(env, shot);
+    if (loaded.missing || !loaded.bytes) {
       return json({ error: "No saved screenshot found for this order" }, 404);
     }
 
-    let imageBytes;
+    let imageBytes = loaded.bytes;
     let imageInfo;
     try {
-      imageBytes = base64ToBytes(shot.image_data);
       imageInfo = inspectImageBytes(imageBytes);
     } catch (e) {
       return json({ error: e.message || "Stored screenshot image is invalid" }, 400);
@@ -4078,34 +4974,54 @@ async function adminRoutes(req, env, db, path) {
       workersAiModel: sysCfg.workers_ai_vision_model
     });
 
-    const normTxnRef = normalizeUtr(parsed.txnRef);
+    const normUtr = normalizeUtr(parsed.utr || parsed.txnRef);
+    const normTxnId = normalizeUtr(parsed.transactionId || parsed.txnRef || normUtr);
+    const normTxnRef = normUtr || normTxnId;
     parsed.txnRef = normTxnRef;
+    parsed.utr = normUtr;
+    parsed.transactionId = normTxnId;
 
-    if (normTxnRef) {
-      const dupUtr = await db.prepare(
-        `SELECT id FROM payment_orders WHERE ${utrNormSql("upi_txn_ref")}=? AND COALESCE(upi_txn_ref,'')<>'' AND id<>?`
-      ).bind(normTxnRef, orderId).first();
-      const dupBalUtr = await db.prepare(
-        `SELECT id FROM subadmin_balance_requests WHERE ${utrNormSql("utr_ref")}=? AND COALESCE(utr_ref,'')<>''`
-      ).bind(normTxnRef).first();
-      if (dupUtr || dupBalUtr) {
-        const matchedRefId = dupUtr?.id || dupBalUtr?.id;
+    const dupCandidates = [...new Set([normUtr, normTxnId].filter(Boolean))];
+    if (dupCandidates.length > 0) {
+      let matchedRefId = "";
+      for (const candidate of dupCandidates) {
+        const dupUtr = await db.prepare(
+          `SELECT id FROM payment_orders WHERE (${utrNormSql("upi_txn_ref")}=? OR ${utrNormSql("transaction_id")}=? OR ${utrNormSql("utr")}=?) AND id<>?`
+        ).bind(candidate, candidate, candidate, orderId).first();
+        const dupBalUtr = await db.prepare(
+          `SELECT id FROM subadmin_balance_requests WHERE ${utrNormSql("utr_ref")}=? AND COALESCE(utr_ref,'')<>''`
+        ).bind(candidate).first();
+        if (dupUtr || dupBalUtr) {
+          matchedRefId = dupUtr?.id || dupBalUtr?.id;
+          break;
+        }
+      }
+      if (matchedRefId) {
         const reasonMsg = `Duplicate Transaction ID / UTR (${normTxnRef}) already used in ${matchedRefId}.`;
         await db.batch([
           db.prepare(`
             UPDATE payment_orders
             SET payment_status='Rejected',
+                verification_status='REJECTED',
                 verification_result='REJECTED',
                 verification_reasons=?,
                 updated_at=?
             WHERE id=? AND generated_key_hash=''
           `).bind(JSON.stringify([reasonMsg]), now, orderId),
+          syncTrackingOnOrderUpdateStmt(db, {
+            orderId,
+            verificationStatus: "REJECTED",
+            verificationReason: reasonMsg,
+            extractedTransactionId: normTxnId || "",
+            extractedUtr: normUtr || "",
+            now
+          }),
           recordPurchaseAuditStmt(db, {
             orderId,
             actor: "MAIN",
             action: "ADMIN_REVERIFY_DUPLICATE_UTR_REJECTED",
             reason: reasonMsg,
-            details: { txnRef: normTxnRef, matchedOrderId: matchedRefId },
+            details: { txnRef: normTxnRef, transactionId: normTxnId, utr: normUtr, matchedOrderId: matchedRefId },
             createdAt: now
           })
         ]);
@@ -4153,7 +5069,12 @@ async function adminRoutes(req, env, db, path) {
       status: parsed.status,
       detectedAmount: parsed.detectedAmount,
       receiverUpi: parsed.receiverUpi,
+      receiverName: parsed.receiverName || "",
       payerInfo: parsed.payerInfo,
+      paymentRemark: parsed.paymentRemark || "",
+      paymentApp: parsed.paymentApp || "",
+      transactionId: normTxnId,
+      utr: normUtr,
       txnRef: normTxnRef,
       parsedTime: parsed.parsedTime,
       forensics,
@@ -4166,6 +5087,7 @@ async function adminRoutes(req, env, db, path) {
 
     if (!effectiveApproved) {
       const nextPayStatus = evalRes.hardRejection ? "Rejected" : "Pending Review";
+      const nextVerifStatus = evalRes.hardRejection ? "REJECTED" : "MANUAL_REVIEW";
       const reverifyStmts = [
         db.prepare("UPDATE payment_screenshots SET ocr_text=?, extracted_json=? WHERE id=?").bind(
           parsed.rawText || "",
@@ -4175,6 +5097,7 @@ async function adminRoutes(req, env, db, path) {
         db.prepare(`
           UPDATE payment_orders
           SET payment_status=?,
+              verification_status=?,
               verification_mode='AI_SCREENSHOT_CHECK',
               verification_result=?,
               verification_reasons=?,
@@ -4185,6 +5108,8 @@ async function adminRoutes(req, env, db, path) {
               ai_analysis_json=?,
               payer_info=?,
               upi_txn_ref=CASE WHEN ?<>'' THEN ? ELSE upi_txn_ref END,
+              transaction_id=CASE WHEN ?<>'' THEN ? ELSE transaction_id END,
+              utr=CASE WHEN ?<>'' THEN ? ELSE utr END,
               payment_date=?,
               payment_time=?,
               payment_timestamp=?,
@@ -4192,6 +5117,7 @@ async function adminRoutes(req, env, db, path) {
           WHERE id=? AND generated_key_hash=''
         `).bind(
           nextPayStatus,
+          nextVerifStatus,
           effectiveResultCode,
           JSON.stringify(effectiveReasons),
           evalRes.verificationConfidence,
@@ -4201,12 +5127,22 @@ async function adminRoutes(req, env, db, path) {
           JSON.stringify(nextAiAnalysis),
           parsed.payerInfo || "",
           normTxnRef || "", normTxnRef || "",
+          normTxnId || "", normTxnId || "",
+          normUtr || "", normUtr || "",
           parsed.parsedTime?.dateLabel || "",
           parsed.parsedTime?.timeLabel || "",
           parsed.parsedTime?.iso || "",
           now,
           orderId
         ),
+        syncTrackingOnOrderUpdateStmt(db, {
+          orderId,
+          verificationStatus: nextVerifStatus,
+          verificationReason: effectiveReasons.join(" "),
+          extractedTransactionId: normTxnId || "",
+          extractedUtr: normUtr || "",
+          now
+        }),
         recordPurchaseAuditStmt(db, {
           orderId,
           actor: "MAIN",
@@ -4242,9 +5178,7 @@ async function adminRoutes(req, env, db, path) {
       }, 422);
     }
 
-    const keyData = await prepareOrderActivationKey(order, nowMs, 1);
-    const txRequestId = `order_ai_verified_${orderId}`;
-    const orderForKey = { ...order, upi_txn_ref: parsed.txnRef };
+    // Security guarantee: screenshot evidence alone never settles Successful or issues an activation key.
     await db.batch([
       db.prepare("UPDATE payment_screenshots SET ocr_text=?, extracted_json=? WHERE id=?").bind(
         parsed.rawText || "",
@@ -4253,22 +5187,21 @@ async function adminRoutes(req, env, db, path) {
       ),
       db.prepare(`
         UPDATE payment_orders
-        SET payment_status='Successful',
-            verification_mode='AI_SCREENSHOT_AUTO',
-            verification_result='SCREENSHOT_VERIFIED',
+        SET payment_status='Pending',
+            verification_status='PENDING_PROVIDER_CONFIRMATION',
+            verification_mode='AI_SCREENSHOT_MATCHED',
+            verification_result='SCREENSHOT_MATCHED',
             verification_reasons=?,
             verification_confidence=?,
             manipulation_score=?,
             ai_analysis_json=?,
             payer_info=?,
             upi_txn_ref=?,
+            transaction_id=?,
+            utr=?,
             payment_date=?,
             payment_time=?,
             payment_timestamp=?,
-            generated_key_hash=?,
-            generated_key_hint=?,
-            paid_at=?,
-            key_generated_at=?,
             updated_at=?
         WHERE id=? AND generated_key_hash=''
       `).bind(
@@ -4277,46 +5210,43 @@ async function adminRoutes(req, env, db, path) {
         evalRes.manipulationScore,
         JSON.stringify(evalRes.aiAnalysis || extractedSummary),
         parsed.payerInfo || "",
-        parsed.txnRef,
+        normTxnRef,
+        normTxnId || normTxnRef,
+        normUtr || normTxnRef,
         parsed.parsedTime?.dateLabel || now.slice(0, 10),
         parsed.parsedTime?.timeLabel || now.slice(11, 16),
         parsed.parsedTime?.iso || now,
-        keyData.keyHash,
-        keyData.key,
-        now,
-        now,
         now,
         orderId
       ),
-      ...buildOrderKeyIssueStmts(db, {
-        order: orderForKey,
-        keyData,
-        now,
-        actorType: "SYSTEM",
-        actorId: "AI_SCREENSHOT_VERIFIER",
-        actionType: "CUSTOMER_AI_SCREENSHOT_PURCHASE",
-        txRequestId,
-        note: `AI-Verified UPI Purchase (${order.payment_method}, Order ${orderId}, UTR: ${parsed.txnRef})`
+      syncTrackingOnOrderUpdateStmt(db, {
+        orderId,
+        verificationStatus: "PENDING_PROVIDER_CONFIRMATION",
+        verificationReason: evalRes.reasons[0] || "Screenshot matched; awaiting provider/admin confirmation.",
+        extractedTransactionId: normTxnId || normTxnRef,
+        extractedUtr: normUtr || normTxnRef,
+        now
       }),
       recordPurchaseAuditStmt(db, {
         orderId,
-        keyHash: keyData.keyHash,
-        keyHint: keyData.key,
         actor: "MAIN",
-        action: "ADMIN_REVERIFY_AI_APPROVED",
-        reason: evalRes.reasons[0],
+        action: "ADMIN_REVERIFY_MATCHED_AWAITING_CONFIRMATION",
+        reason: "Screenshot matched order details; awaiting verified provider webhook or Main Admin final approval.",
         details: extractedSummary,
         createdAt: now
       })
     ]);
-    const updatedOk = await db.prepare(`
+    const updatedMatched = await db.prepare(`
       SELECT po.*, k.status AS key_status, k.revoked AS key_revoked, k.expires_at AS key_expires_at
       FROM payment_orders po LEFT JOIN activation_keys k ON k.key_hash=po.generated_key_hash WHERE po.id=?
     `).bind(orderId).first();
+    const formattedMatched = formatPaymentOrder(updatedMatched, false);
     return json({
       ok: true,
-      activationKey: keyData.key,
-      purchase: formatPaymentOrder(updatedOk, true)
+      ...formattedMatched,
+      awaitingProviderConfirmation: true,
+      activationKey: null,
+      purchase: formattedMatched
     });
   }
 
@@ -5247,34 +6177,131 @@ async function adminRoutes(req, env, db, path) {
     });
   }
 
+  if (path === "/api/admin/payments/upi/verify" && method === "POST") {
+    const candidateUpi = str(b.upiId ?? b.ownerUpiId ?? "", 120);
+    if (!isValidUpiId(candidateUpi)) {
+      return json({
+        ok: false,
+        verified: false,
+        verificationStatus: "INVALID_FORMAT",
+        error: "Enter a valid UPI ID format (example: merchant@okaxis)."
+      }, 400);
+    }
+    const verifyRes = await verifyUpiVpaWithProvider(candidateUpi, env);
+    let verificationToken = "";
+    if (verifyRes.verified && verifyRes.receiverName) {
+      const secret = env.TOKEN_SECRET || env.ADMIN_PASSWORD || "ultra-loader-upi-verify-secret";
+      verificationToken = await tokenFor({
+        purpose: "upi_verify",
+        upiId: candidateUpi.toLowerCase(),
+        receiverName: verifyRes.receiverName,
+        provider: verifyRes.provider || "PSP"
+      }, secret);
+    }
+    const msgText = verifyRes.message || "UPI NAME VERIFICATION UNAVAILABLE";
+    return json({
+      ok: true,
+      upiId: candidateUpi,
+      receiverName: verifyRes.receiverName || "",
+      verified: verifyRes.verified === true,
+      verificationStatus: verifyRes.verificationStatus,
+      provider: verifyRes.provider || "",
+      configured: verifyRes.configured === true,
+      verificationToken,
+      statusMessage: msgText,
+      message: msgText
+    });
+  }
+
   if (path === "/api/admin/payments/settings" && method === "GET") {
-    const ownerUpiId = await getOwnerUpiId(db);
+    const upiCfg = await getActiveUpiConfig(db);
     const sysCfg = await getSystemSettings(db);
     const lastUpiLog = await db.prepare(
       "SELECT actor, summary, created_at FROM admin_activity_logs WHERE target_id='owner_upi_id' ORDER BY created_at DESC LIMIT 1"
     ).first();
     return json({
       ok: true,
-      ownerUpiId,
-      payeeName: OWNER_UPI_NAME,
+      ownerUpiId: upiCfg.upiId,
+      upiId: upiCfg.upiId,
+      receiverName: upiCfg.receiverName,
+      payeeName: upiCfg.receiverName,
+      verificationStatus: upiCfg.verificationStatus,
+      upiVerificationStatus: upiCfg.verificationStatus,
+      verificationProvider: upiCfg.verificationProvider,
+      upiConfigured: upiCfg.configured,
+      configured: upiCfg.configured,
       aiVision: getAiVisionStatus(env, sysCfg.workers_ai_vision_model),
       aiConfidenceThreshold: sysCfg.ai_confidence_threshold,
       paymentTimeToleranceSec: sysCfg.payment_time_tolerance_sec,
-      lastUpdatedAt: lastUpiLog?.created_at || "",
-      lastUpdatedBy: lastUpiLog?.actor || ""
+      lastUpdatedAt: upiCfg.updatedAt || lastUpiLog?.created_at || "",
+      lastUpdatedBy: upiCfg.updatedBy || lastUpiLog?.actor || ""
     });
   }
 
   if (path === "/api/admin/payments/settings" && method === "POST") {
     const nextUpi = str(b.ownerUpiId ?? b.upiId ?? "", 120);
     const note = str(b.note || "", 200);
-    if (!nextUpi || !/^[a-zA-Z0-9._-]+@[a-zA-Z0-9.-]{2,}$/.test(nextUpi)) {
-      return json({ error: "Enter a valid UPI ID (example: name@bank or 8116598478-2@ybl)." }, 400);
+    const confirmUnverified = b.confirmUnverified === true;
+    const verificationToken = str(b.verificationToken || "", 1000);
+    if (!nextUpi || !isValidUpiId(nextUpi)) {
+      return json({ error: "Enter a valid UPI ID (example: merchant@okaxis)." }, 400);
     }
+
+    let verifyRes = null;
+    if (verificationToken) {
+      const secret = env.TOKEN_SECRET || env.ADMIN_PASSWORD || "ultra-loader-upi-verify-secret";
+      const parsedTok = await verifyToken(verificationToken, secret);
+      if (
+        parsedTok &&
+        parsedTok.purpose === "upi_verify" &&
+        String(parsedTok.upiId || "").toLowerCase() === nextUpi.toLowerCase() &&
+        str(parsedTok.receiverName || "", 160)
+      ) {
+        verifyRes = {
+          ok: true,
+          configured: true,
+          verified: true,
+          upiId: nextUpi,
+          receiverName: str(parsedTok.receiverName, 160),
+          verificationStatus: "VERIFIED",
+          provider: str(parsedTok.provider || "PSP", 60),
+          message: "UPI ID verified via PSP token."
+        };
+      }
+    }
+    if (!verifyRes) {
+      verifyRes = await verifyUpiVpaWithProvider(nextUpi, env);
+    }
+    if (!verifyRes.verified && !confirmUnverified) {
+      return json({
+        ok: false,
+        error: `${verifyRes.message || "UPI NAME VERIFICATION UNAVAILABLE"}. Confirm unverified save to proceed.`,
+        upiId: nextUpi,
+        receiverName: "",
+        verificationStatus: verifyRes.verificationStatus || "UNAVAILABLE",
+        requiresConfirmation: true
+      }, 409);
+    }
+
+    const savedReceiverName = verifyRes.verified ? str(verifyRes.receiverName, 160) : "";
+    const savedVerificationStatus = verifyRes.verified ? "VERIFIED" : "UNVERIFIED";
+    const savedProvider = verifyRes.verified ? str(verifyRes.provider || "PSP", 60) : "MANUAL";
 
     const previousUpiId = await getOwnerUpiId(db);
     const now = nowISO();
     await db.batch([
+      db.prepare(`
+        INSERT INTO upi_configuration(
+          id, active_upi_id, receiver_name, verification_status, verification_provider, updated_at, updated_by
+        ) VALUES(1, ?, ?, ?, ?, ?, 'MAIN')
+        ON CONFLICT(id) DO UPDATE SET
+          active_upi_id=excluded.active_upi_id,
+          receiver_name=excluded.receiver_name,
+          verification_status=excluded.verification_status,
+          verification_provider=excluded.verification_provider,
+          updated_at=excluded.updated_at,
+          updated_by=excluded.updated_by
+      `).bind(nextUpi, savedReceiverName, savedVerificationStatus, savedProvider, now),
       db.prepare(
         "INSERT INTO ul_settings(setting_key, setting_value) VALUES('owner_upi_id', ?) ON CONFLICT(setting_key) DO UPDATE SET setting_value=excluded.setting_value"
       ).bind(nextUpi),
@@ -5283,8 +6310,15 @@ async function adminRoutes(req, env, db, path) {
         action: "UPDATE_OWNER_UPI",
         targetType: "SETTING",
         targetId: "owner_upi_id",
-        summary: `Updated active UPI ID from ${previousUpiId} to ${nextUpi}${note ? " (" + note + ")" : ""}`,
-        details: { previousUpiId, ownerUpiId: nextUpi, note },
+        summary: `Updated active UPI ID from ${previousUpiId || "(none)"} to ${nextUpi} (${savedVerificationStatus}${savedReceiverName ? ": " + savedReceiverName : ""})${note ? " (" + note + ")" : ""}`,
+        details: {
+          previousUpiId,
+          ownerUpiId: nextUpi,
+          receiverName: savedReceiverName,
+          verificationStatus: savedVerificationStatus,
+          verificationProvider: savedProvider,
+          note
+        },
         createdAt: now
       })
     ]);
@@ -5292,9 +6326,17 @@ async function adminRoutes(req, env, db, path) {
     return json({
       ok: true,
       ownerUpiId: nextUpi,
+      upiId: nextUpi,
       previousUpiId,
-      payeeName: OWNER_UPI_NAME,
-      updatedAt: now
+      receiverName: savedReceiverName,
+      payeeName: savedReceiverName,
+      upiVerificationStatus: savedVerificationStatus,
+      verificationStatus: savedVerificationStatus,
+      verificationProvider: savedProvider,
+      upiConfigured: true,
+      configured: true,
+      updatedAt: now,
+      updatedBy: "MAIN"
     });
   }
 
@@ -5321,15 +6363,22 @@ async function adminRoutes(req, env, db, path) {
       if (action === "APPROVE") {
         for (const id of ids) {
           const res = await executeAdminConfirmOrder({ orderId: id, upiTxnRef: "", adminNote: reason });
-          if (res.statusCode === 200) affected++;
+          if (res.status === 200) affected++;
         }
       } else if (action === "REJECT") {
         for (const id of ids) {
           const ord = await db.prepare("SELECT * FROM payment_orders WHERE id=?").bind(id).first();
           if (!ord || ord.payment_status === "Successful") continue;
           const stmts = [
-            db.prepare("UPDATE payment_orders SET payment_status='Rejected', verification_result='ADMIN_REJECTED', admin_note=?, updated_at=? WHERE id=?")
+            db.prepare("UPDATE payment_orders SET payment_status='Rejected', verification_status='REJECTED', verification_result='ADMIN_REJECTED', admin_note=?, updated_at=? WHERE id=?")
               .bind(reason || "Bulk rejected by Main Admin", now, id),
+            syncTrackingOnOrderUpdateStmt(db, {
+              orderId: id,
+              verificationStatus: "REJECTED",
+              verificationReason: reason || "Bulk rejected by Main Admin",
+              manualReviewNote: reason,
+              now
+            }),
             recordPurchaseAuditStmt(db, {
               orderId: id,
               keyHash: ord.generated_key_hash || "",
@@ -5357,8 +6406,15 @@ async function adminRoutes(req, env, db, path) {
             return json({ error: `Cannot cancel settled Successful order ${id}` }, 409);
           }
           const stmts = [
-            db.prepare("UPDATE payment_orders SET payment_status='Cancelled', cancelled_at=?, admin_note=?, updated_at=? WHERE id=?")
+            db.prepare("UPDATE payment_orders SET payment_status='Cancelled', verification_status='CANCELLED', cancelled_at=?, admin_note=?, updated_at=? WHERE id=?")
               .bind(now, reason || "Cancelled by Main Admin", now, id),
+            syncTrackingOnOrderUpdateStmt(db, {
+              orderId: id,
+              verificationStatus: "REJECTED",
+              verificationReason: reason || "Cancelled by Main Admin",
+              manualReviewNote: reason,
+              now
+            }),
             recordPurchaseAuditStmt(db, {
               orderId: id,
               keyHash: ord.generated_key_hash || "",
@@ -5406,9 +6462,10 @@ async function adminRoutes(req, env, db, path) {
           const res = await db.batch([
             db.prepare("DELETE FROM payment_screenshots WHERE order_id=?").bind(id),
             db.prepare("DELETE FROM purchase_audit_logs WHERE order_id=?").bind(id),
+            db.prepare("DELETE FROM payment_tracking_records WHERE order_id=?").bind(id),
             db.prepare("DELETE FROM payment_orders WHERE id=?").bind(id)
           ]);
-          if (Number(res[2]?.meta?.changes || 0) > 0) affected++;
+          if (Number(res[3]?.meta?.changes || 0) > 0) affected++;
         }
       }
     } else if (entityType === "KEYS") {
@@ -5935,8 +6992,22 @@ export default {
     const db = env.ULTRA_LOADER;
     await init(db);
 
-    const deletedDevices = await cleanupExpiredDeviceRegistries(db, nowISO());
-    console.log("Expired device registry cleanup completed:", deletedDevices);
+    const nowMs = Date.now();
+    const now = new Date(nowMs).toISOString();
+    const deletedDevices = await cleanupExpiredDeviceRegistries(db, now);
+    const expiredOrdersRes = await db.prepare(`
+      UPDATE payment_orders
+      SET payment_status='Expired',
+          verification_status=CASE WHEN verification_status IN ('PENDING','') THEN 'EXPIRED' ELSE verification_status END,
+          updated_at=?
+      WHERE payment_status='Pending' AND screenshot_id='' AND generated_key_hash='' AND expires_at<>'' AND expires_at<=?
+    `).bind(now, now).run();
+    const purgedScreenshots = await cleanupExpiredScreenshots(db, env, nowMs);
+    console.log("Scheduled cleanup completed:", {
+      deletedDevices,
+      expiredOrders: Number(expiredOrdersRes.meta?.changes || 0),
+      purgedScreenshots
+    });
   },
 
   async fetch(request, env) {
@@ -6076,13 +7147,16 @@ export default {
         }
         const meta = await getPackagesVersionMeta(db);
         const packages = await listEffectivePlans(db, null, false);
-        const activeUpiId = await getOwnerUpiId(db);
+        const upiCfg = await getActiveUpiConfig(db);
         return json(
           {
             ok: true,
             version: meta.version,
             updatedAt: meta.updatedAt,
-            upiId: activeUpiId,
+            upiId: upiCfg.upiId,
+            receiverName: upiCfg.receiverName,
+            upiVerificationStatus: upiCfg.verificationStatus,
+            upiConfigured: upiCfg.configured,
             packages
           },
           200,
@@ -6098,19 +7172,30 @@ export default {
         if (env.MASTER_KEY && key === env.MASTER_KEY) {
           return json({
             ok: true,
+            recordType: "ACTIVATION_KEY",
             keyHint: key,
             status: "ACTIVE",
+            displayStatus: "ACTIVE",
             planName: "MASTER",
+            packageName: "MASTER",
             durationDays: 0,
             expiresAt: "NEVER",
-            activatedAt: ""
+            expiryDate: "NEVER",
+            activatedAt: "",
+            activationDate: "",
+            remainingValidity: "Lifetime",
+            activated: true,
+            existingActivationStatus: "MASTER"
           });
         }
         const hash = await sha256(key);
         const k = await db.prepare(`
-          SELECT key_hint, expires_at, revoked, COALESCE(disabled,0) AS disabled, status, plan_name, duration_days, activated_at
-          FROM activation_keys
-          WHERE key_hash=? AND COALESCE(deleted,0)=0
+          SELECT k.key_hint, k.expires_at, k.revoked, COALESCE(k.disabled,0) AS disabled, k.status,
+                 k.plan_name, k.duration_days, k.duration_minutes, k.activated_at, k.max_devices,
+                 (SELECT COUNT(*) FROM devices d WHERE d.key_hash=k.key_hash) AS device_count,
+                 (SELECT MIN(d.created_at) FROM devices d WHERE d.key_hash=k.key_hash) AS first_device_at
+          FROM activation_keys k
+          WHERE k.key_hash=? AND COALESCE(k.deleted,0)=0
         `).bind(hash).first();
         if (!k) {
           return json({ ok: false, status: "INVALID", error: "Activation key not found" }, 404);
@@ -6122,14 +7207,255 @@ export default {
             : Date.parse(k.expires_at) <= Date.now()
               ? "EXPIRED"
               : (k.status === "PROVISIONAL" ? "PROVISIONAL" : "ACTIVE");
+        const activatedAt = k.activated_at || k.first_device_at || "";
+        const deviceCount = Number(k.device_count || 0);
+        const isActivated = Boolean(activatedAt) || deviceCount > 0;
+        const rem = formatRemainingValidity(k.expires_at);
         return json({
           ok: true,
+          recordType: "ACTIVATION_KEY",
           keyHint: k.key_hint,
           status: liveStatus,
+          displayStatus: liveStatus,
           planName: k.plan_name || "",
+          packageName: k.plan_name || "",
           durationDays: Number(k.duration_days || 0),
+          durationMinutes: Number(k.duration_minutes || 0),
           expiresAt: k.expires_at,
-          activatedAt: k.activated_at || ""
+          expiryDate: k.expires_at,
+          activatedAt,
+          activationDate: activatedAt,
+          remainingMs: rem.remainingMs,
+          remainingValidity: (liveStatus === "ACTIVE" || liveStatus === "PROVISIONAL") ? rem.remainingValidity : liveStatus,
+          activated: isActivated,
+          existingActivationStatus: isActivated ? "ACTIVATED" : "NOT_ACTIVATED",
+          deviceCount,
+          maxDevices: Number(k.max_devices || 1)
+        }, 200, { "Cache-Control": "no-store" });
+      }
+
+      if (path === "/api/status/check" && (request.method === "GET" || request.method === "POST")) {
+        const rl = await checkPublicRateLimit(db, request, "public_status_check", 120, 60_000);
+        if (!rl.allowed) {
+          return json({ ok: false, error: `Rate limit exceeded. Retry in ${rl.retryAfterSec}s.` }, 429);
+        }
+
+        let body = {};
+        if (request.method === "POST") {
+          try { body = await readBody(request); } catch { return json({ ok: false, error: "Invalid JSON request" }, 400); }
+        }
+
+        const rawQuery = str(
+          url.searchParams.get("id") ||
+          url.searchParams.get("query") ||
+          url.searchParams.get("code") ||
+          url.searchParams.get("trackingId") ||
+          url.searchParams.get("key") ||
+          body.id || body.query || body.code || body.trackingId || body.key || "",
+          300
+        ).trim();
+        if (!rawQuery) {
+          return json({ ok: false, error: "Please enter an Activation Key or Payment Tracking ID." }, 400);
+        }
+
+        const callerDeviceId = str(
+          url.searchParams.get("deviceId") ||
+          url.searchParams.get("userId") ||
+          request.headers.get("X-Device-Id") ||
+          body.deviceId || body.userId || "",
+          160
+        );
+        const callerAuth = await auth(request, env);
+        const isAdminCaller = callerAuth?.role === "admin";
+
+        // 1. Check MASTER KEY
+        if (env.MASTER_KEY && rawQuery === env.MASTER_KEY) {
+          return json({
+            ok: true,
+            lookupType: "ACTIVATION_KEY",
+            recordType: "ACTIVATION_KEY",
+            keyHint: rawQuery,
+            status: "ACTIVE",
+            displayStatus: "ACTIVE",
+            packageName: "MASTER",
+            planName: "MASTER",
+            durationDays: 0,
+            activationDate: "",
+            expiryDate: "NEVER",
+            expiresAt: "NEVER",
+            remainingValidity: "Lifetime",
+            activated: true,
+            existingActivationStatus: "MASTER"
+          }, 200, { "Cache-Control": "no-store" });
+        }
+
+        // 2. Check Payment Tracking ID (ULTX-...)
+        const normalizedTrack = rawQuery.toUpperCase();
+        if (/^ULTX-[A-Z0-9]{4,24}$/i.test(rawQuery)) {
+          const rec = await db.prepare(`
+            SELECT ptr.*,
+                   po.id AS po_id, po.device_id AS po_device_id, po.package_name_snapshot,
+                   po.amount AS po_amount, po.expected_amount AS po_expected_amount, po.currency AS po_currency,
+                   po.payment_status, po.verification_status AS po_verification_status,
+                   po.verification_result, po.verification_reasons, po.confirmed_by, po.verification_mode,
+                   po.admin_note, po.upi_txn_ref, po.transaction_id AS po_transaction_id, po.utr AS po_utr,
+                   po.unique_remark AS po_unique_remark, po.generated_key_hash, po.generated_key_hint,
+                   po.key_generated_at, po.verified_at, po.paid_at, po.expires_at AS po_expires_at,
+                   po.created_at AS po_created_at, po.updated_at AS po_updated_at,
+                   k.status AS key_status, k.revoked AS key_revoked, k.expires_at AS key_expires_at,
+                   ps.purged_at AS screenshot_purged_at
+            FROM payment_tracking_records ptr
+            LEFT JOIN payment_orders po ON po.id = ptr.order_id
+            LEFT JOIN activation_keys k ON k.key_hash = po.generated_key_hash
+            LEFT JOIN payment_screenshots ps ON ps.order_id = ptr.order_id
+            WHERE ptr.payment_tracking_id = ?
+          `).bind(normalizedTrack).first();
+
+          if (!rec) {
+            return json({ ok: false, recordType: "PAYMENT_TRACKING", status: "NOT_FOUND", error: "Record Not Found" }, 404, { "Cache-Control": "no-store" });
+          }
+
+          const ownerUserId = rec.user_id || rec.po_device_id || "";
+          if (!isAdminCaller && (!callerDeviceId || callerDeviceId !== ownerUserId)) {
+            return json({ ok: false, error: "Record not found or unauthorized access." }, 403, { "Cache-Control": "no-store" });
+          }
+
+          const orderLike = {
+            payment_status: rec.payment_status || "Pending Review",
+            confirmed_by: rec.confirmed_by || "",
+            verification_mode: rec.verification_mode || "",
+            verification_status: rec.po_verification_status || rec.verification_status || "SUBMITTED",
+            verification_result: rec.verification_result || "",
+            generated_key_hash: rec.generated_key_hash || "",
+            expires_at: rec.po_expires_at || "",
+            screenshot_id: rec.screenshot_object_key || "1"
+          };
+          const trackingStatus = deriveTrackingStatus(orderLike, rec);
+          const meta = TRACKING_STATUS_META[trackingStatus] || TRACKING_STATUS_META.SUBMITTED;
+          const isConfirmedPaid = rec.payment_status === "Successful" && (
+            rec.confirmed_by === "MAIN" ||
+            rec.verification_mode === "GATEWAY_WEBHOOK" ||
+            rec.po_verification_status === "VERIFIED"
+          );
+          const keyStatus = rec.generated_key_hash ? computeLiveKeyStatus(rec) : "NONE";
+          const canExposeKey = isConfirmedPaid && !!rec.generated_key_hint && keyStatus !== "REVOKED";
+
+          let verificationReasons = [];
+          if (rec.verification_reasons) {
+            try {
+              const p = JSON.parse(rec.verification_reasons);
+              verificationReasons = Array.isArray(p) ? p.filter(Boolean).map(String) : [String(p)];
+            } catch {
+              verificationReasons = [String(rec.verification_reasons)];
+            }
+          }
+          if (!verificationReasons.length && rec.verification_reason) {
+            verificationReasons = [rec.verification_reason];
+          }
+
+          const manualReviewRequired = ["MANUAL_REVIEW", "PENDING_PROVIDER_CONFIRMATION", "SCREENSHOT_MATCHED", "SUBMITTED", "PROCESSING"].includes(trackingStatus);
+          const expectedAmountVal = Number(rec.expected_amount || rec.po_expected_amount || rec.po_amount || 0);
+          const submittedTs = rec.screenshot_submitted_at || rec.created_at || rec.po_created_at || "";
+          const txnIdVal = rec.extracted_transaction_id || rec.po_transaction_id || rec.upi_txn_ref || "";
+          const keyRem = canExposeKey && rec.key_expires_at ? formatRemainingValidity(rec.key_expires_at).remainingValidity : "";
+          return json({
+            ok: true,
+            lookupType: "PAYMENT_TRACKING",
+            recordType: "PAYMENT_TRACKING",
+            paymentTrackingId: rec.payment_tracking_id,
+            orderId: rec.order_id,
+            packageId: rec.package_id || "",
+            packageName: rec.package_name || rec.package_name_snapshot || "",
+            expectedAmount: expectedAmountVal,
+            amount: expectedAmountVal,
+            currency: normalizeCurrency(rec.currency || rec.po_currency || "INR"),
+            uniqueRemark: rec.unique_remark || rec.po_unique_remark || "",
+            submittedAt: submittedTs,
+            submissionTimestamp: submittedTs,
+            createdAt: rec.po_created_at || rec.created_at || "",
+            updatedAt: rec.updated_at || rec.po_updated_at || "",
+            paymentStatus: isConfirmedPaid ? "Successful" : (rec.payment_status || "Pending"),
+            trackingStatus,
+            verificationStatus: trackingStatus,
+            trackingStatusCustomerLabel: meta.customerLabel,
+            trackingStatusTitle: meta.title,
+            trackingStatusMessage: meta.message,
+            displayStatus: meta.customerLabel,
+            statusTitle: meta.title,
+            statusMessage: meta.message,
+            verificationResult: rec.verification_result || trackingStatus,
+            verificationReasons,
+            verificationReason: verificationReasons[0] || rec.verification_reason || "",
+            manualReviewRequired,
+            manualReviewNote: rec.manual_review_note || rec.admin_note || "",
+            transactionId: txnIdVal,
+            extractedTransactionId: txnIdVal,
+            extractedUtr: rec.extracted_utr || rec.po_utr || rec.upi_txn_ref || "",
+            extractedRemark: rec.extracted_remark || "",
+            providerReference: rec.provider_reference || "",
+            screenshotPurged: Boolean(rec.screenshot_purged_at),
+            screenshotPurgedAt: rec.screenshot_purged_at || "",
+            activationKeyId: canExposeKey ? (rec.activation_key_id || rec.generated_key_hash || "") : "",
+            activationKeyGeneratedAt: canExposeKey ? (rec.activation_key_generated_at || rec.key_generated_at || "") : "",
+            activationKey: canExposeKey ? rec.generated_key_hint : null,
+            keyStatus: canExposeKey ? keyStatus : "NONE",
+            keyExpiresAt: canExposeKey ? (rec.key_expires_at || "") : "",
+            remainingValidity: keyRem,
+            copyAction: canExposeKey ? "Copy Activation Key" : ""
+          }, 200, { "Cache-Control": "no-store" });
+        }
+
+        // 3. Check Activation Key
+        const hash = await sha256(rawQuery);
+        const k = await db.prepare(`
+          SELECT k.key_hint, k.expires_at, k.revoked, COALESCE(k.disabled,0) AS disabled, k.status,
+                 k.plan_name, k.duration_days, k.duration_minutes, k.activated_at, k.created_at, k.max_devices,
+                 (SELECT COUNT(*) FROM devices d WHERE d.key_hash=k.key_hash) AS device_count,
+                 (SELECT MIN(d.created_at) FROM devices d WHERE d.key_hash=k.key_hash) AS first_device_at
+          FROM activation_keys k
+          WHERE k.key_hash=? AND COALESCE(k.deleted,0)=0
+        `).bind(hash).first();
+
+        if (!k) {
+          return json({ ok: false, status: "NOT_FOUND", error: "Record Not Found" }, 404, { "Cache-Control": "no-store" });
+        }
+
+        const liveStatus = Number(k.revoked) === 1
+          ? "REVOKED"
+          : Number(k.disabled) === 1
+            ? "DISABLED"
+            : Date.parse(k.expires_at) <= Date.now()
+              ? "EXPIRED"
+              : (k.status === "PROVISIONAL" ? "PROVISIONAL" : "ACTIVE");
+        const activatedAt = k.activated_at || k.first_device_at || "";
+        const deviceCount = Number(k.device_count || 0);
+        const maxDevices = Number(k.max_devices || 1);
+        const isActivated = Boolean(activatedAt) || deviceCount > 0;
+        const rem = formatRemainingValidity(k.expires_at);
+
+        return json({
+          ok: true,
+          lookupType: "ACTIVATION_KEY",
+          recordType: "ACTIVATION_KEY",
+          keyHint: k.key_hint,
+          status: liveStatus,
+          displayStatus: liveStatus,
+          planName: k.plan_name || "",
+          packageName: k.plan_name || "",
+          durationDays: Number(k.duration_days || 0),
+          durationMinutes: Number(k.duration_minutes || 0),
+          activationDate: activatedAt,
+          activatedAt,
+          createdAt: k.created_at || "",
+          expiryDate: k.expires_at,
+          expiresAt: k.expires_at,
+          remainingMs: rem.remainingMs,
+          remainingValidity: (liveStatus === "ACTIVE" || liveStatus === "PROVISIONAL") ? rem.remainingValidity : liveStatus,
+          activated: isActivated,
+          existingActivationStatus: isActivated ? `ACTIVATED (${deviceCount}/${maxDevices} devices)` : "NOT_ACTIVATED",
+          devicesUsed: deviceCount,
+          deviceCount,
+          maxDevices
         }, 200, { "Cache-Control": "no-store" });
       }
 
@@ -6233,6 +7559,7 @@ export default {
         const packageId = str(b.packageId || b.planId, 80);
         const deviceId = str(b.deviceId, 160);
         const customerRef = str(b.customerRef || "", 120);
+        const payerNameReference = str(b.payerNameReference || b.payerName || "", 120);
         const paymentMethod = str(b.paymentMethod, 20).toUpperCase();
         const requestId = str(b.requestId, 100) || crypto.randomUUID();
 
@@ -6243,7 +7570,7 @@ export default {
           return json({ error: "Select a valid UPI payment method (PHONEPE, GPAY, PAYTM, BHIM, UPI_OTHER, QR_OTHER_PHONE)" }, 400);
         }
 
-        // Idempotent replay check on requestId
+        // Idempotent replay check on requestId preserves historical order snapshot
         const existingOrder = await db.prepare(
           "SELECT * FROM payment_orders WHERE request_id=?"
         ).bind(requestId).first();
@@ -6252,23 +7579,37 @@ export default {
             return json({ error: "requestId conflict" }, 409);
           }
           const formatted = formatPaymentOrder(existingOrder, true);
-          const replayUpiId = existingOrder.recipient_upi || (await getOwnerUpiId(db));
+          const replayUpiId = existingOrder.recipient_upi || "";
+          const replayUri = replayUpiId
+            ? buildUpiIntentUri({
+                upiId: replayUpiId,
+                payeeName: existingOrder.recipient_name || "",
+                orderId: existingOrder.id,
+                uniqueRemark: existingOrder.unique_remark || "",
+                packageName: existingOrder.package_name_snapshot,
+                amount: existingOrder.expected_amount || existingOrder.amount,
+                currency: existingOrder.currency
+              })
+            : "";
           return json({
             ok: true,
             idempotentReplay: true,
             ...formatted,
             recipientUpi: replayUpiId,
-            upiUri: buildUpiIntentUri({
-              upiId: replayUpiId,
-              orderId: existingOrder.id,
-              packageName: existingOrder.package_name_snapshot,
-              amount: existingOrder.amount,
-              currency: existingOrder.currency
-            })
+            upiUri: replayUri,
+            qrPayload: replayUri
           });
         }
 
-        // Strictly validate active non-deleted package from D1; ignore any client price/upiId/duration
+        const upiCfg = await getActiveUpiConfig(db);
+        if (!upiCfg.configured || !upiCfg.upiId) {
+          return json({
+            error: "UPI payment configuration is not set by Main Admin yet. Payments are temporarily unavailable.",
+            code: "UPI_NOT_CONFIGURED"
+          }, 503);
+        }
+
+        // Strictly validate active non-deleted package from D1; ignore any client price/upiId/duration/remark
         let plan;
         try {
           plan = await resolveServerPlan(db, { planId: packageId }, null);
@@ -6281,73 +7622,107 @@ export default {
         const now = new Date(nowMs).toISOString();
         const expiresAt = new Date(nowMs + ORDER_WINDOW_MS).toISOString();
         const currency = normalizeCurrency(plan.currency);
-        const activeUpiId = await getOwnerUpiId(db);
-        const upiUri = buildUpiIntentUri({
-          upiId: activeUpiId,
-          orderId,
-          packageName: plan.planName,
-          amount: plan.price,
-          currency
-        });
 
-        await db.batch([
-          db.prepare(`
-            INSERT INTO payment_orders(
-              id,request_id,device_id,customer_ref,package_id,package_name_snapshot,
-              duration_days_snapshot,duration_minutes_snapshot,amount,currency,
-              payment_method,recipient_upi,verification_mode,payment_status,activation_status,
-              verification_result,verification_reasons,client_signal,client_signal_source,
-              client_signal_detail,upi_txn_ref,payment_date,payment_time,payment_timestamp,
-              screenshot_id,screenshot_uploaded_at,confirmed_by,admin_note,generated_key_hash,
-              generated_key_hint,paid_at,key_generated_at,activated_at,expires_at,created_at,updated_at
-            ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
-          `).bind(
+        let uniqueRemark = "";
+        let inserted = false;
+        let upiUri = "";
+        for (let attempt = 0; attempt < 5; attempt++) {
+          uniqueRemark = generateUniquePaymentRemark();
+          upiUri = buildUpiIntentUri({
+            upiId: upiCfg.upiId,
+            payeeName: upiCfg.receiverName,
             orderId,
-            requestId,
-            deviceId,
-            customerRef,
-            plan.planId,
-            plan.planName,
-            plan.durationDays,
-            plan.durationMinutes,
-            plan.price,
-            currency,
-            paymentMethod,
-            activeUpiId,
-            "UPI_ADMIN_CONFIRM",
-            "Pending",
-            "Pending",
-            "NONE",
-            "[]",
-            "NONE",
-            "",
-            "",
-            null,
-            "",
-            "",
-            "",
-            "",
-            "",
-            "",
-            "",
-            "",
-            "",
-            "",
-            "",
-            "",
-            expiresAt,
-            now,
-            now
-          ),
-          recordPurchaseAuditStmt(db, {
-            orderId,
-            actor: "PUBLIC",
-            action: "ORDER_CREATED",
-            reason: `Order created (${paymentMethod}, ${plan.planName}, ${currency} ${plan.price})`,
-            details: { packageId: plan.planId, amount: plan.price, currency, expiresAt },
-            createdAt: now
-          })
-        ]);
+            uniqueRemark,
+            packageName: plan.planName,
+            amount: plan.price,
+            currency
+          });
+          try {
+            await db.batch([
+              db.prepare(`
+                INSERT INTO payment_orders(
+                  id,request_id,device_id,customer_ref,package_id,package_name_snapshot,
+                  duration_days_snapshot,duration_minutes_snapshot,amount,expected_amount,currency,
+                  payment_method,recipient_upi,recipient_name,recipient_name_verification_status,
+                  unique_remark,payer_name_reference,
+                  verification_mode,verification_status,payment_status,activation_status,
+                  verification_result,verification_reasons,client_signal,client_signal_source,
+                  client_signal_detail,upi_txn_ref,payment_date,payment_time,payment_timestamp,
+                  screenshot_id,screenshot_uploaded_at,confirmed_by,admin_note,generated_key_hash,
+                  generated_key_hint,paid_at,key_generated_at,activated_at,expires_at,created_at,updated_at
+                ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+              `).bind(
+                orderId,
+                requestId,
+                deviceId,
+                customerRef,
+                plan.planId,
+                plan.planName,
+                plan.durationDays,
+                plan.durationMinutes,
+                plan.price,
+                plan.price,
+                currency,
+                paymentMethod,
+                upiCfg.upiId,
+                upiCfg.receiverName || "",
+                upiCfg.verificationStatus || "UNVERIFIED",
+                uniqueRemark,
+                payerNameReference,
+                "UPI_ADMIN_CONFIRM",
+                "PENDING",
+                "Pending",
+                "Pending",
+                "NONE",
+                "[]",
+                "NONE",
+                "",
+                "",
+                null,
+                "",
+                "",
+                "",
+                "",
+                "",
+                "",
+                "",
+                "",
+                "",
+                "",
+                "",
+                "",
+                expiresAt,
+                now,
+                now
+              ),
+              recordPurchaseAuditStmt(db, {
+                orderId,
+                actor: "PUBLIC",
+                action: "ORDER_CREATED",
+                reason: `Order created (${paymentMethod}, ${plan.planName}, ${currency} ${plan.price}, Remark: ${uniqueRemark})`,
+                details: {
+                  packageId: plan.planId,
+                  amount: plan.price,
+                  currency,
+                  uniqueRemark,
+                  recipientUpi: upiCfg.upiId,
+                  recipientNameVerificationStatus: upiCfg.verificationStatus,
+                  expiresAt
+                },
+                createdAt: now
+              })
+            ]);
+            inserted = true;
+            break;
+          } catch (err) {
+            if (!String(err?.message || "").toLowerCase().includes("unique")) {
+              throw err;
+            }
+          }
+        }
+        if (!inserted) {
+          return json({ error: "Could not allocate unique payment remark; please retry." }, 500);
+        }
 
         const created = await db.prepare("SELECT * FROM payment_orders WHERE id=?").bind(orderId).first();
         return json({
@@ -6428,15 +7803,14 @@ export default {
           return json({ error: "Order not found" }, 404);
         }
 
-        // Idempotent guard: never issue a duplicate key for an order that already generated a key
-        if (order.generated_key_hash && order.generated_key_hint) {
+        if (order.generated_key_hash && order.generated_key_hint && order.payment_status === "Successful") {
           const replay = formatPaymentOrder(order, true);
           return json({
             ok: true,
             idempotentReplay: true,
             alreadyProcessed: true,
             ...replay,
-            verificationBanner: replay.screenshotVerified ? "PAYMENT SCREENSHOT VERIFIED" : "PAYMENT CONFIRMED",
+            verificationBanner: "PAYMENT CONFIRMED",
             copyInstruction: "COPY KEY",
             bankVerified: replay.bankVerified
           });
@@ -6456,7 +7830,7 @@ export default {
           }, 409);
         }
 
-        // Strictly enforce server-side payment window
+        // Strictly enforce server-side 5-minute payment window
         const nowMs = Date.now();
         const now = new Date(nowMs).toISOString();
         const expiresMs = Date.parse(order.expires_at || "") || (Date.parse(order.created_at) + ORDER_WINDOW_MS);
@@ -6465,23 +7839,24 @@ export default {
             db.prepare(`
               UPDATE payment_orders
               SET payment_status='Expired',
+                  verification_status='EXPIRED',
                   verification_result='EXPIRED',
                   verification_reasons=?,
                   updated_at=?
               WHERE id=? AND generated_key_hash=''
-            `).bind(JSON.stringify(["Order payment window expired."]), now, orderId),
+            `).bind(JSON.stringify(["Order payment window expired (5-minute limit)."]), now, orderId),
             recordPurchaseAuditStmt(db, {
               orderId,
               actor: "PUBLIC",
               action: "ORDER_EXPIRED_UPLOAD_REJECTED",
-              reason: "Attempted screenshot upload after order payment window expired",
+              reason: "Attempted screenshot upload after 5-minute payment window expired",
               createdAt: now
             })
           ]);
           const expiredRow = await db.prepare("SELECT * FROM payment_orders WHERE id=?").bind(orderId).first();
           return json({
             ok: false,
-            error: "This order's payment window has expired. Please start a new order.",
+            error: "This order's 5-minute payment window has expired. Please start a new order.",
             ...formatPaymentOrder(expiredRow, false)
           }, 410);
         }
@@ -6511,58 +7886,98 @@ export default {
           workersAiModel: sysCfg.workers_ai_vision_model
         });
 
-        const normTxnRef = normalizeUtr(parsed.txnRef);
+        const normUtr = normalizeUtr(parsed.utr || parsed.txnRef);
+        const normTxnId = normalizeUtr(parsed.transactionId || parsed.txnRef || normUtr);
+        const normTxnRef = normUtr || normTxnId;
         parsed.txnRef = normTxnRef;
+        parsed.utr = normUtr;
+        parsed.transactionId = normTxnId;
 
-        // Duplicate Transaction ID / UTR check (normalized across case, spaces & formatting) against previous orders & balance requests
-        if (normTxnRef) {
-          const dupUtr = await db.prepare(
-            `SELECT id FROM payment_orders WHERE ${utrNormSql("upi_txn_ref")}=? AND COALESCE(upi_txn_ref,'')<>'' AND id<>?`
-          ).bind(normTxnRef, orderId).first();
-          const dupBalUtr = await db.prepare(
-            `SELECT id FROM subadmin_balance_requests WHERE ${utrNormSql("utr_ref")}=? AND COALESCE(utr_ref,'')<>''`
-          ).bind(normTxnRef).first();
-          if (dupUtr || dupBalUtr) {
-            const matchedRefId = dupUtr?.id || dupBalUtr?.id;
-            const shotId = "SHOT-" + crypto.randomUUID().replace(/-/g, "").slice(0, 12).toUpperCase();
-            const imageB64 = bytesToBase64(imageBytes);
+        const shotId = "SHOT-" + crypto.randomUUID().replace(/-/g, "").slice(0, 12).toUpperCase();
+        const trackingId = order.payment_tracking_id || generatePaymentTrackingId();
+
+        // Duplicate Transaction ID / UTR check (normalized across case, spaces & formatting)
+        const dupCandidates = [...new Set([normUtr, normTxnId].filter(Boolean))];
+        if (dupCandidates.length > 0) {
+          let matchedRefId = "";
+          for (const candidate of dupCandidates) {
+            const dupUtr = await db.prepare(
+              `SELECT id FROM payment_orders WHERE (${utrNormSql("upi_txn_ref")}=? OR ${utrNormSql("transaction_id")}=? OR ${utrNormSql("utr")}=?) AND id<>?`
+            ).bind(candidate, candidate, candidate, orderId).first();
+            const dupBalUtr = await db.prepare(
+              `SELECT id FROM subadmin_balance_requests WHERE ${utrNormSql("utr_ref")}=? AND COALESCE(utr_ref,'')<>''`
+            ).bind(candidate).first();
+            if (dupUtr || dupBalUtr) {
+              matchedRefId = dupUtr?.id || dupBalUtr?.id;
+              break;
+            }
+          }
+          if (matchedRefId) {
+            const stored = await storeScreenshotBinary(env, { shotId, orderId, imageBytes, mimeType: imageInfo.mimeType });
+            const objKey = stored.objectKey || `d1://payment_screenshots/${orderId}/${shotId}`;
             const reasonMsg = `Duplicate Transaction ID / UTR (${normTxnRef}) already used in ${matchedRefId}.`;
             await db.batch([
               db.prepare(`
                 INSERT INTO payment_screenshots(
-                  id,order_id,mime_type,byte_size,width,height,sha256_hash,image_data,ocr_text,extracted_json,uploaded_at
-                ) VALUES(?,?,?,?,?,?,?,?,?,?,?)
+                  id,order_id,mime_type,byte_size,width,height,sha256_hash,storage_backend,object_key,image_data,ocr_text,extracted_json,uploaded_at
+                ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)
               `).bind(
                 shotId, orderId, imageInfo.mimeType, imageInfo.byteSize, imageInfo.width, imageInfo.height,
-                fileSha256, imageB64, parsed.rawText, JSON.stringify({ analyzerSource, analyzerDiagnostic, parsed, forensics, duplicateScreenshotWarning: hasDupShotWarning, duplicateScreenshotOrders: matchedScreenshotOrderIds }), now
+                fileSha256, stored.storageBackend, stored.objectKey, stored.imageData,
+                parsed.rawText, JSON.stringify({ analyzerSource, analyzerDiagnostic, parsed, forensics, duplicateScreenshotWarning: hasDupShotWarning, duplicateScreenshotOrders: matchedScreenshotOrderIds }), now
               ),
               db.prepare(`
                 UPDATE payment_orders
                 SET payment_status='Rejected',
+                    verification_status='REJECTED',
                     verification_result='REJECTED',
                     verification_reasons=?,
                     duplicate_screenshot_warning=?,
                     duplicate_screenshot_refs=?,
                     screenshot_id=?,
                     screenshot_uploaded_at=?,
+                    payment_tracking_id=?,
                     updated_at=?
                 WHERE id=? AND generated_key_hash=''
               `).bind(
                 JSON.stringify([reasonMsg]),
                 hasDupShotWarning ? 1 : 0,
                 JSON.stringify(matchedScreenshotOrderIds),
-                shotId, now, now, orderId
+                shotId, now, trackingId, now, orderId
               ),
+              upsertTrackingRecordStmt(db, {
+                trackingId,
+                orderId,
+                userId: order.device_id,
+                packageId: order.package_id,
+                packageName: order.package_name_snapshot,
+                expectedAmount: order.expected_amount || order.amount,
+                currency: order.currency,
+                recipientUpi: order.recipient_upi,
+                uniqueRemark: order.unique_remark || "",
+                screenshotObjectKey: objKey,
+                screenshotSubmittedAt: now,
+                verificationStatus: "REJECTED",
+                verificationReason: reasonMsg,
+                extractedTransactionId: normTxnId || "",
+                extractedUtr: normUtr || "",
+                extractedAmount: Number.isFinite(parsed.detectedAmount) ? parsed.detectedAmount : 0,
+                extractedRemark: parsed.paymentRemark || "",
+                now
+              }),
               recordPurchaseAuditStmt(db, {
                 orderId,
                 actor: "SYSTEM",
                 action: "DUPLICATE_UTR_REJECTED",
                 reason: reasonMsg,
-                details: { txnRef: normTxnRef, matchedOrderId: matchedRefId, duplicateScreenshotOrders: matchedScreenshotOrderIds },
+                details: { trackingId, txnRef: normTxnRef, transactionId: normTxnId, utr: normUtr, matchedOrderId: matchedRefId, duplicateScreenshotOrders: matchedScreenshotOrderIds },
                 createdAt: now
               })
             ]);
-            const updatedDup = await db.prepare("SELECT * FROM payment_orders WHERE id=?").bind(orderId).first();
+            const updatedDup = await db.prepare(`
+              SELECT po.*, ptr.verification_status AS tracking_verification_status, ptr.manual_review_note AS tracking_manual_review_note, ptr.screenshot_object_key AS tracking_screenshot_object_key
+              FROM payment_orders po LEFT JOIN payment_tracking_records ptr ON ptr.order_id=po.id WHERE po.id=?
+            `).bind(orderId).first();
             return json({
               ok: false,
               error: reasonMsg,
@@ -6596,8 +8011,8 @@ export default {
           duplicateScreenshotOrders: matchedScreenshotOrderIds
         };
 
-        const shotId = "SHOT-" + crypto.randomUUID().replace(/-/g, "").slice(0, 12).toUpperCase();
-        const imageB64 = bytesToBase64(imageBytes);
+        const stored = await storeScreenshotBinary(env, { shotId, orderId, imageBytes, mimeType: imageInfo.mimeType });
+        const objKey = stored.objectKey || `d1://payment_screenshots/${orderId}/${shotId}`;
         const extractedSummary = {
           analyzerSource,
           analyzerDiagnostic,
@@ -6606,7 +8021,12 @@ export default {
           status: parsed.status,
           detectedAmount: parsed.detectedAmount,
           receiverUpi: parsed.receiverUpi,
+          receiverName: parsed.receiverName || "",
           payerInfo: parsed.payerInfo,
+          paymentRemark: parsed.paymentRemark || "",
+          paymentApp: parsed.paymentApp || "",
+          transactionId: normTxnId,
+          utr: normUtr,
           txnRef: normTxnRef,
           parsedTime: parsed.parsedTime,
           forensics,
@@ -6619,18 +8039,21 @@ export default {
 
         if (!effectiveApproved) {
           const nextPayStatus = effectiveHardRejection ? "Rejected" : "Pending Review";
+          const nextVerifStatus = effectiveHardRejection ? "REJECTED" : "MANUAL_REVIEW";
           const stmts = [
             db.prepare(`
               INSERT INTO payment_screenshots(
-                id,order_id,mime_type,byte_size,width,height,sha256_hash,image_data,ocr_text,extracted_json,uploaded_at
-              ) VALUES(?,?,?,?,?,?,?,?,?,?,?)
+                id,order_id,mime_type,byte_size,width,height,sha256_hash,storage_backend,object_key,image_data,ocr_text,extracted_json,uploaded_at
+              ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)
             `).bind(
               shotId, orderId, imageInfo.mimeType, imageInfo.byteSize, imageInfo.width, imageInfo.height,
-              fileSha256, imageB64, parsed.rawText, JSON.stringify(extractedSummary), now
+              fileSha256, stored.storageBackend, stored.objectKey, stored.imageData,
+              parsed.rawText, JSON.stringify(extractedSummary), now
             ),
             db.prepare(`
               UPDATE payment_orders
               SET payment_status=?,
+                  verification_status=?,
                   verification_mode='AI_SCREENSHOT_CHECK',
                   verification_result=?,
                   verification_reasons=?,
@@ -6641,15 +8064,19 @@ export default {
                   ai_analysis_json=?,
                   payer_info=?,
                   upi_txn_ref=CASE WHEN ?<>'' THEN ? ELSE upi_txn_ref END,
+                  transaction_id=CASE WHEN ?<>'' THEN ? ELSE transaction_id END,
+                  utr=CASE WHEN ?<>'' THEN ? ELSE utr END,
                   payment_date=?,
                   payment_time=?,
                   payment_timestamp=?,
                   screenshot_id=?,
                   screenshot_uploaded_at=?,
+                  payment_tracking_id=?,
                   updated_at=?
               WHERE id=? AND generated_key_hash=''
             `).bind(
               nextPayStatus,
+              nextVerifStatus,
               effectiveResultCode,
               JSON.stringify(effectiveReasons),
               evalRes.verificationConfidence,
@@ -6659,14 +8086,37 @@ export default {
               JSON.stringify(nextAiAnalysis),
               parsed.payerInfo || "",
               normTxnRef || "", normTxnRef || "",
+              normTxnId || "", normTxnId || "",
+              normUtr || "", normUtr || "",
               parsed.parsedTime?.dateLabel || "",
               parsed.parsedTime?.timeLabel || "",
               parsed.parsedTime?.iso || "",
               shotId,
               now,
+              trackingId,
               now,
               orderId
             ),
+            upsertTrackingRecordStmt(db, {
+              trackingId,
+              orderId,
+              userId: order.device_id,
+              packageId: order.package_id,
+              packageName: order.package_name_snapshot,
+              expectedAmount: order.expected_amount || order.amount,
+              currency: order.currency,
+              recipientUpi: order.recipient_upi,
+              uniqueRemark: order.unique_remark || "",
+              screenshotObjectKey: objKey,
+              screenshotSubmittedAt: now,
+              verificationStatus: nextVerifStatus,
+              verificationReason: effectiveReasons.join(" "),
+              extractedTransactionId: normTxnId || normTxnRef || "",
+              extractedUtr: normUtr || normTxnRef || "",
+              extractedAmount: Number.isFinite(parsed.detectedAmount) ? parsed.detectedAmount : 0,
+              extractedRemark: parsed.paymentRemark || "",
+              now
+            }),
             recordPurchaseAuditStmt(db, {
               orderId,
               actor: "SYSTEM",
@@ -6678,7 +8128,7 @@ export default {
                     ? "AI_VISION_ERROR_QUEUED_MANUAL_REVIEW"
                     : "SCREENSHOT_PENDING_REVIEW",
               reason: effectiveReasons.join(" "),
-              details: extractedSummary,
+              details: { ...extractedSummary, trackingId },
               createdAt: now
             })
           ];
@@ -6690,7 +8140,7 @@ export default {
                 targetType: "ORDER",
                 targetId: orderId,
                 summary: `Duplicate image warning on order ${orderId} (matches ${matchedScreenshotOrderIds.join(", ")}); queued for manual review`,
-                details: { matchedScreenshotOrderIds, txnRef: normTxnRef },
+                details: { matchedScreenshotOrderIds, txnRef: normTxnRef, trackingId },
                 createdAt: now
               })
             );
@@ -6703,14 +8153,17 @@ export default {
                 targetType: "ORDER",
                 targetId: orderId,
                 summary: `AI screenshot verification error on order ${orderId}: ${analyzerDiagnostic || analyzerSource}`,
-                details: { modelUsed, analyzerSource, analyzerError },
+                details: { modelUsed, analyzerSource, analyzerError, trackingId },
                 createdAt: now
               })
             );
           }
           await db.batch(stmts);
 
-          const updatedFail = await db.prepare("SELECT * FROM payment_orders WHERE id=?").bind(orderId).first();
+          const updatedFail = await db.prepare(`
+            SELECT po.*, ptr.verification_status AS tracking_verification_status, ptr.manual_review_note AS tracking_manual_review_note, ptr.screenshot_object_key AS tracking_screenshot_object_key
+            FROM payment_orders po LEFT JOIN payment_tracking_records ptr ON ptr.order_id=po.id WHERE po.id=?
+          `).bind(orderId).first();
           return json({
             ok: false,
             error: effectiveReasons[0] || "Screenshot verification requires manual review",
@@ -6718,118 +8171,116 @@ export default {
           }, 422);
         }
 
-        // AI screenshot verification passed -> automatically mark Successful + SCREENSHOT_VERIFIED and generate strictly 1 ACTIVE key
-        const keyData = await prepareOrderActivationKey(order, nowMs, 1);
-        const txRequestId = `order_ai_verified_${orderId}`;
-        const orderForKey = { ...order, upi_txn_ref: parsed.txnRef };
-
-        const batchResults = await db.batch([
+        // CRITICAL: Screenshot verification matching never settles 'Successful' or generates an activation key.
+        // Only a cryptographically signed provider webhook or Main Admin final approval can confirm payment and issue 1 key.
+        const matchedReasons = [
+          ...evalRes.reasons,
+          "Screenshot evidence matched order details; awaiting verified payment provider confirmation or Main Admin approval."
+        ];
+        await db.batch([
           db.prepare(`
             INSERT INTO payment_screenshots(
-              id,order_id,mime_type,byte_size,width,height,sha256_hash,image_data,ocr_text,extracted_json,uploaded_at
-            ) VALUES(?,?,?,?,?,?,?,?,?,?,?)
+              id,order_id,mime_type,byte_size,width,height,sha256_hash,storage_backend,object_key,image_data,ocr_text,extracted_json,uploaded_at
+            ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)
           `).bind(
             shotId, orderId, imageInfo.mimeType, imageInfo.byteSize, imageInfo.width, imageInfo.height,
-            fileSha256, imageB64, parsed.rawText, JSON.stringify(extractedSummary), now
+            fileSha256, stored.storageBackend, stored.objectKey, stored.imageData,
+            parsed.rawText, JSON.stringify(extractedSummary), now
           ),
           db.prepare(`
             UPDATE payment_orders
-            SET payment_status='Successful',
-                verification_mode='AI_SCREENSHOT_AUTO',
-                verification_result='SCREENSHOT_VERIFIED',
+            SET payment_status='Pending',
+                verification_status='PENDING_PROVIDER_CONFIRMATION',
+                verification_mode='AI_SCREENSHOT_MATCHED',
+                verification_result='SCREENSHOT_MATCHED',
                 verification_reasons=?,
                 verification_confidence=?,
                 manipulation_score=?,
                 ai_analysis_json=?,
                 payer_info=?,
                 upi_txn_ref=?,
+                transaction_id=?,
+                utr=?,
                 payment_date=?,
                 payment_time=?,
                 payment_timestamp=?,
                 screenshot_id=?,
                 screenshot_uploaded_at=?,
-                generated_key_hash=?,
-                generated_key_hint=?,
-                paid_at=?,
-                key_generated_at=?,
+                payment_tracking_id=?,
                 updated_at=?
             WHERE id=? AND generated_key_hash='' AND screenshot_id=''
           `).bind(
-            JSON.stringify(evalRes.reasons),
+            JSON.stringify(matchedReasons),
             evalRes.verificationConfidence,
             evalRes.manipulationScore,
             JSON.stringify(evalRes.aiAnalysis || extractedSummary),
             parsed.payerInfo || "",
-            parsed.txnRef,
+            normTxnRef,
+            normTxnId || normTxnRef,
+            normUtr || normTxnRef,
             parsed.parsedTime?.dateLabel || now.slice(0, 10),
             parsed.parsedTime?.timeLabel || now.slice(11, 16),
             parsed.parsedTime?.iso || now,
             shotId,
             now,
-            keyData.keyHash,
-            keyData.key,
-            now,
-            now,
+            trackingId,
             now,
             orderId
           ),
-          ...buildOrderKeyIssueStmts(db, {
-            order: orderForKey,
-            keyData,
-            now,
-            actorType: "SYSTEM",
-            actorId: "AI_SCREENSHOT_VERIFIER",
-            actionType: "CUSTOMER_AI_SCREENSHOT_PURCHASE",
-            txRequestId,
-            note: `AI-Verified UPI Purchase (${order.payment_method}, Order ${orderId}, UTR: ${parsed.txnRef})`
+          upsertTrackingRecordStmt(db, {
+            trackingId,
+            orderId,
+            userId: order.device_id,
+            packageId: order.package_id,
+            packageName: order.package_name_snapshot,
+            expectedAmount: order.expected_amount || order.amount,
+            currency: order.currency,
+            recipientUpi: order.recipient_upi,
+            uniqueRemark: order.unique_remark || "",
+            screenshotObjectKey: objKey,
+            screenshotSubmittedAt: now,
+            verificationStatus: "PENDING_PROVIDER_CONFIRMATION",
+            verificationReason: matchedReasons[0],
+            extractedTransactionId: normTxnId || normTxnRef || "",
+            extractedUtr: normUtr || normTxnRef || "",
+            extractedAmount: Number.isFinite(parsed.detectedAmount) ? parsed.detectedAmount : 0,
+            extractedRemark: parsed.paymentRemark || "",
+            now
           }),
           recordPurchaseAuditStmt(db, {
             orderId,
-            keyHash: keyData.keyHash,
-            keyHint: keyData.key,
             actor: "SYSTEM",
-            action: "AI_SCREENSHOT_VERIFIED",
-            reason: evalRes.reasons[0],
-            details: extractedSummary,
+            action: "AI_SCREENSHOT_MATCHED",
+            reason: matchedReasons[0],
+            details: { ...extractedSummary, trackingId },
             createdAt: now
           }),
           recordAdminActivityStmt(db, {
             module: "PAYMENTS",
-            action: "AI_SCREENSHOT_VERIFIED",
+            action: "AI_SCREENSHOT_MATCHED",
             targetType: "ORDER",
             targetId: orderId,
-            summary: `AI verified screenshot for order ${orderId} (${evalRes.verificationConfidence}% confidence), marked Successful (SCREENSHOT_VERIFIED) and generated ACTIVE key ${keyData.key}`,
+            summary: `Screenshot matched order ${orderId} (${evalRes.verificationConfidence}% confidence; Tracking: ${trackingId}); queued for provider/admin confirmation (no key generated)`,
             createdAt: now
           })
         ]);
 
-        if (!(batchResults[1]?.meta?.changes > 0)) {
-          const latest = await db.prepare(`
-            SELECT po.*, k.status AS key_status, k.revoked AS key_revoked, k.expires_at AS key_expires_at
-            FROM payment_orders po LEFT JOIN activation_keys k ON k.key_hash=po.generated_key_hash
-            WHERE po.id=?
-          `).bind(orderId).first();
-          const replayFormatted = formatPaymentOrder(latest, true);
-          return json({
-            ok: true,
-            idempotentReplay: true,
-            ...replayFormatted,
-            verificationBanner: "PAYMENT SCREENSHOT VERIFIED",
-            copyInstruction: "COPY KEY",
-            bankVerified: replayFormatted?.bankVerified === true
-          });
-        }
-
-        const updatedOk = await db.prepare(`
-          SELECT po.*, k.status AS key_status, k.revoked AS key_revoked, k.expires_at AS key_expires_at
-          FROM payment_orders po LEFT JOIN activation_keys k ON k.key_hash=po.generated_key_hash
+        const updatedMatched = await db.prepare(`
+          SELECT po.*, k.status AS key_status, k.revoked AS key_revoked, k.expires_at AS key_expires_at,
+                 ptr.verification_status AS tracking_verification_status, ptr.manual_review_note AS tracking_manual_review_note, ptr.screenshot_object_key AS tracking_screenshot_object_key
+          FROM payment_orders po
+          LEFT JOIN activation_keys k ON k.key_hash=po.generated_key_hash
+          LEFT JOIN payment_tracking_records ptr ON ptr.order_id=po.id
           WHERE po.id=?
         `).bind(orderId).first();
         return json({
           ok: true,
-          ...formatPaymentOrder(updatedOk, true),
-          verificationBanner: "PAYMENT SCREENSHOT VERIFIED",
-          copyInstruction: "COPY KEY",
+          awaitingProviderConfirmation: true,
+          awaitingAdminConfirmation: true,
+          ...formatPaymentOrder(updatedMatched, false),
+          activationKey: null,
+          verificationBanner: "SCREENSHOT MATCHED — AWAITING PROVIDER / ADMIN CONFIRMATION",
+          copyInstruction: "",
           bankVerified: false
         });
       }
@@ -6928,9 +8379,11 @@ export default {
         }
 
         const order = await db.prepare(`
-          SELECT po.*, k.status AS key_status, k.revoked AS key_revoked, k.expires_at AS key_expires_at
+          SELECT po.*, k.status AS key_status, k.revoked AS key_revoked, k.expires_at AS key_expires_at,
+                 ptr.verification_status AS tracking_verification_status, ptr.manual_review_note AS tracking_manual_review_note, ptr.screenshot_object_key AS tracking_screenshot_object_key
           FROM payment_orders po
           LEFT JOIN activation_keys k ON k.key_hash = po.generated_key_hash
+          LEFT JOIN payment_tracking_records ptr ON ptr.order_id = po.id
           WHERE po.id=? AND po.device_id=?
         `).bind(orderId, deviceId).first();
         if (!order) {
@@ -6951,13 +8404,338 @@ export default {
       }
 
       if (path === "/api/payments/webhook" && request.method === "POST") {
-        const adapter = resolvePaymentVerificationAdapter(env);
-        if (!adapter.isBankVerifiedWebhookReady) {
+        const webhookSecret = str(env?.PAYMENT_WEBHOOK_SECRET || "", 512);
+        if (!webhookSecret) {
           return json({
-            error: "Automated payment gateway webhook is not enabled in this version; Main Admin confirmation is active."
+            error: "PAYMENT_WEBHOOK_SECRET is not configured. Signed webhook verification is unavailable."
           }, 501);
         }
-        return json({ error: "Gateway handler not configured" }, 501);
+
+        const rawBody = await request.text();
+        if (!rawBody) {
+          return json({ error: "Empty webhook payload" }, 400);
+        }
+
+        const sigRaw = str(
+          request.headers.get("x-webhook-signature") ||
+          request.headers.get("x-razorpay-signature") ||
+          request.headers.get("x-cf-signature") ||
+          request.headers.get("x-signature") ||
+          "",
+          300
+        );
+        const sigHex = sigRaw.replace(/^sha256=/i, "").trim().toLowerCase();
+        if (!/^[a-f0-9]{64}$/.test(sigHex)) {
+          return json({ error: "Missing or malformed webhook signature" }, 401);
+        }
+
+        const expectedSigBytes = await hmac(rawBody, webhookSecret);
+        const expectedHex = [...expectedSigBytes].map(x => x.toString(16).padStart(2, "0")).join("");
+        let sigDiff = sigHex.length ^ expectedHex.length;
+        for (let i = 0; i < expectedHex.length; i++) {
+          sigDiff |= sigHex.charCodeAt(i) ^ expectedHex.charCodeAt(i);
+        }
+        if (sigDiff !== 0) {
+          return json({ error: "Invalid webhook signature" }, 401);
+        }
+
+        let payload;
+        try {
+          payload = JSON.parse(rawBody);
+        } catch {
+          return json({ error: "Invalid JSON webhook payload" }, 400);
+        }
+
+        const entity = payload?.payload?.payment?.entity || payload?.data?.payment || payload?.data || {};
+        const payloadHash = await sha256(rawBody);
+        const eventId = str(payload.eventId || payload.event_id || payload.id || entity.id || "", 120) || `evt_${payloadHash.slice(0, 24)}`;
+        const eventType = str(payload.eventType || payload.event || payload.type || "PAYMENT_CAPTURED", 80).toUpperCase();
+        let rawStatus = str(payload.status || entity.status || payload.payment_status || "", 40).toUpperCase();
+        if (!rawStatus) {
+          if (/CAPTURED|PAYMENT\.CAPTURED/.test(eventType)) rawStatus = "CAPTURED";
+          else if (/SUCCEEDED|SUCCESS/.test(eventType)) rawStatus = "SUCCEEDED";
+          else if (/PAID/.test(eventType)) rawStatus = "PAID";
+          else if (/SETTLED/.test(eventType)) rawStatus = "SETTLED";
+          else if (/COMPLETED/.test(eventType)) rawStatus = "COMPLETED";
+        }
+        const orderIdInput = str(payload.orderId || payload.order_id || entity.notes?.orderId || entity.order_id || "", 100);
+        const remarkInput = normalizeRemark(payload.uniqueRemark || payload.remark || payload.tn || entity.notes?.uniqueRemark || entity.description || "");
+        const txnIdInput = normalizeUtr(payload.transactionId || payload.transaction_id || entity.id || payload.cf_payment_id || "");
+        const utrInput = normalizeUtr(payload.utr || entity.acquirer_data?.rrn || entity.bank_reference || payload.bank_reference || txnIdInput);
+        const effectiveTxnId = txnIdInput || utrInput;
+        const effectiveUtr = utrInput || txnIdInput;
+        const providerRef = str(payload.providerReference || payload.provider_reference || entity.id || payload.payment_id || "", 120) || effectiveTxnId;
+        const webhookCurrency = normalizeCurrency(payload.currency || entity.currency || "INR");
+        const webhookAmount = payload.amount !== undefined
+          ? Number(payload.amount)
+          : (payload.amountPaise !== undefined ? Number(payload.amountPaise) / 100 : Number(entity.amount));
+
+        const existingEvt = await db.prepare(
+          "SELECT event_id, order_id, status FROM payment_webhook_events WHERE event_id=?"
+        ).bind(eventId).first();
+        if (existingEvt && existingEvt.status === "PROCESSED") {
+          const settledOrder = existingEvt.order_id
+            ? await db.prepare(`
+                SELECT po.*, k.status AS key_status, k.revoked AS key_revoked, k.expires_at AS key_expires_at
+                FROM payment_orders po LEFT JOIN activation_keys k ON k.key_hash=po.generated_key_hash WHERE po.id=?
+              `).bind(existingEvt.order_id).first()
+            : null;
+          const settledFormatted = settledOrder ? formatPaymentOrder(settledOrder, true) : null;
+          return json({
+            ok: true,
+            ...(settledFormatted || {}),
+            idempotentReplay: true,
+            eventId,
+            orderId: existingEvt.order_id || "",
+            activationKey: settledOrder?.generated_key_hint || null,
+            purchase: settledFormatted
+          });
+        }
+
+        const nowMs = Date.now();
+        const now = new Date(nowMs).toISOString();
+        const providerName = str(env.PAYMENT_GATEWAY_PROVIDER || payload.provider || "WEBHOOK", 40).toUpperCase();
+
+        if (!["CAPTURED", "PAID", "SUCCESS", "SUCCEEDED", "SETTLED", "COMPLETED"].includes(rawStatus)) {
+          await db.prepare(`
+            INSERT OR IGNORE INTO payment_webhook_events(
+              event_id, provider, order_id, transaction_id, utr, amount, payload_hash, status, created_at
+            ) VALUES(?,?,?,?,?,?,?,?,?)
+          `).bind(eventId, providerName, orderIdInput, effectiveTxnId, effectiveUtr, Number.isFinite(webhookAmount) ? Math.round(webhookAmount) : 0, payloadHash, `IGNORED_${rawStatus || "UNKNOWN"}`, now).run();
+          return json({ ok: true, ignored: true, eventId, status: rawStatus });
+        }
+
+        let order = null;
+        if (orderIdInput) {
+          order = await db.prepare(`
+            SELECT po.*, k.status AS key_status, k.revoked AS key_revoked, k.expires_at AS key_expires_at
+            FROM payment_orders po LEFT JOIN activation_keys k ON k.key_hash=po.generated_key_hash WHERE po.id=? AND COALESCE(po.deleted,0)=0
+          `).bind(orderIdInput).first();
+        } else if (remarkInput) {
+          order = await db.prepare(`
+            SELECT po.*, k.status AS key_status, k.revoked AS key_revoked, k.expires_at AS key_expires_at
+            FROM payment_orders po LEFT JOIN activation_keys k ON k.key_hash=po.generated_key_hash WHERE po.unique_remark=? AND COALESCE(po.deleted,0)=0
+          `).bind(remarkInput).first();
+        }
+        if (!order) {
+          return json({ error: "Matching payment order not found" }, 404);
+        }
+
+        if (order.unique_remark && remarkInput && normalizeRemark(order.unique_remark) !== remarkInput) {
+          return json({ error: "Webhook payment remark does not match order unique_remark" }, 422);
+        }
+
+        if (order.generated_key_hash && order.generated_key_hint) {
+          await db.prepare(`
+            INSERT OR IGNORE INTO payment_webhook_events(
+              event_id, provider, order_id, transaction_id, utr, amount, payload_hash, status, created_at
+            ) VALUES(?,?,?,?,?,?,?,?,?)
+          `).bind(eventId, providerName, order.id, effectiveTxnId, effectiveUtr, Number(order.expected_amount || order.amount || 0), payloadHash, "PROCESSED", now).run();
+          return json({
+            ok: true,
+            idempotentReplay: true,
+            eventId,
+            activationKey: order.generated_key_hint,
+            purchase: formatPaymentOrder(order, true)
+          });
+        }
+
+        const expiresMs = Date.parse(order.expires_at || "") || (Date.parse(order.created_at) + ORDER_WINDOW_MS);
+        if (nowMs > expiresMs) {
+          await db.batch([
+            db.prepare(`
+              UPDATE payment_orders
+              SET payment_status='Expired',
+                  verification_status='EXPIRED',
+                  verification_result='EXPIRED',
+                  verification_reasons=?,
+                  updated_at=?
+              WHERE id=? AND generated_key_hash=''
+            `).bind(JSON.stringify(["Webhook arrived after the 5-minute payment window expired."]), now, order.id),
+            syncTrackingOnOrderUpdateStmt(db, {
+              orderId: order.id,
+              verificationStatus: "EXPIRED",
+              verificationReason: "Webhook arrived after the 5-minute payment window expired.",
+              now
+            }),
+            db.prepare(`
+              INSERT OR IGNORE INTO payment_webhook_events(
+                event_id, provider, order_id, transaction_id, utr, amount, payload_hash, status, created_at
+              ) VALUES(?,?,?,?,?,?,?,?,?)
+            `).bind(eventId, providerName, order.id, effectiveTxnId, effectiveUtr, Number.isFinite(webhookAmount) ? Math.round(webhookAmount) : 0, payloadHash, "REJECTED_EXPIRED", now),
+            recordPurchaseAuditStmt(db, {
+              orderId: order.id,
+              actor: "WEBHOOK",
+              action: "WEBHOOK_EXPIRED_REJECTED",
+              reason: "Webhook received after order expiry window",
+              details: { eventId, eventType, effectiveTxnId, effectiveUtr },
+              createdAt: now
+            })
+          ]);
+          return json({ error: "Order payment window expired", expired: true }, 410);
+        }
+
+        const expectedAmount = Number(order.expected_amount || order.amount || 0);
+        if (!Number.isFinite(webhookAmount) || Math.abs(webhookAmount - expectedAmount) > 0.01) {
+          await db.batch([
+            db.prepare(`
+              INSERT OR IGNORE INTO payment_webhook_events(
+                event_id, provider, order_id, transaction_id, utr, amount, payload_hash, status, created_at
+              ) VALUES(?,?,?,?,?,?,?,?,?)
+            `).bind(eventId, providerName, order.id, effectiveTxnId, effectiveUtr, Number.isFinite(webhookAmount) ? Math.round(webhookAmount) : 0, payloadHash, "REJECTED_AMOUNT_MISMATCH", now),
+            recordPurchaseAuditStmt(db, {
+              orderId: order.id,
+              actor: "WEBHOOK",
+              action: "WEBHOOK_AMOUNT_MISMATCH",
+              reason: `Webhook amount ${webhookAmount} did not match expected ${expectedAmount}`,
+              details: { eventId, webhookAmount, expectedAmount },
+              createdAt: now
+            })
+          ]);
+          return json({ error: `Amount mismatch: expected ${expectedAmount}, got ${webhookAmount}` }, 422);
+        }
+
+        if (normalizeCurrency(order.currency) !== webhookCurrency) {
+          return json({ error: `Currency mismatch: expected ${order.currency}, got ${webhookCurrency}` }, 422);
+        }
+
+        const dupChecks = [...new Set([effectiveTxnId, effectiveUtr].filter(Boolean))];
+        for (const candidate of dupChecks) {
+          const dupUtr = await db.prepare(
+            `SELECT id FROM payment_orders WHERE (${utrNormSql("upi_txn_ref")}=? OR ${utrNormSql("transaction_id")}=? OR ${utrNormSql("utr")}=?) AND id<>?`
+          ).bind(candidate, candidate, candidate, order.id).first();
+          const dupBalUtr = await db.prepare(
+            `SELECT id FROM subadmin_balance_requests WHERE ${utrNormSql("utr_ref")}=? AND COALESCE(utr_ref,'')<>''`
+          ).bind(candidate).first();
+          if (dupUtr || dupBalUtr) {
+            return json({ error: `Duplicate transaction reference (${candidate}) already used on another order.` }, 409);
+          }
+        }
+
+        const keyData = await prepareOrderActivationKey(order, nowMs, 1);
+        const txRequestId = `order_webhook_${order.id}`;
+        const orderForKey = { ...order, upi_txn_ref: effectiveUtr || effectiveTxnId };
+
+        const batchResults = await db.batch([
+          db.prepare(`
+            UPDATE payment_orders
+            SET payment_status='Successful',
+                verification_status='VERIFIED',
+                verification_mode='GATEWAY_WEBHOOK',
+                verification_result='VERIFIED',
+                verification_reasons=?,
+                upi_txn_ref=CASE WHEN ?<>'' THEN ? ELSE upi_txn_ref END,
+                transaction_id=CASE WHEN ?<>'' THEN ? ELSE transaction_id END,
+                utr=CASE WHEN ?<>'' THEN ? ELSE utr END,
+                provider_reference=?,
+                confirmed_by='GATEWAY_WEBHOOK',
+                activation_key_id=?,
+                generated_key_hash=?,
+                generated_key_hint=?,
+                verified_at=?,
+                paid_at=?,
+                key_generated_at=?,
+                updated_at=?
+            WHERE id=? AND generated_key_hash=''
+          `).bind(
+            JSON.stringify([`Payment confirmed via signed ${providerName} webhook (${eventId}).`]),
+            effectiveUtr || effectiveTxnId, effectiveUtr || effectiveTxnId,
+            effectiveTxnId, effectiveTxnId,
+            effectiveUtr, effectiveUtr,
+            providerRef,
+            keyData.keyHash,
+            keyData.keyHash,
+            keyData.key,
+            now,
+            now,
+            now,
+            now,
+            order.id
+          ),
+          ...buildOrderKeyIssueStmts(db, {
+            order: orderForKey,
+            keyData,
+            now,
+            actorType: "SYSTEM",
+            actorId: "PAYMENT_WEBHOOK",
+            actionType: "CUSTOMER_GATEWAY_WEBHOOK_PURCHASE",
+            txRequestId,
+            note: `Signed Webhook Verified UPI Purchase (${providerName}, Order ${order.id}, UTR: ${effectiveUtr || effectiveTxnId})`
+          }),
+          db.prepare(`
+            INSERT OR IGNORE INTO payment_webhook_events(
+              event_id, provider, order_id, transaction_id, utr, amount, payload_hash, status, created_at
+            ) VALUES(?,?,?,?,?,?,?,?,?)
+          `).bind(eventId, providerName, order.id, effectiveTxnId, effectiveUtr, expectedAmount, payloadHash, "PROCESSED", now),
+          recordPurchaseAuditStmt(db, {
+            orderId: order.id,
+            keyHash: keyData.keyHash,
+            keyHint: keyData.key,
+            actor: "GATEWAY_WEBHOOK",
+            action: "WEBHOOK_VERIFIED_AND_KEY_ISSUED",
+            reason: `Signed ${providerName} webhook confirmed exact payment ${webhookCurrency} ${expectedAmount}`,
+            details: { eventId, eventType, effectiveTxnId, effectiveUtr, providerRef },
+            createdAt: now
+          }),
+          recordAdminActivityStmt(db, {
+            module: "PAYMENTS",
+            action: "WEBHOOK_PAYMENT_VERIFIED",
+            targetType: "ORDER",
+            targetId: order.id,
+            summary: `Webhook verified order ${order.id} (${webhookCurrency} ${expectedAmount}) and generated ACTIVE key ${keyData.key}`,
+            details: { eventId, providerName, effectiveTxnId, effectiveUtr },
+            createdAt: now
+          }),
+          syncTrackingOnOrderUpdateStmt(db, {
+            orderId: order.id,
+            verificationStatus: "ACTIVATION_KEY_GENERATED",
+            verificationReason: `Payment confirmed via signed ${providerName} webhook (${eventId}).`,
+            extractedTransactionId: effectiveTxnId,
+            extractedUtr: effectiveUtr,
+            providerReference: providerRef,
+            activationKeyId: keyData.keyHash,
+            activationKeyGeneratedAt: now,
+            now
+          })
+        ]);
+
+        if (!(batchResults[0]?.meta?.changes > 0)) {
+          const latest = await db.prepare(`
+            SELECT po.*, k.status AS key_status, k.revoked AS key_revoked, k.expires_at AS key_expires_at,
+                   ptr.verification_status AS tracking_verification_status, ptr.manual_review_note AS tracking_manual_review_note
+            FROM payment_orders po
+            LEFT JOIN activation_keys k ON k.key_hash=po.generated_key_hash
+            LEFT JOIN payment_tracking_records ptr ON ptr.order_id=po.id
+            WHERE po.id=?
+          `).bind(order.id).first();
+          const formattedLatest = formatPaymentOrder(latest, true);
+          return json({
+            ok: true,
+            ...(formattedLatest || {}),
+            idempotentReplay: true,
+            eventId,
+            activationKey: latest?.generated_key_hint || null,
+            purchase: formattedLatest
+          });
+        }
+
+        const updatedOk = await db.prepare(`
+          SELECT po.*, k.status AS key_status, k.revoked AS key_revoked, k.expires_at AS key_expires_at,
+                 ptr.verification_status AS tracking_verification_status, ptr.manual_review_note AS tracking_manual_review_note
+          FROM payment_orders po
+          LEFT JOIN activation_keys k ON k.key_hash=po.generated_key_hash
+          LEFT JOIN payment_tracking_records ptr ON ptr.order_id=po.id
+          WHERE po.id=?
+        `).bind(order.id).first();
+        const formattedOk = formatPaymentOrder(updatedOk, true);
+        return json({
+          ok: true,
+          ...(formattedOk || {}),
+          eventId,
+          bankVerified: true,
+          activationKey: keyData.key,
+          purchase: formattedOk
+        });
       }
 
       // ==========================================

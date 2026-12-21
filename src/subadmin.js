@@ -1,6 +1,6 @@
 import {
-  OWNER_UPI_ID,
   MAX_SCREENSHOT_BYTES,
+  isValidUpiId,
   cleanStr,
   sha256,
   sha256Bytes,
@@ -118,6 +118,49 @@ async function getSetting(db, key, fallback = "") {
   return val || fallback;
 }
 
+async function getActiveUpiConfig(db) {
+  try {
+    const row = await db.prepare(
+      "SELECT active_upi_id, receiver_name, verification_status, verification_provider, updated_at, updated_by FROM upi_configuration WHERE id=1"
+    ).first();
+    const activeUpi = cleanStr(row?.active_upi_id || "", 120);
+    if (activeUpi && isValidUpiId(activeUpi)) {
+      return {
+        upiId: activeUpi,
+        receiverName: cleanStr(row?.receiver_name || "", 160),
+        verificationStatus: cleanStr(row?.verification_status || "UNVERIFIED", 40) || "UNVERIFIED",
+        verificationProvider: cleanStr(row?.verification_provider || "", 60),
+        updatedAt: cleanStr(row?.updated_at || "", 60),
+        updatedBy: cleanStr(row?.updated_by || "", 60),
+        configured: true
+      };
+    }
+  } catch {}
+  try {
+    const legacy = await getSetting(db, "owner_upi_id", "");
+    if (legacy && isValidUpiId(legacy)) {
+      return {
+        upiId: legacy,
+        receiverName: "",
+        verificationStatus: "UNVERIFIED",
+        verificationProvider: "",
+        updatedAt: "",
+        updatedBy: "",
+        configured: true
+      };
+    }
+  } catch {}
+  return {
+    upiId: "",
+    receiverName: "",
+    verificationStatus: "UNCONFIGURED",
+    verificationProvider: "",
+    updatedAt: "",
+    updatedBy: "",
+    configured: false
+  };
+}
+
 export function generateUsername(firstName, dobStr) {
   const cleanFirst = cleanStr(firstName, 40).replace(/[^A-Za-z]/g, "").toUpperCase();
   let ddmm = "0101";
@@ -161,13 +204,16 @@ export async function handleSubadminSignupApi(req, env, db, path, json, adminAut
   const method = req.method.toUpperCase();
 
   if (path === "/api/public/config" && method === "GET") {
-    const upiId = await getSetting(db, "owner_upi_id", OWNER_UPI_ID);
+    const upiCfg = await getActiveUpiConfig(db);
     const whatsappGroupUrl = await getSetting(db, "subadmin_whatsapp_group_url", DEFAULT_WA_GROUP_URL);
     const serverDomain = await getSetting(db, "server_domain", DEFAULT_SERVER_DOMAIN);
     const buyPageUrl = await getSetting(db, "buy_page_url", serverDomain);
     return json({
       ok: true,
-      upiId,
+      upiId: upiCfg.upiId,
+      receiverName: upiCfg.receiverName,
+      upiVerificationStatus: upiCfg.verificationStatus,
+      upiConfigured: upiCfg.configured,
       whatsappGroupUrl,
       serverDomain,
       buyPageUrl,
@@ -609,7 +655,7 @@ export async function handleSubadminDashboardApi(req, env, db, path, json, subad
       "SELECT COALESCE(SUM(ABS(amount)), 0) AS total FROM wallet_transactions WHERE subadmin_id=? AND amount < 0"
     ).bind(subId).first();
 
-    const upiId = await getSetting(db, "owner_upi_id", OWNER_UPI_ID);
+    const upiCfg = await getActiveUpiConfig(db);
     const whatsappGroupUrl = await getSetting(db, "subadmin_whatsapp_group_url", DEFAULT_WA_GROUP_URL);
     const formRows = await db.prepare(`
       SELECT id, subadmin_id, form_type, subject, details_json, details_text,
@@ -642,8 +688,11 @@ export async function handleSubadminDashboardApi(req, env, db, path, json, subad
         totalBalanceUsed: Number(totalUsedRes?.total || 0)
       },
       paymentConfig: {
-        upiId,
-        payeeName: "Ultra Loader",
+        upiId: upiCfg.upiId,
+        payeeName: upiCfg.receiverName,
+        receiverName: upiCfg.receiverName,
+        upiVerificationStatus: upiCfg.verificationStatus,
+        upiConfigured: upiCfg.configured,
         currency: "INR",
         whatsappGroupUrl
       },
@@ -939,6 +988,14 @@ export async function handleSubadminDashboardApi(req, env, db, path, json, subad
       }
     }
 
+    const upiCfg = await getActiveUpiConfig(db);
+    if (!upiCfg.configured || !upiCfg.upiId) {
+      return json({
+        error: "Active UPI ID is not configured yet. Ask Main Admin to configure a receiver UPI ID in Payment Management.",
+        code: "UPI_NOT_CONFIGURED"
+      }, 503);
+    }
+
     const fileSha256 = await sha256Bytes(imageBytes);
     const dupShotsRes = await db.prepare(
       "SELECT id, order_id FROM payment_screenshots WHERE sha256_hash=? ORDER BY uploaded_at DESC LIMIT 20"
@@ -947,7 +1004,7 @@ export async function handleSubadminDashboardApi(req, env, db, path, json, subad
     const hasDupShotWarning = matchedRefs.length > 0;
     const dupShotRefsStr = matchedRefs.join(",");
 
-    const recipientUpi = await getSetting(db, "owner_upi_id", OWNER_UPI_ID);
+    const recipientUpi = upiCfg.upiId;
     const shotId = "SHOT-" + crypto.randomUUID().replace(/-/g, "").slice(0, 12).toUpperCase();
     const reqId = "BALREQ-" + crypto.randomUUID().replace(/-/g, "").slice(0, 12).toUpperCase();
     const now = new Date().toISOString();
@@ -1497,8 +1554,15 @@ export async function handleAdminSubadminExtensions(req, env, db, path, json) {
   if (path === "/api/admin/settings/server-domain" && method === "GET") {
     const serverDomain = await getSetting(db, "server_domain", DEFAULT_SERVER_DOMAIN);
     const buyPageUrl = await getSetting(db, "buy_page_url", serverDomain);
-    const ownerUpiId = await getSetting(db, "owner_upi_id", OWNER_UPI_ID);
-    return json({ ok: true, serverDomain, buyPageUrl, ownerUpiId });
+    const upiCfg = await getActiveUpiConfig(db);
+    return json({
+      ok: true,
+      serverDomain,
+      buyPageUrl,
+      ownerUpiId: upiCfg.upiId,
+      receiverName: upiCfg.receiverName,
+      upiVerificationStatus: upiCfg.verificationStatus
+    });
   }
 
   if (path === "/api/admin/settings/server-domain" && method === "POST") {
@@ -1514,8 +1578,8 @@ export async function handleAdminSubadminExtensions(req, env, db, path, json) {
     if (!/^https:\/\/[a-z0-9.-]+(:\d+)?(\/.*)?$/i.test(buyPageUrl)) {
       return json({ error: "Buy Activation Key URL must be a valid https:// URL" }, 400);
     }
-    if (hasExplicitUpi && !/^[a-zA-Z0-9._-]+@[a-zA-Z0-9.-]+$/.test(ownerUpiId)) {
-      return json({ error: "Owner UPI ID must look like name@bank (e.g. 8116598478-2@ybl)" }, 400);
+    if (hasExplicitUpi && !isValidUpiId(ownerUpiId)) {
+      return json({ error: "Owner UPI ID must look like name@bank (e.g. merchant@okaxis)" }, 400);
     }
 
     const now = new Date().toISOString();
@@ -1546,12 +1610,30 @@ export async function handleAdminSubadminExtensions(req, env, db, path, json) {
         db.prepare(`
           INSERT INTO ul_settings(setting_key, setting_value) VALUES('owner_upi_id', ?)
           ON CONFLICT(setting_key) DO UPDATE SET setting_value=excluded.setting_value
-        `).bind(ownerUpiId)
+        `).bind(ownerUpiId),
+        db.prepare(`
+          INSERT INTO upi_configuration(id, active_upi_id, receiver_name, verification_status, verification_provider, updated_at, updated_by)
+          VALUES(1, ?, '', 'UNVERIFIED', '', ?, 'MAIN')
+          ON CONFLICT(id) DO UPDATE SET
+            active_upi_id=excluded.active_upi_id,
+            receiver_name='',
+            verification_status='UNVERIFIED',
+            verification_provider='',
+            updated_at=excluded.updated_at,
+            updated_by='MAIN'
+        `).bind(ownerUpiId, now)
       );
     }
     await db.batch(stmts);
-    const activeUpiId = await getSetting(db, "owner_upi_id", OWNER_UPI_ID);
-    return json({ ok: true, serverDomain, buyPageUrl, ownerUpiId: activeUpiId });
+    const upiCfg = await getActiveUpiConfig(db);
+    return json({
+      ok: true,
+      serverDomain,
+      buyPageUrl,
+      ownerUpiId: upiCfg.upiId,
+      receiverName: upiCfg.receiverName,
+      upiVerificationStatus: upiCfg.verificationStatus
+    });
   }
 
   async function collectUnifiedSubadminForms({ subadminIdFilter = "", statusFilter = "ALL", formTypeFilter = "ALL", q = "" } = {}) {

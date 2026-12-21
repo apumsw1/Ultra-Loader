@@ -11,7 +11,6 @@ import java.util.Locale
 
 object PaymentPurchaseSupport {
     const val BASE_API_URL = "https://ultra-loader.ultraloader.workers.dev"
-    const val OWNER_UPI_ID = "8116598478-2@ybl"
     const val PACKAGE_PHONEPE = "com.phonepe.app"
     const val PACKAGE_GPAY = "com.google.android.apps.nbu.paisa.user"
     const val METHOD_PHONEPE = "PHONEPE"
@@ -43,12 +42,17 @@ data class StorePackage(
 data class PackageCatalogSnapshot(
     val version: Int,
     val updatedAt: String,
+    val upiConfigured: Boolean,
     val upiId: String,
+    val payeeName: String,
+    val upiVerificationStatus: String,
     val packages: List<StorePackage>
 )
 
 data class PaymentOrderSnapshot(
     val orderId: String,
+    val paymentTrackingId: String,
+    val trackingStatus: String,
     val packageId: String,
     val packageName: String,
     val durationDays: Int,
@@ -56,6 +60,8 @@ data class PaymentOrderSnapshot(
     val currency: String,
     val paymentMethod: String,
     val recipientUpi: String,
+    val recipientName: String,
+    val uniqueRemark: String,
     val paymentStatus: String,
     val activationStatus: String,
     val clientSignal: String,
@@ -210,11 +216,22 @@ object UpiPaymentHelper {
                     )
                 )
             }
+            val parsedUpiId = root.optString("upiId", "").trim()
+            val configured = if (root.has("upiConfigured")) {
+                root.optBoolean("upiConfigured", false) && parsedUpiId.isNotBlank()
+            } else {
+                parsedUpiId.isNotBlank()
+            }
             PackageCatalogSnapshot(
                 version = root.optInt("version", 1),
                 updatedAt = root.optString("updatedAt", ""),
-                upiId = root.optString("upiId", PaymentPurchaseSupport.OWNER_UPI_ID)
-                    .ifBlank { PaymentPurchaseSupport.OWNER_UPI_ID },
+                upiConfigured = configured,
+                upiId = if (configured) parsedUpiId else "",
+                payeeName = if (configured) root.optString("payeeName", "").trim() else "",
+                upiVerificationStatus = root.optString(
+                    "upiVerificationStatus",
+                    if (configured) "UNVERIFIED" else "UNCONFIGURED"
+                ).trim(),
                 packages = list
             )
         } catch (_: Exception) {
@@ -228,21 +245,26 @@ object UpiPaymentHelper {
             val orderId = obj.optString("orderId", "").trim()
             if (orderId.isBlank()) return null
             val rawKey = if (obj.isNull("activationKey")) "" else obj.optString("activationKey", "")
+            val rawTrack = if (obj.isNull("paymentTrackingId")) "" else obj.optString("paymentTrackingId", "")
             PaymentOrderSnapshot(
                 orderId = orderId,
+                paymentTrackingId = rawTrack.trim().takeIf { it != "null" }.orEmpty(),
+                trackingStatus = obj.optString("trackingStatus", obj.optString("verificationStatus", "")).trim(),
                 packageId = obj.optString("packageId", ""),
                 packageName = obj.optString("packageName", ""),
                 durationDays = obj.optInt("durationDays", 0),
                 amount = obj.optInt("amount", 0),
                 currency = obj.optString("currency", "INR").ifBlank { "INR" },
                 paymentMethod = obj.optString("paymentMethod", ""),
-                recipientUpi = obj.optString("recipientUpi", PaymentPurchaseSupport.OWNER_UPI_ID),
+                recipientUpi = obj.optString("recipientUpi", "").trim(),
+                recipientName = obj.optString("recipientName", "").trim(),
+                uniqueRemark = obj.optString("uniqueRemark", "").trim(),
                 paymentStatus = obj.optString("paymentStatus", "Pending"),
                 activationStatus = obj.optString("activationStatus", "Pending"),
                 clientSignal = obj.optString("clientSignal", "NONE"),
                 clientSignalSource = obj.optString("clientSignalSource", ""),
                 clientSignalDetail = obj.optString("clientSignalDetail", ""),
-                upiTxnRef = obj.optString("upiTxnRef", ""),
+                upiTxnRef = obj.optString("upiTxnRef", obj.optString("transactionId", "")),
                 bankVerified = obj.optBoolean("bankVerified", false),
                 adminConfirmed = obj.optBoolean("adminConfirmed", false),
                 awaitingAdminConfirmation = obj.optBoolean("awaitingAdminConfirmation", true),
@@ -366,7 +388,6 @@ object UpiPaymentHelper {
             lower.contains("transaction successful") ||
             lower.contains("payment complete") ||
             lower.contains("money sent") ||
-            (lower.contains("paid ₹") && (lower.contains("ultra loader") || lower.contains("9339310095"))) ||
             (!expectedOrderId.isNullOrBlank() && lower.contains(expectedOrderId.lowercase(Locale.ROOT)) && lower.contains("success"))
         if (hasSuccessCue) {
             return Triple(

@@ -100,8 +100,14 @@ CREATE TABLE IF NOT EXISTS payment_orders (
   amount INTEGER NOT NULL,
   currency TEXT NOT NULL DEFAULT 'INR',
   payment_method TEXT NOT NULL,
-  recipient_upi TEXT NOT NULL DEFAULT '8116598478-2@ybl',
+  recipient_upi TEXT NOT NULL DEFAULT '',
+  recipient_name TEXT NOT NULL DEFAULT '',
+  recipient_name_verification_status TEXT NOT NULL DEFAULT 'UNVERIFIED',
+  expected_amount INTEGER NOT NULL DEFAULT 0,
+  unique_remark TEXT,
+  payer_name_reference TEXT NOT NULL DEFAULT '',
   verification_mode TEXT NOT NULL DEFAULT 'UPI_ADMIN_CONFIRM',
+  verification_status TEXT NOT NULL DEFAULT 'PENDING',
   payment_status TEXT NOT NULL DEFAULT 'Pending',
   activation_status TEXT NOT NULL DEFAULT 'Pending',
   verification_result TEXT NOT NULL DEFAULT 'NONE',
@@ -114,18 +120,24 @@ CREATE TABLE IF NOT EXISTS payment_orders (
   client_signal_source TEXT NOT NULL DEFAULT '',
   client_signal_detail TEXT NOT NULL DEFAULT '',
   upi_txn_ref TEXT,
+  transaction_id TEXT,
+  utr TEXT,
+  provider_reference TEXT NOT NULL DEFAULT '',
   payment_date TEXT NOT NULL DEFAULT '',
   payment_time TEXT NOT NULL DEFAULT '',
   payment_timestamp TEXT NOT NULL DEFAULT '',
   screenshot_id TEXT NOT NULL DEFAULT '',
   screenshot_uploaded_at TEXT NOT NULL DEFAULT '',
+  payment_tracking_id TEXT,
   duplicate_screenshot_warning INTEGER NOT NULL DEFAULT 0,
   duplicate_screenshot_refs TEXT NOT NULL DEFAULT '',
   confirmed_by TEXT NOT NULL DEFAULT '',
   admin_note TEXT NOT NULL DEFAULT '',
+  activation_key_id TEXT NOT NULL DEFAULT '',
   generated_key_hash TEXT NOT NULL DEFAULT '',
   generated_key_hint TEXT NOT NULL DEFAULT '',
   paid_at TEXT NOT NULL DEFAULT '',
+  verified_at TEXT NOT NULL DEFAULT '',
   key_generated_at TEXT NOT NULL DEFAULT '',
   activated_at TEXT NOT NULL DEFAULT '',
   expires_at TEXT NOT NULL DEFAULT '',
@@ -137,19 +149,89 @@ CREATE TABLE IF NOT EXISTS payment_orders (
   updated_at TEXT NOT NULL
 );
 
+CREATE UNIQUE INDEX IF NOT EXISTS idx_payment_orders_unique_remark
+ON payment_orders(unique_remark)
+WHERE unique_remark IS NOT NULL AND unique_remark <> '';
+
 CREATE UNIQUE INDEX IF NOT EXISTS idx_payment_orders_tx
 ON payment_orders(upi_txn_ref)
 WHERE upi_txn_ref IS NOT NULL AND upi_txn_ref <> '';
 
+CREATE UNIQUE INDEX IF NOT EXISTS idx_payment_orders_transaction_id
+ON payment_orders(transaction_id)
+WHERE transaction_id IS NOT NULL AND transaction_id <> '';
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_payment_orders_utr
+ON payment_orders(utr)
+WHERE utr IS NOT NULL AND utr <> '';
+
 CREATE UNIQUE INDEX IF NOT EXISTS idx_payment_orders_key
 ON payment_orders(generated_key_hash)
 WHERE generated_key_hash IS NOT NULL AND generated_key_hash <> '';
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_payment_orders_tracking_id
+ON payment_orders(payment_tracking_id)
+WHERE payment_tracking_id IS NOT NULL AND payment_tracking_id <> '';
 
 CREATE INDEX IF NOT EXISTS idx_payment_orders_device
 ON payment_orders(device_id, created_at);
 
 CREATE INDEX IF NOT EXISTS idx_payment_orders_status
 ON payment_orders(deleted, payment_status, activation_status, created_at);
+
+CREATE TABLE IF NOT EXISTS payment_tracking_records (
+  payment_tracking_id TEXT PRIMARY KEY,
+  order_id TEXT NOT NULL UNIQUE,
+  user_id TEXT NOT NULL,
+  package_id TEXT NOT NULL DEFAULT '',
+  package_name TEXT NOT NULL DEFAULT '',
+  expected_amount INTEGER NOT NULL DEFAULT 0,
+  currency TEXT NOT NULL DEFAULT 'INR',
+  recipient_upi TEXT NOT NULL DEFAULT '',
+  unique_remark TEXT NOT NULL DEFAULT '',
+  screenshot_object_key TEXT NOT NULL DEFAULT '',
+  screenshot_submitted_at TEXT NOT NULL DEFAULT '',
+  verification_status TEXT NOT NULL DEFAULT 'SUBMITTED',
+  verification_reason TEXT NOT NULL DEFAULT '',
+  extracted_transaction_id TEXT NOT NULL DEFAULT '',
+  extracted_utr TEXT NOT NULL DEFAULT '',
+  extracted_amount INTEGER NOT NULL DEFAULT 0,
+  extracted_remark TEXT NOT NULL DEFAULT '',
+  provider_reference TEXT NOT NULL DEFAULT '',
+  manual_review_note TEXT NOT NULL DEFAULT '',
+  activation_key_id TEXT NOT NULL DEFAULT '',
+  activation_key_generated_at TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_payment_tracking_user
+ON payment_tracking_records(user_id, created_at);
+
+CREATE INDEX IF NOT EXISTS idx_payment_tracking_status
+ON payment_tracking_records(verification_status, updated_at);
+
+CREATE TABLE IF NOT EXISTS upi_configuration (
+  id INTEGER PRIMARY KEY CHECK(id=1),
+  active_upi_id TEXT NOT NULL DEFAULT '',
+  receiver_name TEXT NOT NULL DEFAULT '',
+  verification_status TEXT NOT NULL DEFAULT 'UNVERIFIED',
+  verification_provider TEXT NOT NULL DEFAULT '',
+  updated_at TEXT NOT NULL DEFAULT '',
+  updated_by TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS payment_webhook_events (
+  event_id TEXT PRIMARY KEY,
+  provider TEXT NOT NULL DEFAULT '',
+  order_id TEXT NOT NULL DEFAULT '',
+  transaction_id TEXT NOT NULL DEFAULT '',
+  utr TEXT NOT NULL DEFAULT '',
+  amount INTEGER NOT NULL DEFAULT 0,
+  payload_hash TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'PROCESSED',
+  created_at TEXT NOT NULL
+);
 
 CREATE TABLE IF NOT EXISTS payment_screenshots (
   id TEXT PRIMARY KEY,
@@ -159,9 +241,12 @@ CREATE TABLE IF NOT EXISTS payment_screenshots (
   width INTEGER NOT NULL,
   height INTEGER NOT NULL,
   sha256_hash TEXT NOT NULL,
-  image_data TEXT NOT NULL,
+  storage_backend TEXT NOT NULL DEFAULT 'D1',
+  object_key TEXT NOT NULL DEFAULT '',
+  image_data TEXT NOT NULL DEFAULT '',
   ocr_text TEXT NOT NULL DEFAULT '',
   extracted_json TEXT NOT NULL DEFAULT '{}',
+  purged_at TEXT NOT NULL DEFAULT '',
   uploaded_at TEXT NOT NULL
 );
 
@@ -386,7 +471,7 @@ CREATE TABLE IF NOT EXISTS subadmin_balance_requests (
   subadmin_id TEXT NOT NULL,
   amount INTEGER NOT NULL,
   payment_method TEXT NOT NULL DEFAULT 'UPI',
-  recipient_upi TEXT NOT NULL DEFAULT '8116598478-2@ybl',
+  recipient_upi TEXT NOT NULL DEFAULT '',
   screenshot_id TEXT NOT NULL DEFAULT '',
   utr_ref TEXT NOT NULL DEFAULT '',
   duplicate_screenshot_warning INTEGER NOT NULL DEFAULT 0,
