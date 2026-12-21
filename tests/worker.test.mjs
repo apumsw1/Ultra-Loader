@@ -2998,5 +2998,359 @@ test("32. Cloudflare Workers AI (@cf/moondream/moondream3.1-9B-A2B): All Verific
   assert.equal(check5028.data.cfCode, 5028);
 });
 
+test("33. Payment Management UPI ID Centralization & Sub Admin Forms Submenu E2E Lifecycle", async () => {
+  const sqlite = new DatabaseSync(":memory:");
+  const env = makeEnv(sqlite);
+  const nowIso = new Date().toISOString();
+  let aiReceiverUpi = "updatedmerchant@okicici";
+  env.AI = {
+    async run(model, input) {
+      assert.equal(model, "@cf/moondream/moondream3.1-9B-A2B");
+      assert.equal(input.task, "query");
+      assert.ok(typeof input.image === "string" && input.image.startsWith("data:image/png;base64,"));
+      return {
+        answer: JSON.stringify({
+          status: "SUCCESS",
+          amount: 50,
+          receiverUpi: aiReceiverUpi,
+          receiverName: "Ultra Loader",
+          payerInfo: "Rahul Kumar / rahul@okaxis",
+          txnRef: aiReceiverUpi === "updatedmerchant@okicici" ? "901122334455" : "901122334456",
+          paymentDate: nowIso.slice(0, 10),
+          paymentTime: nowIso.slice(11, 19) + "Z",
+          assessment: "GENUINE",
+          genuine: true,
+          suspicious: false,
+          incomplete: false,
+          unreadable: false,
+          unrelated: false,
+          confidence: 96,
+          aiGenerated: false,
+          edited: false,
+          fontAnomaly: false,
+          misalignedText: false,
+          blurry: false,
+          indicators: [],
+          rawText: `PhonePe Paid ₹50.00 to Ultra Loader (${aiReceiverUpi}) from Rahul Kumar UTR ${aiReceiverUpi === "updatedmerchant@okicici" ? "901122334455" : "901122334456"} ${nowIso}`
+        })
+      };
+    }
+  };
+
+  // Boot DB & logins
+  const admToken = (await api(env, "/api/admin/login", {
+    method: "POST",
+    body: { password: env.ADMIN_PASSWORD }
+  })).data.token;
+  assert.ok(admToken);
+
+  // Create Sub Admin #1 and Sub Admin #2
+  const cr1 = await api(env, "/api/admin/subadmins", {
+    method: "POST",
+    token: admToken,
+    body: { username: "subform1", password: "SubFormPass1!" }
+  });
+  assert.equal(cr1.status, 200);
+  const cr2 = await api(env, "/api/admin/subadmins", {
+    method: "POST",
+    token: admToken,
+    body: { username: "subform2", password: "SubFormPass2!" }
+  });
+  assert.equal(cr2.status, 200);
+  const sub1Token = (await api(env, "/api/subadmin/login", {
+    method: "POST",
+    body: { username: "subform1", password: "SubFormPass1!" }
+  })).data.token;
+  const sub2Token = (await api(env, "/api/subadmin/login", {
+    method: "POST",
+    body: { username: "subform2", password: "SubFormPass2!" }
+  })).data.token;
+  assert.ok(sub1Token && sub2Token);
+
+  // 1. Authorization checks (unauthenticated & subadmin token rejected with 401 on Main Admin routes)
+  for (const [path, method, body] of [
+    ["/api/admin/payments/settings", "GET", undefined],
+    ["/api/admin/payments/settings", "POST", { ownerUpiId: "unauth@ybl" }],
+    ["/api/admin/subadmins/forms", "GET", undefined],
+    ["/api/admin/subadmins/forms/detail?id=X&sourceType=FORM", "GET", undefined],
+    ["/api/admin/subadmins/forms/attachment?id=X&sourceType=FORM", "GET", undefined],
+    ["/api/admin/subadmins/forms/review", "POST", { id: "X", sourceType: "FORM", action: "APPROVE" }]
+  ]) {
+    const rUnauth = await api(env, path, body === undefined ? { method } : { method, body });
+    assert.equal(rUnauth.status, 401, `Unauth ${path} must return 401`);
+    const rSub = await api(env, path, body === undefined ? { method, token: sub1Token } : { method, token: sub1Token, body });
+    assert.equal(rSub.status, 401, `Subadmin ${path} must return 401`);
+  }
+
+  // 2. Initial Payment Settings check (8116598478-2@ybl) + invalid UPI rejection
+  const initPayCfg = await api(env, "/api/admin/payments/settings", { token: admToken });
+  assert.equal(initPayCfg.status, 200);
+  assert.equal(initPayCfg.data.ownerUpiId, "8116598478-2@ybl");
+
+  const badUpi = await api(env, "/api/admin/payments/settings", {
+    method: "POST",
+    token: admToken,
+    body: { ownerUpiId: "not_a_valid_upi" }
+  });
+  assert.equal(badUpi.status, 400);
+
+  // Update Receiver UPI ID via Payment Management Settings
+  const updUpi = await api(env, "/api/admin/payments/settings", {
+    method: "POST",
+    token: admToken,
+    body: { ownerUpiId: "updatedmerchant@okicici", note: "Switched primary merchant handle" }
+  });
+  assert.equal(updUpi.status, 200);
+  assert.equal(updUpi.data.ok, true);
+  assert.equal(updUpi.data.previousUpiId, "8116598478-2@ybl");
+  assert.equal(updUpi.data.ownerUpiId, "updatedmerchant@okicici");
+
+  // Verify audit log recorded PAYMENTS / UPDATE_OWNER_UPI
+  const upiLog = sqlite.prepare("SELECT module, action, summary FROM admin_activity_logs WHERE action='UPDATE_OWNER_UPI' ORDER BY id DESC LIMIT 1").get();
+  assert.ok(upiLog && upiLog.module === "PAYMENTS" && upiLog.summary.includes("updatedmerchant@okicici"));
+
+  // 3. Verify updated UPI ID propagates immediately to Public, Packages, Admin Purchases, Payment Create, Sub Admin Dashboard & Balance Requests
+  const pubCfg = await api(env, "/api/public/config");
+  assert.equal(pubCfg.status, 200);
+  assert.equal(pubCfg.data.upiId, "updatedmerchant@okicici");
+
+  const pkgsRes = await api(env, "/api/packages");
+  assert.equal(pkgsRes.status, 200);
+  assert.equal(pkgsRes.data.upiId, "updatedmerchant@okicici");
+
+  const admPkgs = await api(env, "/api/admin/packages", { token: admToken });
+  assert.equal(admPkgs.status, 200);
+  assert.equal(admPkgs.data.upiId, "updatedmerchant@okicici");
+
+  const admPurch = await api(env, "/api/admin/purchases", { token: admToken });
+  assert.equal(admPurch.status, 200);
+  assert.equal(admPurch.data.recipientUpi, "updatedmerchant@okicici");
+
+  const subDash = await api(env, "/api/subadmin/dashboard", { token: sub1Token });
+  assert.equal(subDash.status, 200);
+  assert.equal(subDash.data.paymentConfig.upiId, "updatedmerchant@okicici");
+
+  // Saving server domain WITHOUT ownerUpiId must NOT revert owner_upi_id back to 8116598478-2@ybl
+  const domSave = await api(env, "/api/admin/settings/server-domain", {
+    method: "POST",
+    token: admToken,
+    body: { serverDomain: "https://ultra-loader.ultraloader.workers.dev", buyPageUrl: "https://ultra-loader.ultraloader.workers.dev" }
+  });
+  assert.equal(domSave.status, 200);
+  const pubCfgAfterDom = await api(env, "/api/public/config");
+  assert.equal(pubCfgAfterDom.data.upiId, "updatedmerchant@okicici");
+
+  // Customer creates payment order -> receives updatedmerchant@okicici
+  const firstPkg = pkgsRes.data.packages.find(p => Number(p.price) === 50) || pkgsRes.data.packages[0];
+  const ordRes = await api(env, "/api/payments/create", {
+    method: "POST",
+    body: {
+      packageId: firstPkg.id,
+      deviceId: "DEV-UPI-CENTRAL-1",
+      customerRef: "UPI Check Buyer",
+      paymentMethod: "GPAY",
+      requestId: "req-upi-central-1"
+    }
+  });
+  assert.equal(ordRes.status, 200);
+  assert.equal(ordRes.data.recipientUpi, "updatedmerchant@okicici");
+  assert.ok(ordRes.data.upiUri.includes("pa=updatedmerchant%40okicici"));
+
+  // AI screenshot verification succeeds using the updated receiver UPI
+  const shotVerify = await uploadMultipart(env, {
+    orderId: ordRes.data.orderId,
+    deviceId: "DEV-UPI-CENTRAL-1",
+    utrRef: "901122334455",
+    screenshot: { bytes: makeMinimalPng(800, 1400, 41), name: "pay.png", type: "image/png" }
+  });
+  assert.equal(shotVerify.status, 200, JSON.stringify(shotVerify.data));
+  assert.equal(shotVerify.data.paymentStatus, "Successful");
+  assert.ok(shotVerify.data.activationKey && shotVerify.data.activationKey.startsWith("UL-"));
+
+  // Screenshot showing stale old UPI (8116598478-2@ybl) must NOT auto-approve now that active UPI is updatedmerchant@okicici
+  aiReceiverUpi = "8116598478-2@ybl";
+  const staleOrdRes = await api(env, "/api/payments/create", {
+    method: "POST",
+    body: {
+      packageId: firstPkg.id,
+      deviceId: "DEV-UPI-STALE-1",
+      customerRef: "Stale UPI Buyer",
+      paymentMethod: "GPAY",
+      requestId: "req-upi-stale-1"
+    }
+  });
+  assert.equal(staleOrdRes.status, 200);
+  const staleShot = await uploadMultipart(env, {
+    orderId: staleOrdRes.data.orderId,
+    deviceId: "DEV-UPI-STALE-1",
+    utrRef: "901122334456",
+    screenshot: { bytes: makeMinimalPng(800, 1400, 44), name: "stale.png", type: "image/png" }
+  });
+  assert.equal(staleShot.status, 422);
+  assert.equal(staleShot.data.paymentStatus, "Rejected");
+  assert.equal(staleShot.data.activationKey, null);
+
+  // Subadmin balance request reflects updatedmerchant@okicici
+  const balForm = new FormData();
+  balForm.append("amount", "500");
+  balForm.append("paymentMethod", "GPAY");
+  balForm.append("utrRef", "881122334455");
+  balForm.append("screenshot", new File([makeMinimalPng(540, 880, 42)], "bal.png", { type: "image/png" }));
+  const balFetchRes = await worker.fetch(new Request("https://ultra-loader.test/api/subadmin/balance/request", {
+    method: "POST",
+    headers: { Authorization: `Bearer ${sub1Token}` },
+    body: balForm
+  }), env);
+  const balReqRes = { status: balFetchRes.status, data: await balFetchRes.json() };
+  assert.equal(balReqRes.status, 200);
+  assert.equal(balReqRes.data.recipientUpi, "updatedmerchant@okicici");
+
+  // 4. Rendered HTML checks: Payment Settings in payments, Sub Admin Forms in subadmins, no #adminOwnerUpi, valid JS
+  const htmlRes = await worker.fetch(new Request("https://ultra-loader.test/"), env, {});
+  assert.equal(htmlRes.status, 200);
+  const html = await htmlRes.text();
+  assert.ok(html.includes("pay_settings") && html.includes("payOwnerUpiInput"), "Payment Settings UI must exist");
+  assert.ok(html.includes("usr_subadmin_forms") && html.includes("Sub Admin Forms"), "Sub Admin Forms submenu must exist");
+  assert.ok(!html.includes("adminOwnerUpi"), "Legacy Sub Admin Management UPI input must be removed");
+  const modIdx = html.indexOf("const MODULE_TABS = {");
+  assert.ok(modIdx > 0, "MODULE_TABS definition must exist");
+  const payIdx = html.indexOf("payments: [", modIdx);
+  const subIdx = html.indexOf("subadmins: [", modIdx);
+  const appsIdx = html.indexOf("apps: [", modIdx);
+  const payTabSection = html.slice(payIdx, subIdx);
+  assert.ok(payTabSection.includes("pay_settings") && !payTabSection.includes("usr_subadmin_forms"), "Sub Admin Forms must NOT be in Payment Management");
+  const subTabSection = html.slice(subIdx, appsIdx);
+  assert.ok(subTabSection.includes("usr_subadmin_forms"), "Sub Admin Forms must be inside Sub Admin Management");
+
+  // 5. Sub Admin Forms submission -> automatic listing -> detail/previous requests/attachment -> note/under_review/approve/reject -> Sub Admin sync
+  const kycFormData = new FormData();
+  kycFormData.append("formType", "KYC_VERIFICATION");
+  kycFormData.append("subject", "PAN & Merchant ID Verification");
+  kycFormData.append("details", "Submitting KYC verification document for higher daily payout limits.");
+  kycFormData.append("attachment", new File([makeMinimalPng(400, 300, 43)], "kyc_doc.png", { type: "image/png" }));
+  const submitKycFetch = await worker.fetch(new Request("https://ultra-loader.test/api/subadmin/forms", {
+    method: "POST",
+    headers: { Authorization: `Bearer ${sub1Token}` },
+    body: kycFormData
+  }), env);
+  const submitKyc = { status: submitKycFetch.status, data: await submitKycFetch.json() };
+  assert.equal(submitKyc.status, 200);
+  assert.equal(submitKyc.data.ok, true);
+  assert.equal(submitKyc.data.form.formType, "KYC_VERIFICATION");
+  assert.equal(submitKyc.data.form.status, "PENDING");
+  assert.equal(submitKyc.data.form.hasAttachment, true);
+  const kycFormId = submitKyc.data.form.id;
+
+  const submitSupport = await api(env, "/api/subadmin/forms", {
+    method: "POST",
+    token: sub1Token,
+    body: {
+      formType: "SUPPORT_REQUEST",
+      subject: "Enable bulk key export",
+      details: "Requesting bulk key export permission for enterprise batch."
+    }
+  });
+  assert.equal(submitSupport.status, 200);
+  const supportFormId = submitSupport.data.form.id;
+
+  // Subadmin lists their own forms & downloads their own attachment (and sub2 cannot access sub1's attachment)
+  const sub1Forms = await api(env, "/api/subadmin/forms", { token: sub1Token });
+  assert.equal(sub1Forms.status, 200);
+  assert.ok(sub1Forms.data.forms.some(f => f.id === kycFormId));
+  assert.ok(sub1Forms.data.forms.some(f => f.id === supportFormId));
+
+  const sub1AttOk = await api(env, `/api/subadmin/forms/attachment?formId=${encodeURIComponent(kycFormId)}`, { token: sub1Token });
+  assert.equal(sub1AttOk.status, 200);
+  assert.ok(sub1AttOk.data.attachment.dataUrl.startsWith("data:image/png;base64,"));
+
+  const sub2AttBlocked = await api(env, `/api/subadmin/forms/attachment?formId=${encodeURIComponent(kycFormId)}`, { token: sub2Token });
+  assert.equal(sub2AttBlocked.status, 404);
+
+  // Admin Sub Admin Forms menu lists submitted forms + balance request automatically
+  const admFormsAll = await api(env, "/api/admin/subadmins/forms", { token: admToken });
+  assert.equal(admFormsAll.status, 200);
+  const kycItem = admFormsAll.data.forms.find(f => f.id === kycFormId);
+  const balItem = admFormsAll.data.forms.find(f => f.id === balReqRes.data.balanceRequestId);
+  assert.ok(kycItem, "Submitted KYC form must appear automatically in Sub Admin Forms submenu");
+  assert.equal(kycItem.username, "subform1");
+  assert.equal(kycItem.formType, "KYC_VERIFICATION");
+  assert.equal(kycItem.hasAttachment, true);
+  assert.equal(kycItem.status, "PENDING");
+  assert.ok(balItem && balItem.formType === "BALANCE_REQUEST_FORM", "Balance request must also be visible in Sub Admin Forms");
+
+  // Search/filter by formType
+  const admFormsKycOnly = await api(env, "/api/admin/subadmins/forms?formType=KYC_VERIFICATION&q=subform1", { token: admToken });
+  assert.equal(admFormsKycOnly.status, 200);
+  assert.equal(admFormsKycOnly.data.forms.length, 1);
+  assert.equal(admFormsKycOnly.data.forms[0].id, kycFormId);
+
+  // View Details + Previous Requests + Attachment
+  const admDetail = await api(env, `/api/admin/subadmins/forms/detail?id=${encodeURIComponent(kycFormId)}&sourceType=FORM`, { token: admToken });
+  assert.equal(admDetail.status, 200);
+  assert.equal(admDetail.data.form.id, kycFormId);
+  assert.ok(admDetail.data.previousRequests.some(p => p.id === supportFormId), "Previous requests must include sibling forms by same subadmin");
+  assert.ok(admDetail.data.previousRequests.some(p => p.id === balReqRes.data.balanceRequestId), "Previous requests must include balance requests by same subadmin");
+
+  const admAtt = await api(env, `/api/admin/subadmins/forms/attachment?id=${encodeURIComponent(kycFormId)}&sourceType=FORM`, { token: admToken });
+  assert.equal(admAtt.status, 200);
+  assert.equal(admAtt.data.attachment.fileName, "kyc_doc.png");
+  assert.ok(admAtt.data.attachment.dataUrl.startsWith("data:image/png;base64,"));
+
+  // Admin actions: ADD_NOTE -> UNDER_REVIEW -> APPROVE (KYC) and REJECT (Support)
+  const addNoteRes = await api(env, "/api/admin/subadmins/forms/review", {
+    method: "POST",
+    token: admToken,
+    body: { id: kycFormId, sourceType: "FORM", action: "ADD_NOTE", adminNote: "Checking PAN clarity" }
+  });
+  assert.equal(addNoteRes.status, 200);
+  assert.equal(addNoteRes.data.status, "PENDING");
+  assert.equal(addNoteRes.data.adminNote, "Checking PAN clarity");
+
+  const underRevRes = await api(env, "/api/admin/subadmins/forms/review", {
+    method: "POST",
+    token: admToken,
+    body: { id: kycFormId, sourceType: "FORM", action: "UNDER_REVIEW", adminNote: "In compliance queue" }
+  });
+  assert.equal(underRevRes.status, 200);
+  assert.equal(underRevRes.data.status, "UNDER_REVIEW");
+
+  const approveRes = await api(env, "/api/admin/subadmins/forms/review", {
+    method: "POST",
+    token: admToken,
+    body: { id: kycFormId, sourceType: "FORM", action: "APPROVE", adminNote: "KYC verified and approved" }
+  });
+  assert.equal(approveRes.status, 200);
+  assert.equal(approveRes.data.status, "APPROVED");
+
+  // Re-approving finalized form must return 409
+  const reApprove = await api(env, "/api/admin/subadmins/forms/review", {
+    method: "POST",
+    token: admToken,
+    body: { id: kycFormId, sourceType: "FORM", action: "APPROVE" }
+  });
+  assert.equal(reApprove.status, 409);
+
+  const rejectRes = await api(env, "/api/admin/subadmins/forms/review", {
+    method: "POST",
+    token: admToken,
+    body: { id: supportFormId, sourceType: "FORM", action: "REJECT", adminNote: "Bulk export unavailable for standard tier" }
+  });
+  assert.equal(rejectRes.status, 200);
+  assert.equal(rejectRes.data.status, "REJECTED");
+
+  // Sync check: Sub Admin Dashboard and Sub Admin Forms show updated statuses, notes, and full status timeline
+  const subDashAfter = await api(env, "/api/subadmin/dashboard", { token: sub1Token });
+  assert.equal(subDashAfter.status, 200);
+  const kycSynced = subDashAfter.data.submittedForms.find(f => f.id === kycFormId);
+  const supSynced = subDashAfter.data.submittedForms.find(f => f.id === supportFormId);
+  assert.equal(kycSynced.status, "APPROVED");
+  assert.equal(kycSynced.adminNote, "KYC verified and approved");
+  assert.ok(Array.isArray(kycSynced.statusHistory) && kycSynced.statusHistory.length >= 4);
+  assert.equal(supSynced.status, "REJECTED");
+  assert.equal(supSynced.adminNote, "Bulk export unavailable for standard tier");
+});
+
+
+
 
 

@@ -908,6 +908,31 @@ async function init(db) {
     updated_at TEXT NOT NULL
   )`).run();
 
+  await ensureColumn(db, "subadmin_applications", "admin_note", "TEXT NOT NULL DEFAULT ''");
+
+  await db.prepare(`CREATE TABLE IF NOT EXISTS subadmin_forms (
+    id TEXT PRIMARY KEY,
+    subadmin_id TEXT NOT NULL,
+    form_type TEXT NOT NULL,
+    subject TEXT NOT NULL DEFAULT '',
+    details_json TEXT NOT NULL DEFAULT '{}',
+    details_text TEXT NOT NULL DEFAULT '',
+    attachment_name TEXT NOT NULL DEFAULT '',
+    attachment_mime TEXT NOT NULL DEFAULT '',
+    attachment_size INTEGER NOT NULL DEFAULT 0,
+    attachment_data TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'PENDING',
+    admin_note TEXT NOT NULL DEFAULT '',
+    status_history_json TEXT NOT NULL DEFAULT '[]',
+    reviewed_by TEXT NOT NULL DEFAULT '',
+    reviewed_at TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  )`).run();
+
+  await db.prepare(`CREATE INDEX IF NOT EXISTS idx_subadmin_forms_subadmin ON subadmin_forms(subadmin_id, created_at)`).run();
+  await db.prepare(`CREATE INDEX IF NOT EXISTS idx_subadmin_forms_status ON subadmin_forms(status, form_type, created_at)`).run();
+
   await db.prepare(`CREATE TABLE IF NOT EXISTS subadmin_balance_requests (
     id TEXT PRIMARY KEY,
     subadmin_id TEXT NOT NULL,
@@ -1001,6 +1026,11 @@ async function init(db) {
     INSERT OR IGNORE INTO ul_settings(setting_key,setting_value)
     VALUES('key_price','200')
   `).run();
+
+  await db.prepare(`
+    INSERT OR IGNORE INTO ul_settings(setting_key,setting_value)
+    VALUES('owner_upi_id', ?)
+  `).bind(OWNER_UPI_ID).run();
 
   await db.prepare(`
     INSERT OR IGNORE INTO ul_settings(setting_key,setting_value)
@@ -3263,16 +3293,17 @@ async function adminRoutes(req, env, db, path) {
     if (st === "ENABLED" || st === "ACTIVE") packages = packages.filter(p => p.active);
     if (st === "DISABLED") packages = packages.filter(p => !p.active);
     if (qLower) packages = packages.filter(p => `${p.id} ${p.name} ${p.description} ${p.currency}`.toLowerCase().includes(qLower));
+    const activeUpiId = await getOwnerUpiId(db);
     if (u.searchParams.has("page") || u.searchParams.has("pageSize")) {
       const { page, pageSize } = parsePaging(u, 12, 100);
       const paged = paginateSlice(packages, page, pageSize);
-      return json({ ok: true, version: meta.version, updatedAt: meta.updatedAt, upiId: OWNER_UPI_ID, packages: paged.rows, pagination: paged.pagination });
+      return json({ ok: true, version: meta.version, updatedAt: meta.updatedAt, upiId: activeUpiId, packages: paged.rows, pagination: paged.pagination });
     }
     return json({
       ok: true,
       version: meta.version,
       updatedAt: meta.updatedAt,
-      upiId: OWNER_UPI_ID,
+      upiId: activeUpiId,
       packages,
       pagination: paginateMeta(packages.length, 1, Math.max(1, packages.length || 12))
     });
@@ -3473,12 +3504,13 @@ async function adminRoutes(req, env, db, path) {
       confirmedRevenue: Number(statsRow?.confirmed_revenue || 0)
     };
 
+    const activeUpiId = await getOwnerUpiId(db);
     if (u.searchParams.has("page") || u.searchParams.has("pageSize")) {
       const { page, pageSize } = parsePaging(u, 12, 100);
       const paged = paginateSlice(allPurchases, page, pageSize);
       return json({
         ok: true,
-        recipientUpi: OWNER_UPI_ID,
+        recipientUpi: activeUpiId,
         purchases: paged.rows,
         pagination: paged.pagination,
         summary
@@ -3487,7 +3519,7 @@ async function adminRoutes(req, env, db, path) {
 
     return json({
       ok: true,
-      recipientUpi: OWNER_UPI_ID,
+      recipientUpi: activeUpiId,
       purchases: allPurchases,
       pagination: paginateMeta(allPurchases.length, 1, Math.max(1, allPurchases.length || 12)),
       summary
@@ -5215,6 +5247,57 @@ async function adminRoutes(req, env, db, path) {
     });
   }
 
+  if (path === "/api/admin/payments/settings" && method === "GET") {
+    const ownerUpiId = await getOwnerUpiId(db);
+    const sysCfg = await getSystemSettings(db);
+    const lastUpiLog = await db.prepare(
+      "SELECT actor, summary, created_at FROM admin_activity_logs WHERE target_id='owner_upi_id' ORDER BY created_at DESC LIMIT 1"
+    ).first();
+    return json({
+      ok: true,
+      ownerUpiId,
+      payeeName: OWNER_UPI_NAME,
+      aiVision: getAiVisionStatus(env, sysCfg.workers_ai_vision_model),
+      aiConfidenceThreshold: sysCfg.ai_confidence_threshold,
+      paymentTimeToleranceSec: sysCfg.payment_time_tolerance_sec,
+      lastUpdatedAt: lastUpiLog?.created_at || "",
+      lastUpdatedBy: lastUpiLog?.actor || ""
+    });
+  }
+
+  if (path === "/api/admin/payments/settings" && method === "POST") {
+    const nextUpi = str(b.ownerUpiId ?? b.upiId ?? "", 120);
+    const note = str(b.note || "", 200);
+    if (!nextUpi || !/^[a-zA-Z0-9._-]+@[a-zA-Z0-9.-]{2,}$/.test(nextUpi)) {
+      return json({ error: "Enter a valid UPI ID (example: name@bank or 8116598478-2@ybl)." }, 400);
+    }
+
+    const previousUpiId = await getOwnerUpiId(db);
+    const now = nowISO();
+    await db.batch([
+      db.prepare(
+        "INSERT INTO ul_settings(setting_key, setting_value) VALUES('owner_upi_id', ?) ON CONFLICT(setting_key) DO UPDATE SET setting_value=excluded.setting_value"
+      ).bind(nextUpi),
+      recordAdminActivityStmt(db, {
+        module: "PAYMENTS",
+        action: "UPDATE_OWNER_UPI",
+        targetType: "SETTING",
+        targetId: "owner_upi_id",
+        summary: `Updated active UPI ID from ${previousUpiId} to ${nextUpi}${note ? " (" + note + ")" : ""}`,
+        details: { previousUpiId, ownerUpiId: nextUpi, note },
+        createdAt: now
+      })
+    ]);
+
+    return json({
+      ok: true,
+      ownerUpiId: nextUpi,
+      previousUpiId,
+      payeeName: OWNER_UPI_NAME,
+      updatedAt: now
+    });
+  }
+
   if (path === "/api/admin/bulk" && method === "POST") {
     const entityType = str(b.entityType, 30).toUpperCase();
     const action = str(b.action, 30).toUpperCase();
@@ -6169,12 +6252,14 @@ export default {
             return json({ error: "requestId conflict" }, 409);
           }
           const formatted = formatPaymentOrder(existingOrder, true);
+          const replayUpiId = existingOrder.recipient_upi || (await getOwnerUpiId(db));
           return json({
             ok: true,
             idempotentReplay: true,
             ...formatted,
+            recipientUpi: replayUpiId,
             upiUri: buildUpiIntentUri({
-              upiId: existingOrder.recipient_upi || OWNER_UPI_ID,
+              upiId: replayUpiId,
               orderId: existingOrder.id,
               packageName: existingOrder.package_name_snapshot,
               amount: existingOrder.amount,

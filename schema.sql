@@ -398,3 +398,54 @@ CREATE TABLE IF NOT EXISTS subadmin_balance_requests (
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS subadmin_applications (
+  id TEXT PRIMARY KEY,
+  subadmin_id TEXT NOT NULL,
+  application_status TEXT NOT NULL DEFAULT 'PENDING',
+  pdf_token_hash TEXT NOT NULL DEFAULT '',
+  registration_date TEXT NOT NULL,
+  review_date TEXT NOT NULL DEFAULT '',
+  reviewed_by TEXT NOT NULL DEFAULT '',
+  rejection_reason TEXT NOT NULL DEFAULT '',
+  admin_note TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS subadmin_login_history (
+  id TEXT PRIMARY KEY,
+  subadmin_id TEXT NOT NULL,
+  username TEXT NOT NULL DEFAULT '',
+  ip_address TEXT NOT NULL DEFAULT '',
+  user_agent TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'SUCCESS',
+  created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS subadmin_forms (
+  id TEXT PRIMARY KEY,
+  subadmin_id TEXT NOT NULL,
+  form_type TEXT NOT NULL,
+  subject TEXT NOT NULL DEFAULT '',
+  details_json TEXT NOT NULL DEFAULT '{}',
+  details_text TEXT NOT NULL DEFAULT '',
+  attachment_name TEXT NOT NULL DEFAULT '',
+  attachment_mime TEXT NOT NULL DEFAULT '',
+  attachment_size INTEGER NOT NULL DEFAULT 0,
+  attachment_data TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'PENDING',
+  admin_note TEXT NOT NULL DEFAULT '',
+  status_history_json TEXT NOT NULL DEFAULT '[]',
+  reviewed_by TEXT NOT NULL DEFAULT '',
+  reviewed_at TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_subadmin_forms_subadmin
+ON subadmin_forms(subadmin_id, created_at);
+
+CREATE INDEX IF NOT EXISTS idx_subadmin_forms_status
+ON subadmin_forms(status, form_type, created_at);
+

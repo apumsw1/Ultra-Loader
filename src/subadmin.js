@@ -17,6 +17,53 @@ import { COUNTRIES } from "./countries.js";
 const enc = new TextEncoder();
 const DEFAULT_WA_GROUP_URL = "https://chat.whatsapp.com/LuwhqlOricn7spjB7fPM6s?s=cl&p=a&iam=2";
 const DEFAULT_SERVER_DOMAIN = "https://ultra-loader.ultraloader.workers.dev";
+const ALLOWED_SUBADMIN_FORM_TYPES = new Set([
+  "KYC_VERIFICATION",
+  "PROFILE_UPDATE",
+  "CUSTOM_PRICING",
+  "KEY_LIMIT_INCREASE",
+  "PAYMENT_DISPUTE",
+  "SUPPORT_REQUEST",
+  "GENERAL_FORM"
+]);
+const ALLOWED_FORM_MIME_TYPES = new Set([
+  "image/jpeg",
+  "image/png",
+  "image/webp",
+  "application/pdf",
+  "text/plain"
+]);
+
+function parseJsonSafe(raw, fallback) {
+  if (!raw) return fallback;
+  try {
+    return JSON.parse(raw);
+  } catch {
+    return fallback;
+  }
+}
+
+function sniffFormAttachment(bytes, rawMime = "", fileName = "") {
+  if (!bytes || bytes.length < 4) throw new Error("Empty attachment file");
+  if (bytes.length > MAX_SCREENSHOT_BYTES) {
+    throw new Error(`Attachment exceeds ${Math.round(MAX_SCREENSHOT_BYTES / 1024)} KB limit.`);
+  }
+  const lowerMime = cleanStr(rawMime, 80).toLowerCase();
+  const lowerName = cleanStr(fileName, 160).toLowerCase();
+  const isPdf = bytes[0] === 0x25 && bytes[1] === 0x50 && bytes[2] === 0x44 && bytes[3] === 0x46;
+  if (isPdf) {
+    return { mimeType: "application/pdf", byteSize: bytes.length, isImage: false };
+  }
+  try {
+    const imgInfo = inspectImageBytes(bytes);
+    return { mimeType: imgInfo.mimeType, byteSize: imgInfo.byteSize, isImage: true, width: imgInfo.width, height: imgInfo.height };
+  } catch {
+    if (lowerMime === "text/plain" || lowerName.endsWith(".txt")) {
+      return { mimeType: "text/plain", byteSize: bytes.length, isImage: false };
+    }
+    throw new Error("Supported attachment formats: JPG, PNG, WebP, PDF, or TXT (max 1.5 MB).");
+  }
+}
 
 function b64u(bytes) {
   let s = "";
@@ -564,6 +611,15 @@ export async function handleSubadminDashboardApi(req, env, db, path, json, subad
 
     const upiId = await getSetting(db, "owner_upi_id", OWNER_UPI_ID);
     const whatsappGroupUrl = await getSetting(db, "subadmin_whatsapp_group_url", DEFAULT_WA_GROUP_URL);
+    const formRows = await db.prepare(`
+      SELECT id, subadmin_id, form_type, subject, details_json, details_text,
+             attachment_name, attachment_mime, attachment_size,
+             CASE WHEN attachment_data<>'' THEN 1 ELSE 0 END AS has_attachment,
+             status, admin_note, status_history_json, reviewed_by, reviewed_at, created_at, updated_at
+      FROM subadmin_forms
+      WHERE subadmin_id=?
+      ORDER BY created_at DESC LIMIT 30
+    `).bind(subId).all();
 
     return json({
       ok: true,
@@ -599,7 +655,217 @@ export async function handleSubadminDashboardApi(req, env, db, path, json, subad
         revokedKeys: Number(keysRes?.revoked_keys || 0)
       },
       recentTransactions: txRes.results || [],
-      balanceRequests: reqRes.results || []
+      balanceRequests: reqRes.results || [],
+      submittedForms: (formRows.results || []).map((f) => ({
+        id: f.id,
+        formType: f.form_type,
+        subject: f.subject,
+        details: parseJsonSafe(f.details_json, {}),
+        detailsText: f.details_text || "",
+        hasAttachment: Number(f.has_attachment) === 1,
+        attachmentName: f.attachment_name || "",
+        attachmentMime: f.attachment_mime || "",
+        attachmentSize: Number(f.attachment_size || 0),
+        status: f.status,
+        adminNote: f.admin_note || "",
+        statusHistory: parseJsonSafe(f.status_history_json, []),
+        reviewedBy: f.reviewed_by || "",
+        reviewedAt: f.reviewed_at || "",
+        createdAt: f.created_at,
+        updatedAt: f.updated_at
+      }))
+    });
+  }
+
+  if (path === "/api/subadmin/forms" && method === "GET") {
+    const rows = await db.prepare(`
+      SELECT id, subadmin_id, form_type, subject, details_json, details_text,
+             attachment_name, attachment_mime, attachment_size,
+             CASE WHEN attachment_data<>'' THEN 1 ELSE 0 END AS has_attachment,
+             status, admin_note, status_history_json, reviewed_by, reviewed_at, created_at, updated_at
+      FROM subadmin_forms
+      WHERE subadmin_id=?
+      ORDER BY created_at DESC LIMIT 100
+    `).bind(subId).all();
+    return json({
+      ok: true,
+      forms: (rows.results || []).map((f) => ({
+        id: f.id,
+        subadminId: f.subadmin_id,
+        formType: f.form_type,
+        subject: f.subject,
+        details: parseJsonSafe(f.details_json, {}),
+        detailsText: f.details_text || "",
+        hasAttachment: Number(f.has_attachment) === 1,
+        attachmentName: f.attachment_name || "",
+        attachmentMime: f.attachment_mime || "",
+        attachmentSize: Number(f.attachment_size || 0),
+        status: f.status,
+        adminNote: f.admin_note || "",
+        statusHistory: parseJsonSafe(f.status_history_json, []),
+        reviewedBy: f.reviewed_by || "",
+        reviewedAt: f.reviewed_at || "",
+        createdAt: f.created_at,
+        updatedAt: f.updated_at
+      }))
+    });
+  }
+
+  if (path === "/api/subadmin/forms/attachment" && method === "GET") {
+    const url = new URL(req.url);
+    const formId = cleanStr(url.searchParams.get("formId") || url.searchParams.get("id"), 80);
+    if (!formId) return json({ error: "formId is required" }, 400);
+    const formRow = await db.prepare(
+      "SELECT id, subadmin_id, attachment_name, attachment_mime, attachment_size, attachment_data FROM subadmin_forms WHERE id=? AND subadmin_id=?"
+    ).bind(formId, subId).first();
+    if (!formRow || !formRow.attachment_data) {
+      return json({ error: "Attachment not found" }, 404);
+    }
+    const mime = formRow.attachment_mime || "application/octet-stream";
+    return json({
+      ok: true,
+      attachment: {
+        formId: formRow.id,
+        fileName: formRow.attachment_name || `attachment_${formRow.id}`,
+        mimeType: mime,
+        byteSize: Number(formRow.attachment_size || 0),
+        dataUrl: `data:${mime};base64,${formRow.attachment_data}`
+      }
+    });
+  }
+
+  if (path === "/api/subadmin/forms" && method === "POST") {
+    const contentType = (req.headers.get("Content-Type") || "").toLowerCase();
+    let formType = "GENERAL_FORM";
+    let subject = "";
+    let detailsText = "";
+    let detailsObj = {};
+    let attachmentName = "";
+    let attachmentMime = "";
+    let attachmentSize = 0;
+    let attachmentData = "";
+
+    if (contentType.includes("multipart/form-data")) {
+      const form = await req.formData();
+      formType = cleanStr(form.get("formType") || "GENERAL_FORM", 40).toUpperCase();
+      subject = cleanStr(form.get("subject") || "", 160);
+      detailsText = cleanStr(form.get("details") || form.get("detailsText") || "", 4000);
+      const rawDetailsJson = cleanStr(form.get("detailsJson") || "", 8000);
+      if (rawDetailsJson) detailsObj = parseJsonSafe(rawDetailsJson, {});
+      const file = form.get("attachment") || form.get("screenshot") || form.get("file");
+      if (file && typeof file.arrayBuffer === "function" && file.size > 0) {
+        const bytes = new Uint8Array(await file.arrayBuffer());
+        let attInfo;
+        try {
+          attInfo = sniffFormAttachment(bytes, file.type, file.name);
+        } catch (e) {
+          return json({ error: e.message || "Unsupported attachment file" }, 400);
+        }
+        attachmentName = cleanStr(file.name || "attachment", 160);
+        attachmentMime = attInfo.mimeType;
+        attachmentSize = attInfo.byteSize;
+        attachmentData = bytesToBase64(bytes);
+      }
+    } else {
+      const b = await req.json().catch(() => ({}));
+      formType = cleanStr(b.formType || "GENERAL_FORM", 40).toUpperCase();
+      subject = cleanStr(b.subject || "", 160);
+      detailsText = cleanStr(b.details || b.detailsText || "", 4000);
+      if (b.detailsJson && typeof b.detailsJson === "object") detailsObj = b.detailsJson;
+      const b64 = String(b.attachmentBase64 || b.screenshotBase64 || "").trim();
+      if (b64) {
+        let bytes;
+        try {
+          bytes = base64ToBytes(b64);
+        } catch {
+          return json({ error: "Invalid attachment base64 encoding." }, 400);
+        }
+        let attInfo;
+        try {
+          attInfo = sniffFormAttachment(bytes, b.attachmentMime || "", b.attachmentName || "");
+        } catch (e) {
+          return json({ error: e.message || "Unsupported attachment file" }, 400);
+        }
+        attachmentName = cleanStr(b.attachmentName || "attachment", 160);
+        attachmentMime = attInfo.mimeType;
+        attachmentSize = attInfo.byteSize;
+        attachmentData = bytesToBase64(bytes);
+      }
+    }
+
+    if (!ALLOWED_SUBADMIN_FORM_TYPES.has(formType)) {
+      formType = "GENERAL_FORM";
+    }
+    if (!subject || subject.length < 3) {
+      return json({ error: "Form subject/title must be at least 3 characters." }, 400);
+    }
+    if (!detailsText || detailsText.length < 3) {
+      return json({ error: "Please provide form details (at least 3 characters)." }, 400);
+    }
+
+    const now = new Date().toISOString();
+    const formId = "FORM-" + crypto.randomUUID().replace(/-/g, "").slice(0, 12).toUpperCase();
+    const initialHistory = [{
+      status: "PENDING",
+      actor: subCheck.username,
+      note: "Form submitted by sub-admin",
+      at: now
+    }];
+
+    await db.batch([
+      db.prepare(`
+        INSERT INTO subadmin_forms(
+          id, subadmin_id, form_type, subject, details_json, details_text,
+          attachment_name, attachment_mime, attachment_size, attachment_data,
+          status, admin_note, status_history_json, created_at, updated_at
+        ) VALUES(?,?,?,?,?,?,?,?,?,?,'PENDING','',?,?,?)
+      `).bind(
+        formId,
+        subId,
+        formType,
+        subject,
+        JSON.stringify(detailsObj || {}),
+        detailsText,
+        attachmentName,
+        attachmentMime,
+        attachmentSize,
+        attachmentData,
+        JSON.stringify(initialHistory),
+        now,
+        now
+      ),
+      writeAuditStmt(db, {
+        actor: subCheck.username,
+        module: "SUBADMIN_FORM",
+        action: "SUBMIT_FORM",
+        targetType: "SUBADMIN_FORM",
+        targetId: formId,
+        summary: `Sub-admin @${subCheck.username} submitted ${formType} form (${formId}): ${subject}`,
+        details: { subadminId: subId, formType, subject, hasAttachment: !!attachmentData },
+        createdAt: now
+      })
+    ]);
+
+    return json({
+      ok: true,
+      form: {
+        id: formId,
+        subadminId: subId,
+        username: subCheck.username,
+        formType,
+        subject,
+        details: detailsObj || {},
+        detailsText,
+        hasAttachment: !!attachmentData,
+        attachmentName,
+        attachmentMime,
+        attachmentSize,
+        status: "PENDING",
+        adminNote: "",
+        statusHistory: initialHistory,
+        createdAt: now,
+        updatedAt: now
+      }
     });
   }
 
@@ -817,20 +1083,42 @@ export async function handleAdminSubadminExtensions(req, env, db, path, json) {
     return await handleSubadminSignupApi(req, env, db, "/api/subadmin/application/pdf", json, { role: "admin" });
   }
 
-  if (path === "/api/admin/subadmins/applications/review" && method === "POST") {
-    const b = await req.json().catch(() => ({}));
-    const appId = cleanStr(b.applicationId, 80);
-    const action = cleanStr(b.action, 30).toUpperCase();
-    const reason = cleanStr(b.reason || b.rejectionReason, 300);
-
-    if (!appId || !["APPROVE", "REJECT"].includes(action)) {
-      return json({ error: "Valid applicationId and action (APPROVE, REJECT) required" }, 400);
-    }
-
+  async function reviewSubadminApplicationRecord({ appId, action, reason = "", adminNote = "" }) {
     const appRec = await db.prepare("SELECT * FROM subadmin_applications WHERE id=?").bind(appId).first();
-    if (!appRec) return json({ error: "Application not found" }, 404);
+    if (!appRec) return { status: 404, payload: { error: "Application not found" } };
 
     const now = new Date().toISOString();
+    const noteToSave = cleanStr(adminNote || reason, 300);
+
+    if (action === "ADD_NOTE" || action === "UNDER_REVIEW") {
+      await db.batch([
+        db.prepare(`
+          UPDATE subadmin_applications
+          SET admin_note=?, reviewed_by='MAIN', updated_at=?
+          WHERE id=?
+        `).bind(noteToSave, now, appId),
+        writeAuditStmt(db, {
+          actor: "MAIN",
+          module: "SUBADMIN_APP",
+          action,
+          targetType: "APPLICATION",
+          targetId: appId,
+          summary: `${action === "UNDER_REVIEW" ? "Marked application under review" : "Added admin note to application"} ${appId}${noteToSave ? " — " + noteToSave : ""}`,
+          details: { subadminId: appRec.subadmin_id, adminNote: noteToSave },
+          createdAt: now
+        })
+      ]);
+      return {
+        status: 200,
+        payload: {
+          ok: true,
+          applicationId: appId,
+          status: appRec.application_status,
+          adminNote: noteToSave
+        }
+      };
+    }
+
     const nextAppStatus = action === "APPROVE" ? "APPROVED" : "REJECTED";
     const nextAccountStatus = action === "APPROVE" ? "ACTIVE" : "REJECTED";
     const isActive = action === "APPROVE" ? 1 : 0;
@@ -838,9 +1126,10 @@ export async function handleAdminSubadminExtensions(req, env, db, path, json) {
     await db.batch([
       db.prepare(`
         UPDATE subadmin_applications
-        SET application_status=?, review_date=?, reviewed_by='MAIN', rejection_reason=?, updated_at=?
+        SET application_status=?, review_date=?, reviewed_by='MAIN', rejection_reason=?,
+            admin_note=CASE WHEN ?<>'' THEN ? ELSE admin_note END, updated_at=?
         WHERE id=?
-      `).bind(nextAppStatus, now, action === "REJECT" ? reason : "", now, appId),
+      `).bind(nextAppStatus, now, action === "REJECT" ? reason : "", noteToSave, noteToSave, now, appId),
       db.prepare(`
         UPDATE subadmins
         SET approval_status=?, account_status=?, active=?,
@@ -855,13 +1144,30 @@ export async function handleAdminSubadminExtensions(req, env, db, path, json) {
         action: nextAppStatus,
         targetType: "APPLICATION",
         targetId: appId,
-        summary: `${nextAppStatus} subadmin application ${appId}${reason ? " — " + reason : ""}`,
-        details: { subadminId: appRec.subadmin_id, reason },
+        summary: `${nextAppStatus} subadmin application ${appId}${noteToSave ? " — " + noteToSave : ""}`,
+        details: { subadminId: appRec.subadmin_id, reason: noteToSave },
         createdAt: now
       })
     ]);
 
-    return json({ ok: true, applicationId: appId, status: nextAppStatus, accountStatus: nextAccountStatus });
+    return {
+      status: 200,
+      payload: { ok: true, applicationId: appId, status: nextAppStatus, accountStatus: nextAccountStatus, adminNote: noteToSave }
+    };
+  }
+
+  if (path === "/api/admin/subadmins/applications/review" && method === "POST") {
+    const b = await req.json().catch(() => ({}));
+    const appId = cleanStr(b.applicationId, 80);
+    const action = cleanStr(b.action, 30).toUpperCase();
+    const reason = cleanStr(b.reason || b.rejectionReason || b.adminNote, 300);
+
+    if (!appId || !["APPROVE", "REJECT"].includes(action)) {
+      return json({ error: "Valid applicationId and action (APPROVE, REJECT) required" }, 400);
+    }
+
+    const res = await reviewSubadminApplicationRecord({ appId, action, reason, adminNote: reason });
+    return json(res.payload, res.status);
   }
 
   if (path === "/api/admin/subadmins/suspend" && method === "POST") {
@@ -967,36 +1273,49 @@ export async function handleAdminSubadminExtensions(req, env, db, path, json) {
     });
   }
 
-  if (path === "/api/admin/subadmins/balance-requests/review" && method === "POST") {
-    const b = await req.json().catch(() => ({}));
-    const requestId = cleanStr(b.requestId, 80);
-    const action = cleanStr(b.action, 30).toUpperCase();
-    const adminNote = cleanStr(b.adminNote || b.reason, 300);
-
-    if (!requestId || !["APPROVE", "REJECT", "UNDER_REVIEW"].includes(action)) {
-      return json({ error: "Valid requestId and action (APPROVE, REJECT, UNDER_REVIEW) required" }, 400);
-    }
-
+  async function reviewSubadminBalanceRequestRecord({ requestId, action, adminNote = "" }) {
     const reqRec = await db.prepare("SELECT * FROM subadmin_balance_requests WHERE id=?").bind(requestId).first();
-    if (!reqRec) return json({ error: "Balance request not found" }, 404);
+    if (!reqRec) return { status: 404, payload: { error: "Balance request not found" } };
+
+    const sub = await db.prepare("SELECT id, username, balance FROM subadmins WHERE id=?").bind(reqRec.subadmin_id).first();
+    if (!sub) return { status: 404, payload: { error: "Subadmin not found" } };
+
+    const now = new Date().toISOString();
+    const noteToSave = cleanStr(adminNote, 300);
+
+    if (action === "ADD_NOTE") {
+      await db.batch([
+        db.prepare(`
+          UPDATE subadmin_balance_requests
+          SET admin_note=?, updated_at=?
+          WHERE id=?
+        `).bind(noteToSave, now, requestId),
+        writeAuditStmt(db, {
+          actor: "MAIN",
+          module: "BALANCE_REQUEST",
+          action: "ADD_NOTE",
+          targetType: "BALANCE_REQUEST",
+          targetId: requestId,
+          summary: `Added admin note to balance request ${requestId} (${sub.username})`,
+          details: { subadminId: sub.id, adminNote: noteToSave },
+          createdAt: now
+        })
+      ]);
+      return { status: 200, payload: { ok: true, requestId, status: reqRec.status, adminNote: noteToSave } };
+    }
 
     const allowedStates = ["PENDING", "PENDING_REVIEW", "UNDER_REVIEW"];
     if (!allowedStates.includes(reqRec.status)) {
-      return json({ error: `Request already finalized (current status: ${reqRec.status})` }, 409);
+      return { status: 409, payload: { error: `Request already finalized (current status: ${reqRec.status})` } };
     }
-
-    const sub = await db.prepare("SELECT id, username, balance FROM subadmins WHERE id=?").bind(reqRec.subadmin_id).first();
-    if (!sub) return json({ error: "Subadmin not found" }, 404);
-
-    const now = new Date().toISOString();
 
     if (action === "UNDER_REVIEW") {
       const res = await db.batch([
         db.prepare(`
           UPDATE subadmin_balance_requests
-          SET status='UNDER_REVIEW', admin_note=?, updated_at=?
+          SET status='UNDER_REVIEW', admin_note=CASE WHEN ?<>'' THEN ? ELSE admin_note END, updated_at=?
           WHERE id=? AND status IN ('PENDING','PENDING_REVIEW','UNDER_REVIEW')
-        `).bind(adminNote, now, requestId),
+        `).bind(noteToSave, noteToSave, now, requestId),
         writeAuditStmt(db, {
           actor: "MAIN",
           module: "BALANCE_REQUEST",
@@ -1004,38 +1323,38 @@ export async function handleAdminSubadminExtensions(req, env, db, path, json) {
           targetType: "BALANCE_REQUEST",
           targetId: requestId,
           summary: `Marked balance request ${requestId} (${sub.username}, INR ${reqRec.amount}) as UNDER_REVIEW`,
-          details: { subadminId: sub.id, amount: reqRec.amount, adminNote },
+          details: { subadminId: sub.id, amount: reqRec.amount, adminNote: noteToSave },
           createdAt: now
         })
       ]);
       if (!(res[0]?.meta?.changes > 0)) {
-        return json({ error: "Request already finalized." }, 409);
+        return { status: 409, payload: { error: "Request already finalized." } };
       }
-      return json({ ok: true, requestId, status: "UNDER_REVIEW" });
+      return { status: 200, payload: { ok: true, requestId, status: "UNDER_REVIEW", adminNote: noteToSave || reqRec.admin_note } };
     }
 
     if (action === "REJECT") {
       const res = await db.batch([
         db.prepare(`
           UPDATE subadmin_balance_requests
-          SET status='REJECTED', admin_note=?, updated_at=?
+          SET status='REJECTED', admin_note=CASE WHEN ?<>'' THEN ? ELSE admin_note END, updated_at=?
           WHERE id=? AND status IN ('PENDING','PENDING_REVIEW','UNDER_REVIEW')
-        `).bind(adminNote, now, requestId),
+        `).bind(noteToSave, noteToSave, now, requestId),
         writeAuditStmt(db, {
           actor: "MAIN",
           module: "BALANCE_REQUEST",
           action: "REJECT",
           targetType: "BALANCE_REQUEST",
           targetId: requestId,
-          summary: `Rejected balance request ${requestId} (${sub.username}, INR ${reqRec.amount})${adminNote ? " — " + adminNote : ""}`,
-          details: { subadminId: sub.id, amount: reqRec.amount, adminNote },
+          summary: `Rejected balance request ${requestId} (${sub.username}, INR ${reqRec.amount})${noteToSave ? " — " + noteToSave : ""}`,
+          details: { subadminId: sub.id, amount: reqRec.amount, adminNote: noteToSave },
           createdAt: now
         })
       ]);
       if (!(res[0]?.meta?.changes > 0)) {
-        return json({ error: "Request already finalized." }, 409);
+        return { status: 409, payload: { error: "Request already finalized." } };
       }
-      return json({ ok: true, requestId, status: "REJECTED" });
+      return { status: 200, payload: { ok: true, requestId, status: "REJECTED", adminNote: noteToSave || reqRec.admin_note } };
     }
 
     // APPROVE -> atomic guard prevents double approval / race-condition double credit
@@ -1046,9 +1365,9 @@ export async function handleAdminSubadminExtensions(req, env, db, path, json) {
     const results = await db.batch([
       db.prepare(`
         UPDATE subadmin_balance_requests
-        SET status='APPROVED', admin_note=?, approved_by='MAIN', approved_at=?, updated_at=?
+        SET status='APPROVED', admin_note=CASE WHEN ?<>'' THEN ? ELSE admin_note END, approved_by='MAIN', approved_at=?, updated_at=?
         WHERE id=? AND status IN ('PENDING','PENDING_REVIEW','UNDER_REVIEW')
-      `).bind(adminNote, now, now, requestId),
+      `).bind(noteToSave, noteToSave, now, now, requestId),
       db.prepare(`
         UPDATE subadmins
         SET balance=balance+?, updated_at=?
@@ -1065,7 +1384,7 @@ export async function handleAdminSubadminExtensions(req, env, db, path, json) {
         crypto.randomUUID(),
         sub.id,
         creditAmount,
-        `Balance request approved (${requestId})${reqRec.utr_ref ? " UTR: " + reqRec.utr_ref : ""}${adminNote ? " — " + adminNote : ""}`,
+        `Balance request approved (${requestId})${reqRec.utr_ref ? " UTR: " + reqRec.utr_ref : ""}${noteToSave ? " — " + noteToSave : ""}`,
         requestId,
         sub.username || "",
         balanceBefore,
@@ -1085,18 +1404,36 @@ export async function handleAdminSubadminExtensions(req, env, db, path, json) {
     ]);
 
     if (!(results[0]?.meta?.changes > 0)) {
-      return json({ error: "Balance request was already approved or rejected (duplicate approval blocked)." }, 409);
+      return { status: 409, payload: { error: "Balance request was already approved or rejected (duplicate approval blocked)." } };
     }
 
     const updatedSub = await db.prepare("SELECT balance FROM subadmins WHERE id=?").bind(sub.id).first();
 
-    return json({
-      ok: true,
-      requestId,
-      status: "APPROVED",
-      creditedAmount: creditAmount,
-      newBalance: Number(updatedSub?.balance ?? balanceAfter)
-    });
+    return {
+      status: 200,
+      payload: {
+        ok: true,
+        requestId,
+        status: "APPROVED",
+        creditedAmount: creditAmount,
+        newBalance: Number(updatedSub?.balance ?? balanceAfter),
+        adminNote: noteToSave || reqRec.admin_note
+      }
+    };
+  }
+
+  if (path === "/api/admin/subadmins/balance-requests/review" && method === "POST") {
+    const b = await req.json().catch(() => ({}));
+    const requestId = cleanStr(b.requestId, 80);
+    const action = cleanStr(b.action, 30).toUpperCase();
+    const adminNote = cleanStr(b.adminNote || b.reason, 300);
+
+    if (!requestId || !["APPROVE", "REJECT", "UNDER_REVIEW"].includes(action)) {
+      return json({ error: "Valid requestId and action (APPROVE, REJECT, UNDER_REVIEW) required" }, 400);
+    }
+
+    const res = await reviewSubadminBalanceRequestRecord({ requestId, action, adminNote });
+    return json(res.payload, res.status);
   }
 
   if (path === "/api/admin/subadmins/keys" && method === "GET") {
@@ -1168,7 +1505,8 @@ export async function handleAdminSubadminExtensions(req, env, db, path, json) {
     const b = await req.json().catch(() => ({}));
     const serverDomain = cleanStr(b.serverDomain, 300).replace(/\/+$/, "");
     const buyPageUrl = cleanStr(b.buyPageUrl || serverDomain, 300);
-    const ownerUpiId = cleanStr(b.ownerUpiId || OWNER_UPI_ID, 120);
+    const hasExplicitUpi = typeof b.ownerUpiId === "string" && b.ownerUpiId.trim().length > 0;
+    const ownerUpiId = hasExplicitUpi ? cleanStr(b.ownerUpiId, 120) : "";
 
     if (!/^https:\/\/[a-z0-9.-]+(:\d+)?(\/.*)?$/i.test(serverDomain)) {
       return json({ error: "Server Domain must be a valid https:// URL (e.g. https://ultra-loader.ultraloader.workers.dev)" }, 400);
@@ -1176,12 +1514,12 @@ export async function handleAdminSubadminExtensions(req, env, db, path, json) {
     if (!/^https:\/\/[a-z0-9.-]+(:\d+)?(\/.*)?$/i.test(buyPageUrl)) {
       return json({ error: "Buy Activation Key URL must be a valid https:// URL" }, 400);
     }
-    if (!/^[a-zA-Z0-9._-]+@[a-zA-Z0-9.-]+$/.test(ownerUpiId)) {
+    if (hasExplicitUpi && !/^[a-zA-Z0-9._-]+@[a-zA-Z0-9.-]+$/.test(ownerUpiId)) {
       return json({ error: "Owner UPI ID must look like name@bank (e.g. 8116598478-2@ybl)" }, 400);
     }
 
     const now = new Date().toISOString();
-    await db.batch([
+    const stmts = [
       db.prepare(`
         INSERT INTO ul_settings(setting_key, setting_value) VALUES('server_domain', ?)
         ON CONFLICT(setting_key) DO UPDATE SET setting_value=excluded.setting_value
@@ -1190,22 +1528,429 @@ export async function handleAdminSubadminExtensions(req, env, db, path, json) {
         INSERT INTO ul_settings(setting_key, setting_value) VALUES('buy_page_url', ?)
         ON CONFLICT(setting_key) DO UPDATE SET setting_value=excluded.setting_value
       `).bind(buyPageUrl),
-      db.prepare(`
-        INSERT INTO ul_settings(setting_key, setting_value) VALUES('owner_upi_id', ?)
-        ON CONFLICT(setting_key) DO UPDATE SET setting_value=excluded.setting_value
-      `).bind(ownerUpiId),
       writeAuditStmt(db, {
         actor: "MAIN",
         module: "SETTINGS",
         action: "UPDATE_SERVER_DOMAIN",
         targetType: "SETTING",
         targetId: "server_domain",
-        summary: `Updated server domain (${serverDomain}) and UPI ID (${ownerUpiId})`,
-        details: { serverDomain, buyPageUrl, ownerUpiId },
+        summary: hasExplicitUpi
+          ? `Updated server domain (${serverDomain}) and UPI ID (${ownerUpiId})`
+          : `Updated server domain (${serverDomain})`,
+        details: hasExplicitUpi ? { serverDomain, buyPageUrl, ownerUpiId } : { serverDomain, buyPageUrl },
+        createdAt: now
+      })
+    ];
+    if (hasExplicitUpi) {
+      stmts.push(
+        db.prepare(`
+          INSERT INTO ul_settings(setting_key, setting_value) VALUES('owner_upi_id', ?)
+          ON CONFLICT(setting_key) DO UPDATE SET setting_value=excluded.setting_value
+        `).bind(ownerUpiId)
+      );
+    }
+    await db.batch(stmts);
+    const activeUpiId = await getSetting(db, "owner_upi_id", OWNER_UPI_ID);
+    return json({ ok: true, serverDomain, buyPageUrl, ownerUpiId: activeUpiId });
+  }
+
+  async function collectUnifiedSubadminForms({ subadminIdFilter = "", statusFilter = "ALL", formTypeFilter = "ALL", q = "" } = {}) {
+    const subFilterClause = subadminIdFilter ? " WHERE t.subadmin_id = ?" : "";
+    const subBind = subadminIdFilter ? [subadminIdFilter] : [];
+
+    const [formsRes, appsRes, balRes] = await Promise.all([
+      db.prepare(`
+        SELECT t.id, t.subadmin_id, t.form_type, t.subject, t.details_json, t.details_text,
+               t.attachment_name, t.attachment_mime, t.attachment_size,
+               CASE WHEN t.attachment_data<>'' THEN 1 ELSE 0 END AS has_attachment,
+               t.status, t.admin_note, t.status_history_json, t.reviewed_by, t.reviewed_at,
+               t.created_at, t.updated_at,
+               s.username, s.first_name, s.last_name
+        FROM subadmin_forms t
+        JOIN subadmins s ON s.id = t.subadmin_id
+        ${subFilterClause}
+        ORDER BY t.created_at DESC LIMIT 300
+      `).bind(...subBind).all(),
+      db.prepare(`
+        SELECT t.id, t.subadmin_id, t.application_status, t.registration_date, t.review_date,
+               t.reviewed_by, t.rejection_reason, COALESCE(t.admin_note,'') AS admin_note,
+               t.created_at, t.updated_at,
+               s.username, s.first_name, s.last_name, s.mobile_country_code, s.mobile_number,
+               s.whatsapp_country_code, s.whatsapp_number, s.date_of_birth, s.country, s.location,
+               s.mobile_verification_status, s.whatsapp_verification_status, s.applicant_submission_status
+        FROM subadmin_applications t
+        JOIN subadmins s ON s.id = t.subadmin_id
+        ${subFilterClause}
+        ORDER BY t.created_at DESC LIMIT 300
+      `).bind(...subBind).all(),
+      db.prepare(`
+        SELECT t.id, t.subadmin_id, t.amount, t.payment_method, t.recipient_upi, t.screenshot_id,
+               t.utr_ref, t.status, t.duplicate_screenshot_warning, t.duplicate_screenshot_refs,
+               t.admin_note, t.approved_by, t.approved_at, t.created_at, t.updated_at,
+               s.username, s.first_name, s.last_name
+        FROM subadmin_balance_requests t
+        JOIN subadmins s ON s.id = t.subadmin_id
+        ${subFilterClause}
+        ORDER BY t.created_at DESC LIMIT 300
+      `).bind(...subBind).all()
+    ]);
+
+    const normalized = [];
+
+    for (const r of (formsRes.results || [])) {
+      const fullName = `${r.first_name || ""} ${r.last_name || ""}`.trim();
+      normalized.push({
+        id: r.id,
+        sourceType: "FORM",
+        subadminId: r.subadmin_id,
+        username: r.username,
+        fullName,
+        formType: r.form_type || "GENERAL_FORM",
+        subject: r.subject || "Sub Admin Form",
+        submittedAt: r.created_at,
+        updatedAt: r.updated_at,
+        detailsSummary: r.details_text || "",
+        details: parseJsonSafe(r.details_json, {}),
+        hasAttachment: Number(r.has_attachment) === 1,
+        attachmentType: r.attachment_mime && r.attachment_mime.startsWith("image/") ? "SCREENSHOT" : (Number(r.has_attachment) === 1 ? "DOCUMENT" : "NONE"),
+        attachmentName: r.attachment_name || "",
+        attachmentMime: r.attachment_mime || "",
+        attachmentSize: Number(r.attachment_size || 0),
+        attachmentId: r.id,
+        status: r.status || "PENDING",
+        adminNote: r.admin_note || "",
+        reviewedBy: r.reviewed_by || "",
+        reviewedAt: r.reviewed_at || "",
+        statusHistory: parseJsonSafe(r.status_history_json, [{ status: r.status || "PENDING", actor: r.username, note: "Submitted", at: r.created_at }])
+      });
+    }
+
+    for (const a of (appsRes.results || [])) {
+      const fullName = `${a.first_name || ""} ${a.last_name || ""}`.trim();
+      const timeline = [{ status: "PENDING", actor: a.username, note: "Registration application submitted", at: a.registration_date || a.created_at }];
+      if (a.applicant_submission_status === "CONFIRMED") {
+        timeline.push({ status: "APPLICANT_CONFIRMED", actor: a.username, note: "Applicant confirmed WhatsApp PDF submission", at: a.updated_at });
+      }
+      if (a.review_date) {
+        timeline.push({ status: a.application_status, actor: a.reviewed_by || "MAIN", note: a.admin_note || a.rejection_reason || `Application ${a.application_status}`, at: a.review_date });
+      }
+      normalized.push({
+        id: a.id,
+        sourceType: "APPLICATION",
+        subadminId: a.subadmin_id,
+        username: a.username,
+        fullName,
+        formType: "REGISTRATION_FORM",
+        subject: `Sub Admin Registration (${fullName || a.username})`,
+        submittedAt: a.registration_date || a.created_at,
+        updatedAt: a.updated_at,
+        detailsSummary: `Name: ${fullName || a.username} | Mobile: ${(a.mobile_country_code || "") + " " + (a.mobile_number || "")} [${a.mobile_verification_status}] | WhatsApp: ${(a.whatsapp_country_code || "") + " " + (a.whatsapp_number || "")} [${a.whatsapp_verification_status}] | Country: ${a.country || "-"}`,
+        details: {
+          firstName: a.first_name,
+          lastName: a.last_name,
+          dateOfBirth: a.date_of_birth,
+          country: a.country,
+          location: a.location,
+          mobile: `${a.mobile_country_code || ""} ${a.mobile_number || ""}`.trim(),
+          whatsapp: `${a.whatsapp_country_code || ""} ${a.whatsapp_number || ""}`.trim()
+        },
+        hasAttachment: true,
+        attachmentType: "PDF",
+        attachmentName: `UltraLoader_SubAdmin_Application_${a.id}.pdf`,
+        attachmentMime: "application/pdf",
+        attachmentSize: 0,
+        attachmentId: a.id,
+        status: a.application_status || "PENDING",
+        adminNote: a.admin_note || a.rejection_reason || "",
+        reviewedBy: a.reviewed_by || "",
+        reviewedAt: a.review_date || "",
+        statusHistory: timeline
+      });
+    }
+
+    for (const b of (balRes.results || [])) {
+      const fullName = `${b.first_name || ""} ${b.last_name || ""}`.trim();
+      const timeline = [{ status: "PENDING", actor: b.username, note: `Requested ₹${b.amount} via ${b.payment_method}`, at: b.created_at }];
+      if (b.status === "UNDER_REVIEW") {
+        timeline.push({ status: "UNDER_REVIEW", actor: "MAIN", note: b.admin_note || "Marked under review", at: b.updated_at });
+      } else if (b.status === "APPROVED" || b.status === "REJECTED") {
+        timeline.push({ status: b.status, actor: b.approved_by || "MAIN", note: b.admin_note || `Request ${b.status}`, at: b.approved_at || b.updated_at });
+      }
+      normalized.push({
+        id: b.id,
+        sourceType: "BALANCE_REQUEST",
+        subadminId: b.subadmin_id,
+        username: b.username,
+        fullName,
+        formType: "BALANCE_REQUEST_FORM",
+        subject: `Wallet Top-up ₹${Number(b.amount || 0)} (${b.payment_method})`,
+        submittedAt: b.created_at,
+        updatedAt: b.updated_at,
+        detailsSummary: `Amount: ₹${Number(b.amount || 0)} | Method: ${b.payment_method} | UTR: ${b.utr_ref || "None"} | Receiver UPI: ${b.recipient_upi}${Number(b.duplicate_screenshot_warning) === 1 ? " | [DUPLICATE SCREENSHOT WARNING]" : ""}`,
+        details: {
+          amount: Number(b.amount || 0),
+          paymentMethod: b.payment_method,
+          recipientUpi: b.recipient_upi,
+          utrRef: b.utr_ref || "",
+          duplicateScreenshotWarning: Number(b.duplicate_screenshot_warning) === 1,
+          duplicateScreenshotRefs: String(b.duplicate_screenshot_refs || "").split(",").map(x => x.trim()).filter(Boolean)
+        },
+        hasAttachment: !!b.screenshot_id,
+        attachmentType: b.screenshot_id ? "SCREENSHOT" : "NONE",
+        attachmentName: b.screenshot_id ? `${b.id}_screenshot` : "",
+        attachmentMime: "image/png",
+        attachmentSize: 0,
+        attachmentId: b.screenshot_id || "",
+        status: b.status || "PENDING",
+        adminNote: b.admin_note || "",
+        reviewedBy: b.approved_by || "",
+        reviewedAt: b.approved_at || "",
+        statusHistory: timeline
+      });
+    }
+
+    normalized.sort((x, y) => String(y.submittedAt || "").localeCompare(String(x.submittedAt || "")));
+
+    const summary = {
+      total: normalized.length,
+      pending: normalized.filter((x) => ["PENDING", "PENDING_REVIEW", "APPLICANT_CONFIRMED"].includes(x.status)).length,
+      underReview: normalized.filter((x) => x.status === "UNDER_REVIEW").length,
+      approved: normalized.filter((x) => x.status === "APPROVED").length,
+      rejected: normalized.filter((x) => x.status === "REJECTED").length
+    };
+
+    const qLower = cleanStr(q, 100).toLowerCase();
+    const filtered = normalized.filter((item) => {
+      if (formTypeFilter && formTypeFilter !== "ALL" && item.formType !== formTypeFilter) return false;
+      if (statusFilter && statusFilter !== "ALL") {
+        if (statusFilter === "PENDING") {
+          if (!["PENDING", "PENDING_REVIEW", "APPLICANT_CONFIRMED"].includes(item.status)) return false;
+        } else if (item.status !== statusFilter) {
+          return false;
+        }
+      }
+      if (qLower) {
+        const hay = `${item.id} ${item.subadminId} ${item.username} ${item.fullName} ${item.formType} ${item.subject} ${item.detailsSummary} ${item.adminNote}`.toLowerCase();
+        if (!hay.includes(qLower)) return false;
+      }
+      return true;
+    });
+
+    return { forms: filtered, summary };
+  }
+
+  if (path === "/api/admin/subadmins/forms" && method === "GET") {
+    const url = new URL(req.url);
+    const statusFilter = cleanStr(url.searchParams.get("status") || "ALL", 30).toUpperCase();
+    const formTypeFilter = cleanStr(url.searchParams.get("formType") || "ALL", 40).toUpperCase();
+    const subadminIdFilter = cleanStr(url.searchParams.get("subadminId"), 80);
+    const q = cleanStr(url.searchParams.get("q"), 100);
+    const result = await collectUnifiedSubadminForms({ subadminIdFilter, statusFilter, formTypeFilter, q });
+    return json({ ok: true, forms: result.forms, summary: result.summary });
+  }
+
+  if (path === "/api/admin/subadmins/forms/detail" && method === "GET") {
+    const url = new URL(req.url);
+    const id = cleanStr(url.searchParams.get("id"), 80);
+    const sourceType = cleanStr(url.searchParams.get("sourceType"), 30).toUpperCase();
+    if (!id) return json({ error: "Form request ID required" }, 400);
+
+    const allRes = await collectUnifiedSubadminForms({});
+    const current = allRes.forms.find((x) => x.id === id && (!sourceType || x.sourceType === sourceType));
+    if (!current) return json({ error: "Sub Admin form request not found" }, 404);
+
+    const previousRequests = allRes.forms.filter((x) => x.subadminId === current.subadminId && x.id !== current.id).slice(0, 50);
+    return json({
+      ok: true,
+      form: current,
+      previousRequests
+    });
+  }
+
+  if (path === "/api/admin/subadmins/forms/attachment" && method === "GET") {
+    const url = new URL(req.url);
+    const id = cleanStr(url.searchParams.get("id"), 80);
+    const sourceType = cleanStr(url.searchParams.get("sourceType") || "FORM", 30).toUpperCase();
+    if (!id) return json({ error: "Form request ID required" }, 400);
+
+    if (sourceType === "BALANCE_REQUEST") {
+      const shot = await db.prepare("SELECT * FROM payment_screenshots WHERE order_id=?").bind(id).first();
+      if (!shot) return json({ error: "Screenshot not found" }, 404);
+      return json({
+        ok: true,
+        attachment: {
+          id: shot.id,
+          requestId: shot.order_id,
+          fileName: `${id}_screenshot`,
+          mimeType: shot.mime_type,
+          byteSize: Number(shot.byte_size || 0),
+          width: Number(shot.width || 0),
+          height: Number(shot.height || 0),
+          dataUrl: `data:${shot.mime_type};base64,${shot.image_data}`
+        }
+      });
+    }
+
+    const formRow = await db.prepare(
+      "SELECT id, attachment_name, attachment_mime, attachment_size, attachment_data FROM subadmin_forms WHERE id=?"
+    ).bind(id).first();
+    if (!formRow || !formRow.attachment_data) {
+      return json({ error: "Attachment not found" }, 404);
+    }
+    const mime = formRow.attachment_mime || "application/octet-stream";
+    return json({
+      ok: true,
+      attachment: {
+        id: formRow.id,
+        requestId: formRow.id,
+        fileName: formRow.attachment_name || `attachment_${formRow.id}`,
+        mimeType: mime,
+        byteSize: Number(formRow.attachment_size || 0),
+        dataUrl: `data:${mime};base64,${formRow.attachment_data}`
+      }
+    });
+  }
+
+  if (path === "/api/admin/subadmins/forms/review" && method === "POST") {
+    const b = await req.json().catch(() => ({}));
+    const id = cleanStr(b.id || b.formId || b.requestId, 80);
+    let sourceType = cleanStr(b.sourceType, 30).toUpperCase();
+    const action = cleanStr(b.action, 30).toUpperCase();
+    const adminNote = cleanStr(b.adminNote || b.note || b.reason, 400);
+
+    if (!id || !["APPROVE", "REJECT", "UNDER_REVIEW", "ADD_NOTE"].includes(action)) {
+      return json({ error: "Valid form id and action (APPROVE, REJECT, UNDER_REVIEW, ADD_NOTE) required" }, 400);
+    }
+    if (action === "ADD_NOTE" && !adminNote) {
+      return json({ error: "Enter an admin note before saving." }, 400);
+    }
+
+    if (!sourceType) {
+      if (id.startsWith("BALREQ-")) sourceType = "BALANCE_REQUEST";
+      else if (id.startsWith("SUBAPP-") || id.startsWith("APP-")) sourceType = "APPLICATION";
+      else {
+        const fRow = await db.prepare("SELECT id FROM subadmin_forms WHERE id=?").bind(id).first();
+        if (fRow) sourceType = "FORM";
+        else {
+          const aRow = await db.prepare("SELECT id FROM subadmin_applications WHERE id=?").bind(id).first();
+          if (aRow) sourceType = "APPLICATION";
+          else {
+            const bRow = await db.prepare("SELECT id FROM subadmin_balance_requests WHERE id=?").bind(id).first();
+            if (bRow) sourceType = "BALANCE_REQUEST";
+          }
+        }
+      }
+    }
+
+    if (sourceType === "APPLICATION") {
+      const res = await reviewSubadminApplicationRecord({ appId: id, action, reason: adminNote, adminNote });
+      return json({ ...res.payload, sourceType: "APPLICATION", id }, res.status);
+    }
+
+    if (sourceType === "BALANCE_REQUEST") {
+      const res = await reviewSubadminBalanceRequestRecord({ requestId: id, action, adminNote });
+      return json({ ...res.payload, sourceType: "BALANCE_REQUEST", id }, res.status);
+    }
+
+    const formRow = await db.prepare(`
+      SELECT f.*, s.username FROM subadmin_forms f JOIN subadmins s ON s.id = f.subadmin_id WHERE f.id=?
+    `).bind(id).first();
+    if (!formRow) return json({ error: "Form request not found" }, 404);
+
+    const now = new Date().toISOString();
+    const history = parseJsonSafe(formRow.status_history_json, []);
+    let nextStatus = formRow.status;
+
+    if (action === "ADD_NOTE") {
+      history.push({ status: formRow.status, actor: "MAIN", note: `Admin Note: ${adminNote}`, at: now });
+      await db.batch([
+        db.prepare("UPDATE subadmin_forms SET admin_note=?, status_history_json=?, updated_at=? WHERE id=?")
+          .bind(adminNote, JSON.stringify(history), now, id),
+        writeAuditStmt(db, {
+          actor: "MAIN",
+          module: "SUBADMIN_FORM",
+          action: "ADD_NOTE",
+          targetType: "SUBADMIN_FORM",
+          targetId: id,
+          summary: `Added admin note on form ${id} (@${formRow.username})`,
+          details: { subadminId: formRow.subadmin_id, formType: formRow.form_type, adminNote },
+          createdAt: now
+        })
+      ]);
+      return json({ ok: true, id, sourceType: "FORM", status: formRow.status, adminNote, statusHistory: history });
+    }
+
+    if (action === "UNDER_REVIEW") {
+      if (!["PENDING", "UNDER_REVIEW"].includes(formRow.status)) {
+        return json({ error: `Form request already finalized (${formRow.status})` }, 409);
+      }
+      nextStatus = "UNDER_REVIEW";
+      history.push({ status: nextStatus, actor: "MAIN", note: adminNote || "Marked under review by Main Admin", at: now });
+      await db.batch([
+        db.prepare(`
+          UPDATE subadmin_forms
+          SET status='UNDER_REVIEW', admin_note=CASE WHEN ?<>'' THEN ? ELSE admin_note END,
+              status_history_json=?, reviewed_by='MAIN', updated_at=?
+          WHERE id=? AND status IN ('PENDING','UNDER_REVIEW')
+        `).bind(adminNote, adminNote, JSON.stringify(history), now, id),
+        writeAuditStmt(db, {
+          actor: "MAIN",
+          module: "SUBADMIN_FORM",
+          action: "UNDER_REVIEW",
+          targetType: "SUBADMIN_FORM",
+          targetId: id,
+          summary: `Marked form ${id} (@${formRow.username}, ${formRow.form_type}) as UNDER_REVIEW`,
+          details: { subadminId: formRow.subadmin_id, formType: formRow.form_type, adminNote },
+          createdAt: now
+        })
+      ]);
+      return json({ ok: true, id, sourceType: "FORM", status: nextStatus, adminNote: adminNote || formRow.admin_note, statusHistory: history });
+    }
+
+    if (!["PENDING", "UNDER_REVIEW"].includes(formRow.status)) {
+      return json({ error: `Form request already finalized (current status: ${formRow.status})` }, 409);
+    }
+
+    nextStatus = action === "APPROVE" ? "APPROVED" : "REJECTED";
+    history.push({
+      status: nextStatus,
+      actor: "MAIN",
+      note: adminNote || `${nextStatus === "APPROVED" ? "Approved" : "Rejected"} by Main Admin`,
+      at: now
+    });
+
+    const batchRes = await db.batch([
+      db.prepare(`
+        UPDATE subadmin_forms
+        SET status=?, admin_note=CASE WHEN ?<>'' THEN ? ELSE admin_note END,
+            status_history_json=?, reviewed_by='MAIN', reviewed_at=?, updated_at=?
+        WHERE id=? AND status IN ('PENDING','UNDER_REVIEW')
+      `).bind(nextStatus, adminNote, adminNote, JSON.stringify(history), now, now, id),
+      writeAuditStmt(db, {
+        actor: "MAIN",
+        module: "SUBADMIN_FORM",
+        action: nextStatus,
+        targetType: "SUBADMIN_FORM",
+        targetId: id,
+        summary: `${nextStatus} sub-admin form ${id} (@${formRow.username}, ${formRow.form_type})${adminNote ? " — " + adminNote : ""}`,
+        details: { subadminId: formRow.subadmin_id, formType: formRow.form_type, adminNote },
         createdAt: now
       })
     ]);
-    return json({ ok: true, serverDomain, buyPageUrl, ownerUpiId });
+
+    if (!(batchRes[0]?.meta?.changes > 0)) {
+      return json({ error: "Form request was already finalized." }, 409);
+    }
+
+    return json({
+      ok: true,
+      id,
+      sourceType: "FORM",
+      status: nextStatus,
+      adminNote: adminNote || formRow.admin_note,
+      reviewedAt: now,
+      statusHistory: history
+    });
   }
 
   if (path === "/api/admin/subadmins/login-history" && method === "GET") {

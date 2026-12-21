@@ -306,6 +306,41 @@ button:disabled{opacity:.55;cursor:not-allowed}
   </div>
 
   <div class="panel">
+    <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
+      <h3 style="margin:0">Sub Admin Forms &amp; Requests</h3>
+      <button type="button" class="secondary" onclick="loadSubSubmittedForms()">Refresh Forms</button>
+    </div>
+    <p class="muted" style="margin:4px 0 8px">Submit verification, pricing, limit, profile, or support forms to Main Admin and track approval status and admin notes.</p>
+    <div class="grid">
+      <div>
+        <label>Form Type</label>
+        <select id="subFormType">
+          <option value="SUPPORT_REQUEST">Support Request</option>
+          <option value="KYC_VERIFICATION">KYC / Identity Verification</option>
+          <option value="PROFILE_UPDATE">Profile Update</option>
+          <option value="CUSTOM_PRICING">Custom Pricing Request</option>
+          <option value="KEY_LIMIT_INCREASE">Key / Device Limit Increase</option>
+          <option value="PAYMENT_DISPUTE">Payment / UTR Dispute</option>
+          <option value="GENERAL_FORM">General Form</option>
+        </select>
+      </div>
+      <div>
+        <label>Subject / Title *</label>
+        <input id="subFormSubject" maxlength="160" placeholder="Short summary of your request">
+      </div>
+    </div>
+    <label>Submitted Form Details *</label>
+    <textarea id="subFormDetails" rows="3" maxlength="4000" placeholder="Provide complete request details..."></textarea>
+    <label>Attach Document or Screenshot (Optional — JPG, PNG, WebP, PDF, TXT, max 1.5 MB)</label>
+    <input id="subFormFile" type="file" accept=".jpg,.jpeg,.png,.webp,.pdf,.txt,image/jpeg,image/png,image/webp,application/pdf,text/plain">
+    <button id="subFormSubmitBtn" type="button" class="green" onclick="submitSubForm()">Submit Form Request</button>
+    <p id="subFormMsg" class="msg"></p>
+    <h4 style="margin:12px 0 6px">My Submitted Forms &amp; Approval Status</h4>
+    <div id="subFormsSummary" class="muted" style="margin-bottom:6px"></div>
+    <div id="subSubmittedFormsList" class="vlist"><div class="item muted">No forms submitted yet.</div></div>
+  </div>
+
+  <div class="panel">
     <h3>Generate New Activation Key</h3>
     <label>Validity Mode</label>
     <select id="smode" onchange="toggleSubMode()">
@@ -605,6 +640,7 @@ function stopPubTimers(){
 
 function openPublicBuy(){
   $("publicBuy").classList.remove("hidden");
+  ensurePublicConfig();
   loadPublicPackages();
   $("publicBuy").scrollIntoView({ behavior: "smooth", block: "start" });
 }
@@ -645,6 +681,11 @@ async function loadPublicPackages(){
     const r = await fetch("/api/packages", { cache: "no-store" });
     const d = await r.json();
     if(!r.ok || !d.ok) throw Error(d.error || "Could not load packages");
+    if(d.upiId){
+      signupCfg.upiId = d.upiId;
+      const lbl = $("pubUpiIdLabel");
+      if(lbl) lbl.textContent = d.upiId;
+    }
     pubPackages = (d.packages || []).filter(function(p){ return p.active !== false; });
     renderPubPackages();
   }catch(e){
@@ -941,9 +982,10 @@ const PAGE_META = {
   pkg_history: ["Package Management", "Package History"],
   pay_requests: ["Payment Management", "Payment Requests"],
   pay_tx: ["Payment Management", "View Transactions"],
-  pay_ai: ["Payment Management", "AI Screenshot Verification"],
+  pay_ai: ["Payment Management", "Payment Verification"],
   pay_history: ["Payment Management", "Payment History"],
   pay_rejected: ["Payment Management", "Rejected Payments"],
+  pay_settings: ["Payment Management", "Payment Settings (UPI ID)"],
   app_ultraloader: ["Application Management", "ULTRA LOADER"],
   app_vpnapp: ["Application Management", "VPN APP"],
   app_upload: ["Application Management", "Add / Upload Files (+)"],
@@ -953,6 +995,7 @@ const PAGE_META = {
   usr_customers: ["Customer & Device Management", "All Customers"],
   usr_devices: ["Customer & Device Management", "Device Management"],
   usr_subadmins: ["Sub Admin Management", "Sub Admin Management"],
+  usr_subadmin_forms: ["Sub Admin Management", "Sub Admin Forms"],
   sys_flash: ["Flash Message Management", "Flash Pop-up Notice Manager"],
   sys_updates: ["App Update Management", "In-App OTA Update Configuration"],
   sys_logs: ["Activity Logs & Deleted Records", "Admin Activity Logs"],
@@ -977,11 +1020,16 @@ const MODULE_TABS = {
     ["pkg_history", "Package History"]
   ],
   payments: [
+    ["pay_settings", "Payment Settings (UPI ID)"],
     ["pay_requests", "Payment Requests"],
+    ["pay_ai", "Payment Verification"],
     ["pay_tx", "Transactions"],
-    ["pay_ai", "AI Verification"],
     ["pay_history", "Payment History"],
     ["pay_rejected", "Rejected Payments"]
+  ],
+  subadmins: [
+    ["usr_subadmins", "Sub Admin Management"],
+    ["usr_subadmin_forms", "Sub Admin Forms"]
   ],
   apps: [
     ["app_ultraloader", "ULTRA LOADER"],
@@ -1215,11 +1263,13 @@ async function renderAdminPage(){
     if(currentAdminPage === "pkg_create") return await renderPackageCreatePage(target);
     if(currentAdminPage === "pkg_list" || currentAdminPage === "pkg_edit") return await renderPackagesPage(target, currentAdminPage === "pkg_edit");
     if(currentAdminPage === "pkg_history") return await renderPackageHistoryPage(target);
+    if(currentAdminPage === "pay_settings") return await renderPaymentSettingsPage(target);
     if(["pay_requests","pay_tx","pay_ai","pay_history","pay_rejected"].indexOf(currentAdminPage) >= 0) return await renderPaymentsPage(target);
     if(["app_ultraloader","app_vpnapp","app_upload","app_published","app_history","app_downloads"].indexOf(currentAdminPage) >= 0) return await renderAppsPage(target);
     if(currentAdminPage === "usr_customers") return await renderCustomersPage(target);
     if(currentAdminPage === "usr_devices") return await renderDevicesPage(target);
     if(currentAdminPage === "usr_subadmins") return await renderSubadminsPage(target);
+    if(currentAdminPage === "usr_subadmin_forms") return await renderSubadminFormsPage(target);
     if(currentAdminPage === "sys_flash") return await renderFlashPage(target);
     if(currentAdminPage === "sys_updates") return await renderUpdatesPage(target);
     if(currentAdminPage === "sys_logs") return await renderLogsPage(target, "Admin Activity Logs", "");
@@ -1282,9 +1332,9 @@ async function renderOverview(target){
     + "<div class='dash-menu-list'>"
     + dashMenuCardHtml("key_list", "Activation Key Management", "Generate keys, view all keys, Enable/Disable, Reset & Edit Validity, approve key requests, and check key history.", icKey, (s.totalActiveKeys || 0) + " active")
     + dashMenuCardHtml("pkg_list", "Package Management", "Create new pricing packages, edit rates & durations, enable/disable plans, and review package history.", icPkg, (s.totalPackages || 0) + " packages")
-    + dashMenuCardHtml("pay_requests", "Payment Management", "Review pending payment requests, inspect AI screenshot verification, manage transactions, and handle rejected payments.", icPay, (s.pendingPaymentRequests || 0) + " pending")
+    + dashMenuCardHtml("pay_requests", "Payment Management", "Manage Receiver UPI ID & payment settings, review payment requests, inspect AI verification, and view payment history.", icPay, (s.pendingPaymentRequests || 0) + " pending")
     + dashMenuCardHtml("app_ultraloader", "Application Management", "Manage ULTRA LOADER and VPN APP files, preview, download, edit, replace binaries, publish, and control downloads.", icApp, (s.publishedAppVersions || 0) + " published")
-    + dashMenuCardHtml("usr_subadmins", "Sub Admin Management", "Create subadmins, manage wallet balances, enable/disable accounts, reset passwords, set custom pricing, and view wallet history.", icSub, "")
+    + dashMenuCardHtml("usr_subadmins", "Sub Admin Management", "Manage subadmin accounts, Sub Admin Forms submenu, wallet balances, custom pricing, WhatsApp link, and login history.", icSub, "")
     + dashMenuCardHtml("usr_customers", "Customer Management", "View customer profiles, total orders, issued activation keys, and cumulative spend.", icCust, (s.totalCustomers || 0) + " customers")
     + dashMenuCardHtml("usr_devices", "Device Management", "Inspect bound Android devices, OS versions, device models, last seen timestamps, and linked keys.", icDev, "")
     + dashMenuCardHtml("sys_flash", "Flash Message Management", "Configure Flash Pop-up Notice title, message, attachment URL or upload, and active toggle.", icFlash, "")
@@ -1866,12 +1916,85 @@ async function renderPaymentsPage(target){
       + "</div></div>";
   }).join("") || "<div class='item muted'>No matching payment records.</div>";
 
-  target.innerHTML = "<div class='panel'>" + renderModuleHeader("Payment Management", "payments", "Inspect UPI payment requests, AI screenshot forensics, and order approvals.")
+  const activeUpi = d.recipientUpi || signupCfg.upiId || "8116598478-2@ybl";
+  const upiStrip = "<div class='item' style='display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;border-left:4px solid var(--green)'>"
+    + "<div><b>Current Active UPI ID:</b> <span id='payActiveUpiBanner' style='color:var(--green2);font-weight:800'>" + esc(activeUpi) + "</span> <span class='muted'>(Used for customer payments &amp; Sub Admin balance requests)</span></div>"
+    + "<button type='button' class='secondary' onclick=\\"openAdminPage('pay_settings')\\">Edit UPI ID</button>"
+    + "</div>";
+
+  target.innerHTML = "<div class='panel'>" + renderModuleHeader("Payment Management", "payments", "Configure receiver UPI ID, inspect payment requests, AI payment verification, and payment history.")
+    + upiStrip
     + renderFilterBar([["","All Statuses"],["Pending","Pending"],["Pending Review","Pending Review"],["SCREENSHOT_VERIFIED","Screenshot Verified"],["REVIEW REQUIRED","Review Required"],["Successful","Successful"],["Rejected","Rejected"],["Cancelled","Cancelled"],["Expired","Expired"]])
     + renderBulkBar("PAYMENTS", ["APPROVE","REJECT","CANCEL","DELETE","PERM_DELETE","EXPORT"])
     + "<div class='vlist'>" + itemsHtml + "</div>"
     + renderPager(d.pagination) + "</div>";
   updateBulkCount();
+}
+
+async function renderPaymentSettingsPage(target){
+  const s = await request("/admin/payments/settings");
+  const curUpi = s.ownerUpiId || signupCfg.upiId || "8116598478-2@ybl";
+  signupCfg.upiId = curUpi;
+  const ai = s.aiVision || {};
+  target.innerHTML = "<div class='panel'>"
+    + renderModuleHeader("Payment Management", "payments", "Manage active UPI ID and inspect live payment verification settings.")
+    + "<div class='item' style='border-left:4px solid var(--green);background:#0c2231'>"
+    + "<div class='muted' style='text-transform:uppercase;font-size:11px;letter-spacing:.5px'>Current Active Receiver UPI ID</div>"
+    + "<div id='payCurrentUpiDisplay' style='font-size:22px;font-weight:800;color:var(--green2);margin:4px 0'>" + esc(curUpi) + "</div>"
+    + "<div class='muted'>Payee Name: <b>" + esc(s.payeeName || "Ultra Loader") + "</b>"
+    + (s.lastUpdatedAt ? " &bull; Last Updated: " + esc(fmtUtcShort(s.lastUpdatedAt)) : "")
+    + "</div>"
+    + "<div class='muted' style='margin-top:4px'>Applies immediately to Website Buy Panel, Customer UPI Intent &amp; QR Codes, Sub Admin Panel &amp; Balance Requests, and AI Screenshot Verification.</div>"
+    + "</div>"
+    + "<div class='item' style='margin-top:12px'>"
+    + "<h3 style='margin-top:0'>Update / Change Receiver UPI ID</h3>"
+    + "<label>Receiver UPI ID * (e.g. name@bank or 8116598478-2@ybl)</label>"
+    + "<input id='payOwnerUpiInput' value='" + esc(curUpi) + "' placeholder='8116598478-2@ybl'>"
+    + "<label>Change Note (Optional, recorded in Admin Activity Logs)</label>"
+    + "<input id='payUpiChangeNote' placeholder='Reason for updating receiver UPI ID'>"
+    + "<div style='margin-top:8px;display:flex;flex-wrap:wrap;gap:8px'>"
+    + "<button id='savePayUpiBtn' type='button' class='green' onclick='savePaymentUpiSettings()'>Save UPI ID</button>"
+    + "<button type='button' class='secondary' onclick=\\"openAdminPage('pay_requests')\\">View Payment Requests</button>"
+    + "<button type='button' class='secondary' onclick=\\"openAdminPage('pay_ai')\\">View Payment Verification</button>"
+    + "<button type='button' class='secondary' onclick=\\"openAdminPage('pay_history')\\">View Payment History</button>"
+    + "</div>"
+    + "<p id='payUpiMsg' class='msg'></p>"
+    + "</div>"
+    + "<div class='item' style='margin-top:12px'>"
+    + "<h4 style='margin-top:0'>Verification Engine Summary</h4>"
+    + "<div class='muted'>AI Vision Service: " + (ai.active ? ("<span class='badge badge-ok'>ACTIVE (" + esc(ai.primaryProvider || "VISION") + ")</span>") : "<span class='badge badge-err'>INACTIVE</span>")
+    + " &bull; Confidence Threshold: <b>" + esc(s.aiConfidenceThreshold || 75) + "%</b> &bull; Timestamp Tolerance: <b>" + esc(s.paymentTimeToleranceSec || 120) + "s</b> "
+    + "<button type='button' class='secondary' style='margin-left:8px' onclick=\\"openAdminPage('sys_settings')\\">Tune AI Thresholds</button></div>"
+    + "</div>"
+    + "</div>";
+}
+
+async function savePaymentUpiSettings(){
+  const btn = $("savePayUpiBtn");
+  const msg = $("payUpiMsg");
+  const nextUpi = ($("payOwnerUpiInput")?.value || "").trim();
+  const note = ($("payUpiChangeNote")?.value || "").trim();
+  if(!nextUpi || !/^[a-zA-Z0-9._-]+@[a-zA-Z0-9.-]{2,}$/.test(nextUpi)){
+    if(msg) msg.textContent = "Enter a valid UPI ID (example: name@bank or 8116598478-2@ybl).";
+    return;
+  }
+  if(btn) btn.disabled = true;
+  if(msg) msg.textContent = "Saving updated UPI ID...";
+  try{
+    const d = await request("/admin/payments/settings", "POST", { ownerUpiId: nextUpi, note: note });
+    const savedUpi = d.ownerUpiId || nextUpi;
+    signupCfg.upiId = savedUpi;
+    if($("payCurrentUpiDisplay")) $("payCurrentUpiDisplay").textContent = savedUpi;
+    if($("pubUpiIdLabel")) $("pubUpiIdLabel").textContent = savedUpi;
+    if(subDashCache && subDashCache.paymentConfig) subDashCache.paymentConfig.upiId = savedUpi;
+    if($("payUpiChangeNote")) $("payUpiChangeNote").value = "";
+    if(msg) msg.textContent = "Updated active UPI ID to " + savedUpi + ". Live across Website, Customer Payments, and Sub Admin Panel.";
+    showToast("UPI ID updated to " + savedUpi);
+  }catch(e){
+    if(msg) msg.textContent = e.message || "Could not update UPI ID";
+  }finally{
+    if(btn) btn.disabled = false;
+  }
 }
 
 async function openAiPaymentInspector(orderId){
@@ -1962,7 +2085,7 @@ async function adminOrderAction(orderId, action){
 
 async function reverifyOrderScreenshot(orderId){
   try{
-    const res = await fetch(API + "/admin/purchases/reverify", {
+    const res = await fetch("/api/admin/purchases/reverify", {
       method: "POST",
       headers: { "Content-Type": "application/json", "Authorization": "Bearer " + token },
       body: JSON.stringify({ orderId: orderId })
@@ -2286,16 +2409,24 @@ function fmtWalletTypeLabel(t){
 }
 
 async function renderSubadminsPage(target){
-  const [appsRes, subsRes, balReqRes, wtxRes, loginsRes, groupRes, domRes, keysRes, ovRes] = await Promise.all([
-    request("/admin/subadmins/applications?status=" + encodeURIComponent(adminAppFilter) + "&q=" + encodeURIComponent(adminAppSearch)).catch(function(){ return { applications: [] }; }),
-    request("/admin/subadmins").catch(function(){ return { subadmins: [] }; }),
-    request("/admin/subadmins/balance-requests?status=" + encodeURIComponent(adminBalFilter)).catch(function(){ return { balanceRequests: [] }; }),
-    request("/admin/wallet/transactions").catch(function(){ return { transactions: [] }; }),
-    request("/admin/subadmins/login-history").catch(function(){ return { loginHistory: [] }; }),
-    request("/admin/settings/whatsapp-group").catch(function(){ return { whatsappGroupUrl: "" }; }),
-    request("/admin/settings/server-domain").catch(function(){ return { serverDomain: "", buyPageUrl: "", ownerUpiId: "8116598478-2@ybl" }; }),
-    request("/admin/subadmins/keys").catch(function(){ return { keys: [] }; }),
-    request("/admin/subadmins/pricing-overrides").catch(function(){ return { overrides: [] }; })
+  const loadErrors = [];
+  function safeFetch(path, fallback, label){
+    return request(path).catch(function(err){
+      loadErrors.push(label + ": " + (err && err.message ? err.message : "Failed to load"));
+      return fallback;
+    });
+  }
+  const [appsRes, subsRes, balReqRes, wtxRes, loginsRes, groupRes, domRes, keysRes, ovRes, payCfgRes] = await Promise.all([
+    safeFetch("/admin/subadmins/applications?status=" + encodeURIComponent(adminAppFilter) + "&q=" + encodeURIComponent(adminAppSearch), { applications: [] }, "Applications"),
+    safeFetch("/admin/subadmins", { subadmins: [] }, "Subadmins"),
+    safeFetch("/admin/subadmins/balance-requests?status=" + encodeURIComponent(adminBalFilter), { balanceRequests: [] }, "Balance Requests"),
+    safeFetch("/admin/wallet/transactions", { transactions: [] }, "Wallet Transactions"),
+    safeFetch("/admin/subadmins/login-history", { loginHistory: [] }, "Login History"),
+    safeFetch("/admin/settings/whatsapp-group", { whatsappGroupUrl: "" }, "WhatsApp Group"),
+    safeFetch("/admin/settings/server-domain", { serverDomain: "", buyPageUrl: "" }, "Server Domain"),
+    safeFetch("/admin/subadmins/keys", { keys: [] }, "Subadmin Keys"),
+    safeFetch("/admin/subadmins/pricing-overrides", { overrides: [] }, "Pricing Overrides"),
+    safeFetch("/admin/payments/settings", { ownerUpiId: signupCfg.upiId || "8116598478-2@ybl" }, "Payment Settings")
   ]);
 
   const apps = appsRes.applications || [];
@@ -2309,7 +2440,11 @@ async function renderSubadminsPage(target){
   const groupUrl = groupRes.whatsappGroupUrl || "https://chat.whatsapp.com/LuwhqlOricn7spjB7fPM6s?s=cl&p=a&iam=2";
   const serverDomain = domRes.serverDomain || "https://ultra-loader.ultraloader.workers.dev";
   const buyPageUrl = domRes.buyPageUrl || serverDomain;
-  const ownerUpiId = domRes.ownerUpiId || "8116598478-2@ybl";
+  const ownerUpiId = payCfgRes.ownerUpiId || domRes.ownerUpiId || signupCfg.upiId || "8116598478-2@ybl";
+
+  const errorBannerHtml = loadErrors.length
+    ? "<div class='item' style='border-left:4px solid var(--danger);background:#2b1118;margin-bottom:10px'><span class='badge badge-err'>API ERROR</span> " + esc(loadErrors.join(" | ")) + "</div>"
+    : "";
 
   const subtabs = [
     ["apps", "1. Pending & Apps (" + apps.length + ")"],
@@ -2319,7 +2454,7 @@ async function renderSubadminsPage(target){
     ["keys", "5. Generated Keys (" + keys.length + ")"],
     ["pricing", "6. Pricing Overrides (" + overrides.length + ")"],
     ["whatsapp", "7. WhatsApp Group Link"],
-    ["domain", "8. Server Domain Form"],
+    ["domain", "8. Server Domain Settings"],
     ["logins", "9. Login History"],
     ["create", "10. Create / Manual Add"]
   ];
@@ -2462,14 +2597,17 @@ async function renderSubadminsPage(target){
       + "<a class='btn secondary' href='" + esc(groupUrl) + "' target='_blank' rel='noopener'>Test Link</a>"
       + "<p id='adminWaMsg' class='msg'></p>";
   }else if(adminSubTab === "domain"){
-    contentHtml = "<h3>Server Domain &amp; Payment Settings</h3>"
-      + "<p class='muted'>Manage the active server domain, customer Buy Activation Key URL, and receiver UPI ID stored in D1 settings.</p>"
+    contentHtml = "<h3>Server Domain Settings</h3>"
+      + "<p class='muted'>Manage the active server domain and customer Buy Activation Key URL stored in D1 settings.</p>"
       + "<label>Server Domain (https://...)</label>"
       + "<input id='adminServerDomain' value='" + esc(serverDomain) + "' placeholder='https://ultra-loader.ultraloader.workers.dev'>"
       + "<label>Customer Buy Activation Key URL</label>"
       + "<input id='adminBuyPageUrl' value='" + esc(buyPageUrl) + "' placeholder='https://ultra-loader.ultraloader.workers.dev'>"
-      + "<label>Receiver UPI ID (Customer &amp; Sub Admin Balance Requests)</label>"
-      + "<input id='adminOwnerUpi' value='" + esc(ownerUpiId) + "' placeholder='8116598478-2@ybl'>"
+      + "<div class='item' style='margin:10px 0;border-left:3px solid var(--accent)'>"
+      + "<b>Receiver UPI ID:</b> <span style='color:var(--green2)'>" + esc(ownerUpiId) + "</span><br>"
+      + "<span class='muted'>UPI ID updates are now managed centrally inside Payment Management &rarr; Payment Settings.</span><br>"
+      + "<button type='button' class='secondary' style='margin-top:6px' onclick=\\"openAdminPage('pay_settings')\\">Manage UPI ID in Payment Management</button>"
+      + "</div>"
       + "<button type='button' class='green' onclick='saveServerDomainSettings()'>Save Server Domain Settings</button>"
       + "<p id='adminDomainMsg' class='msg'></p>";
   }else if(adminSubTab === "logins"){
@@ -2491,10 +2629,235 @@ async function renderSubadminsPage(target){
       + "<p id='submsg' class='msg'></p>";
   }
 
-  target.innerHTML = "<div class='panel'>" + renderModuleHeader("Sub Admin Management", "subadmins", "Complete Sub Admin system: applications, accounts, balance top-up requests, wallet transactions, generated keys, WhatsApp group, server domain, and login history.")
+  target.innerHTML = "<div class='panel'>" + renderModuleHeader("Sub Admin Management", "subadmins", "Complete Sub Admin system: accounts, Sub Admin Forms submenu, balance top-up requests, wallet transactions, generated keys, WhatsApp group, server domain, and login history.")
+    + errorBannerHtml
     + subtabHtml
     + contentHtml
     + "</div>";
+}
+
+let subFormFilterStatus = "ALL";
+let subFormFilterType = "ALL";
+let subFormSearch = "";
+let subFormFilterSubadminId = "";
+
+async function renderSubadminFormsPage(target){
+  const params = new URLSearchParams();
+  params.set("status", subFormFilterStatus);
+  params.set("formType", subFormFilterType);
+  if(subFormFilterSubadminId) params.set("subadminId", subFormFilterSubadminId);
+  if(subFormSearch) params.set("q", subFormSearch);
+
+  let d;
+  try{
+    d = await request("/admin/subadmins/forms?" + params.toString());
+  }catch(err){
+    target.innerHTML = "<div class='panel'>" + renderModuleHeader("Sub Admin Management", "subadmins", "Sub Admin Forms submenu")
+      + "<div class='item' style='border-left:4px solid var(--danger);background:#2b1118'><span class='badge badge-err'>ERROR</span> " + esc(err.message || "Failed to load Sub Admin Forms") + "</div>"
+      + "</div>";
+    return;
+  }
+
+  const forms = d.forms || [];
+  const sum = d.summary || {};
+
+  const typeOpts = [
+    ["ALL", "All Form Types"],
+    ["REGISTRATION_FORM", "Registration Form"],
+    ["BALANCE_REQUEST_FORM", "Balance Request Form"],
+    ["SUPPORT_REQUEST", "Support Request"],
+    ["KYC_VERIFICATION", "KYC / Verification"],
+    ["PROFILE_UPDATE", "Profile Update"],
+    ["CUSTOM_PRICING", "Custom Pricing Request"],
+    ["KEY_LIMIT_INCREASE", "Key Limit Increase"],
+    ["PAYMENT_DISPUTE", "Payment / UTR Dispute"],
+    ["GENERAL_FORM", "General Form"]
+  ].map(function(t){
+    return "<option value='" + t[0] + "'" + (subFormFilterType === t[0] ? " selected" : "") + ">" + esc(t[1]) + "</option>";
+  }).join("");
+
+  const statusOpts = [
+    ["ALL", "All Statuses"],
+    ["PENDING", "Pending"],
+    ["UNDER_REVIEW", "Under Review"],
+    ["APPLICANT_CONFIRMED", "Applicant Confirmed"],
+    ["APPROVED", "Approved"],
+    ["REJECTED", "Rejected"]
+  ].map(function(s){
+    return "<option value='" + s[0] + "'" + (subFormFilterStatus === s[0] ? " selected" : "") + ">" + esc(s[1]) + "</option>";
+  }).join("");
+
+  const itemsHtml = forms.map(function(f){
+    const fid = esc(f.id);
+    const stype = esc(f.sourceType || "FORM");
+    const isOpen = ["PENDING","PENDING_REVIEW","APPLICANT_CONFIRMED","UNDER_REVIEW"].indexOf(f.status) >= 0;
+    const attachBtn = f.hasAttachment
+      ? (f.sourceType === "APPLICATION"
+          ? "<button type='button' class='secondary' onclick=\\"downloadAdminAppPdf('" + fid + "')\\">View / Download PDF</button>"
+          : "<button type='button' class='secondary' onclick=\\"viewSubadminFormAttachmentModal('" + fid + "','" + stype + "')\\">View Attachment (" + esc(f.attachmentType || "FILE") + ")</button>")
+      : "";
+
+    return "<div class='item'>"
+      + "<div class='item-top'>"
+      + "<div class='item-title'><b>@" + esc(f.username) + "</b> <span class='badge'>ID: " + esc(f.subadminId) + "</span> <span class='badge'>" + esc(f.formType) + "</span> " + badgeFor(f.status) + "</div>"
+      + "<div class='muted'>" + esc((f.submittedAt || "").slice(0,19).replace("T"," ")) + " &bull; <b>" + fid + "</b></div>"
+      + "</div>"
+      + "<div style='margin-top:6px'><b>" + esc(f.subject) + "</b></div>"
+      + "<div class='muted' style='margin-top:4px'>" + esc(f.detailsSummary || "-") + "</div>"
+      + "<div class='muted' style='margin-top:4px'>Attachment: <b>" + (f.hasAttachment ? esc(f.attachmentName || f.attachmentType || "Attached") : "None") + "</b>"
+      + (f.reviewedAt ? " | Reviewed: " + esc(f.reviewedAt.slice(0,19).replace("T"," ")) + " by " + esc(f.reviewedBy || "MAIN") : "")
+      + "</div>"
+      + (f.adminNote ? "<div style='margin-top:4px;color:var(--accent)'><b>Admin Note:</b> " + esc(f.adminNote) + "</div>" : "")
+      + "<div class='item-actions' style='margin-top:8px'>"
+      + "<button type='button' onclick=\\"openSubadminFormDetailModal('" + fid + "','" + stype + "')\\">View Details &amp; Status</button>"
+      + attachBtn
+      + "<button type='button' class='secondary' onclick=\\"viewSubadminFormHistory('" + esc(f.subadminId) + "','" + esc(f.username) + "')\\">View Previous Requests</button>"
+      + "<button type='button' class='secondary' onclick=\\"reviewSubadminFormAction('" + fid + "','" + stype + "','ADD_NOTE')\\">Add Admin Note</button>"
+      + (isOpen
+          ? "<button type='button' class='green' onclick=\\"reviewSubadminFormAction('" + fid + "','" + stype + "','APPROVE')\\">Approve</button>"
+            + "<button type='button' class='danger' onclick=\\"reviewSubadminFormAction('" + fid + "','" + stype + "','REJECT')\\">Reject</button>"
+          : "")
+      + "</div></div>";
+  }).join("") || "<div class='item muted'>No sub-admin form requests found.</div>";
+
+  target.innerHTML = "<div class='panel'>"
+    + renderModuleHeader("Sub Admin Management", "subadmins", "Review all Sub Admin Forms, attached documents/screenshots, approval status timelines, admin notes, and previous requests.")
+    + "<div class='kpi-grid' style='margin-bottom:10px'>"
+    + "<div class='kpi'><div class='lbl'>Total Forms</div><div class='val'>" + (sum.total || 0) + "</div></div>"
+    + "<div class='kpi'><div class='lbl'>Pending</div><div class='val' style='color:#ffd073'>" + (sum.pending || 0) + "</div></div>"
+    + "<div class='kpi'><div class='lbl'>Under Review</div><div class='val'>" + (sum.underReview || 0) + "</div></div>"
+    + "<div class='kpi'><div class='lbl'>Approved</div><div class='val' style='color:var(--green2)'>" + (sum.approved || 0) + "</div></div>"
+    + "<div class='kpi'><div class='lbl'>Rejected</div><div class='val' style='color:#ff9aa9'>" + (sum.rejected || 0) + "</div></div>"
+    + "</div>"
+    + "<div class='toolbar'>"
+    + "<input id='subFormSearchInp' value='" + esc(subFormSearch) + "' placeholder='Search username, Sub Admin ID, Form ID, subject, details...' onkeydown=\\"if(event.keyCode===13){subFormSearch=this.value.trim();renderAdminPage();}\\">"
+    + "<select onchange=\\"subFormFilterType=this.value;renderAdminPage()\\">" + typeOpts + "</select>"
+    + "<select onchange=\\"subFormFilterStatus=this.value;renderAdminPage()\\">" + statusOpts + "</select>"
+    + "<button type='button' onclick=\\"subFormSearch=($('subFormSearchInp')?.value||'').trim();renderAdminPage()\\">Filter</button>"
+    + "<button type='button' class='secondary' onclick=\\"subFormFilterStatus='ALL';subFormFilterType='ALL';subFormSearch='';subFormFilterSubadminId='';renderAdminPage()\\">Clear</button>"
+    + "</div>"
+    + (subFormFilterSubadminId ? "<div class='item' style='border-left:3px solid var(--accent)'>Showing requests for Sub Admin ID: <b>" + esc(subFormFilterSubadminId) + "</b> <button type='button' class='secondary' style='margin-left:8px' onclick=\\"subFormFilterSubadminId='';renderAdminPage()\\">Show All Subadmins</button></div>" : "")
+    + "<div class='vlist'>" + itemsHtml + "</div>"
+    + "</div>";
+}
+
+async function openSubadminFormDetailModal(id, sourceType){
+  try{
+    const d = await request("/admin/subadmins/forms/detail?id=" + encodeURIComponent(id) + "&sourceType=" + encodeURIComponent(sourceType || ""));
+    const f = d.form;
+    const prev = d.previousRequests || [];
+    const isOpen = ["PENDING","PENDING_REVIEW","APPLICANT_CONFIRMED","UNDER_REVIEW"].indexOf(f.status) >= 0;
+
+    let attHtml = "<div class='muted'>No attachment uploaded.</div>";
+    if(f.hasAttachment){
+      if(f.sourceType === "APPLICATION"){
+        attHtml = "<button type='button' class='secondary' onclick=\\"downloadAdminAppPdf('" + esc(f.id) + "')\\">Download Application PDF</button>";
+      }else{
+        try{
+          const attRes = await request("/admin/subadmins/forms/attachment?id=" + encodeURIComponent(f.id) + "&sourceType=" + encodeURIComponent(f.sourceType));
+          const att = attRes.attachment;
+          if(att && att.mimeType && att.mimeType.indexOf("image/") === 0){
+            attHtml = "<div class='muted' style='margin-bottom:6px'>" + esc(att.fileName) + " (" + fmtBytes(att.byteSize) + ")</div>"
+              + "<div class='shot-stage'><img src='" + att.dataUrl + "' alt='Form Attachment' style='max-width:100%;height:auto;border-radius:8px'></div>";
+          }else if(att && att.dataUrl){
+            attHtml = "<a class='btn secondary' href='" + att.dataUrl + "' download='" + esc(att.fileName || "attachment") + "'>Download " + esc(att.fileName || "Document") + " (" + fmtBytes(att.byteSize) + ")</a>";
+          }
+        }catch(e){
+          attHtml = "<div class='msg'>Could not load attachment preview: " + esc(e.message) + "</div>";
+        }
+      }
+    }
+
+    const timelineHtml = (f.statusHistory || []).map(function(h){
+      return "<div class='item' style='padding:6px 9px'>" + badgeFor(h.status) + " <b>" + esc(h.actor || "SYSTEM") + "</b> &bull; " + esc((h.at || "").slice(0,19).replace("T"," ")) + "<div class='muted'>" + esc(h.note || "") + "</div></div>";
+    }).join("") || "<div class='muted'>No status updates yet.</div>";
+
+    const prevHtml = prev.map(function(p){
+      return "<div class='item' style='padding:7px 10px'>"
+        + "<div class='item-top'><div><b>" + esc(p.id) + "</b> <span class='badge'>" + esc(p.formType) + "</span> " + badgeFor(p.status) + "</div><div class='muted'>" + esc((p.submittedAt || "").slice(0,19).replace("T"," ")) + "</div></div>"
+        + "<div class='muted' style='margin-top:3px'>" + esc(p.subject) + (p.adminNote ? " | Note: " + esc(p.adminNote) : "") + "</div>"
+        + "</div>";
+    }).join("") || "<div class='muted'>No previous requests from this sub-admin.</div>";
+
+    openRecordModal("Sub Admin Form — " + f.id, ""
+      + "<div class='item'>"
+      + "<b>Sub Admin:</b> @" + esc(f.username) + " (ID: " + esc(f.subadminId) + ")" + (f.fullName ? " &mdash; " + esc(f.fullName) : "") + "<br>"
+      + "<b>Form Type:</b> <span class='badge'>" + esc(f.formType) + "</span> | <b>Status:</b> " + badgeFor(f.status) + "<br>"
+      + "<b>Submitted At:</b> " + esc(fmtUtcShort(f.submittedAt)) + "<br>"
+      + "<b>Subject:</b> " + esc(f.subject) + "<br>"
+      + "<b>Details:</b><div style='margin-top:4px;white-space:pre-wrap;background:#071220;padding:8px;border-radius:8px'>" + esc(f.detailsSummary || "-") + "</div>"
+      + "</div>"
+      + "<h4 style='margin:10px 0 6px'>Attached Document / Screenshot</h4>" + attHtml
+      + "<div class='item' style='margin-top:10px'>"
+      + "<label style='margin-top:0'>Admin Note</label>"
+      + "<input id='modalSubFormNote' value='" + esc(f.adminNote || "") + "' placeholder='Add or update admin note...'>"
+      + "<div style='display:flex;flex-wrap:wrap;gap:8px;margin-top:6px'>"
+      + "<button type='button' class='secondary' onclick=\\"saveSubadminFormModalAction('" + esc(f.id) + "','" + esc(f.sourceType) + "','ADD_NOTE')\\">Save Admin Note</button>"
+      + (isOpen
+          ? "<button type='button' class='warn' onclick=\\"saveSubadminFormModalAction('" + esc(f.id) + "','" + esc(f.sourceType) + "','UNDER_REVIEW')\\">Mark Under Review</button>"
+            + "<button type='button' class='green' onclick=\\"saveSubadminFormModalAction('" + esc(f.id) + "','" + esc(f.sourceType) + "','APPROVE')\\">Approve</button>"
+            + "<button type='button' class='danger' onclick=\\"saveSubadminFormModalAction('" + esc(f.id) + "','" + esc(f.sourceType) + "','REJECT')\\">Reject</button>"
+          : "")
+      + "</div></div>"
+      + "<h4 style='margin:10px 0 6px'>Approval Status Timeline</h4>" + timelineHtml
+      + "<h4 style='margin:12px 0 6px'>Previous Requests by @" + esc(f.username) + " (" + prev.length + ")</h4>" + prevHtml);
+  }catch(e){
+    alert(e.message || "Could not load Sub Admin form details");
+  }
+}
+
+async function viewSubadminFormAttachmentModal(id, sourceType){
+  try{
+    const d = await request("/admin/subadmins/forms/attachment?id=" + encodeURIComponent(id) + "&sourceType=" + encodeURIComponent(sourceType || "FORM"));
+    const att = d.attachment;
+    if(att.mimeType && att.mimeType.indexOf("image/") === 0){
+      openRecordModal("Form Attachment — " + id, ""
+        + "<div class='muted' style='margin-bottom:8px'>" + esc(att.fileName) + " | " + esc(att.mimeType) + " | " + fmtBytes(att.byteSize) + "</div>"
+        + "<div class='shot-stage'><img src='" + att.dataUrl + "' alt='Attachment' style='max-width:100%;height:auto;border-radius:8px'></div>");
+    }else{
+      openRecordModal("Form Attachment — " + id, ""
+        + "<div class='item'><b>File:</b> " + esc(att.fileName) + " (" + esc(att.mimeType) + ", " + fmtBytes(att.byteSize) + ")</div>"
+        + "<a class='btn green' href='" + att.dataUrl + "' download='" + esc(att.fileName || "document") + "'>Download Attachment</a>");
+    }
+  }catch(e){
+    alert(e.message || "Could not load attachment");
+  }
+}
+
+async function saveSubadminFormModalAction(id, sourceType, action){
+  const note = ($("modalSubFormNote")?.value || "").trim();
+  if(action === "ADD_NOTE" && !note){ alert("Please enter an admin note first."); return; }
+  try{
+    const r = await request("/admin/subadmins/forms/review", "POST", { id: id, sourceType: sourceType, action: action, adminNote: note });
+    showToast("Form request updated (" + (r.status || action) + ")");
+    await openSubadminFormDetailModal(id, sourceType);
+    renderAdminPage();
+  }catch(e){
+    alert(e.message || "Action failed");
+  }
+}
+
+async function reviewSubadminFormAction(id, sourceType, action){
+  const label = action === "ADD_NOTE" ? "Enter admin note:" : ("Enter optional admin note for " + action + ":");
+  const inp = prompt(label, "");
+  if(inp === null) return;
+  if(action === "ADD_NOTE" && !inp.trim()){ alert("Admin note cannot be empty."); return; }
+  try{
+    const r = await request("/admin/subadmins/forms/review", "POST", { id: id, sourceType: sourceType, action: action, adminNote: inp.trim() });
+    showToast(action === "ADD_NOTE" ? "Admin note saved" : ("Form request marked " + (r.status || action)));
+    renderAdminPage();
+  }catch(e){
+    alert(e.message || "Action failed");
+  }
+}
+
+function viewSubadminFormHistory(subadminId, username){
+  subFormFilterSubadminId = subadminId || "";
+  subFormFilterStatus = "ALL";
+  subFormFilterType = "ALL";
+  subFormSearch = "";
+  showToast("Filtered forms for @" + (username || subadminId));
+  openAdminPage("usr_subadmin_forms");
 }
 
 async function openSubAppDetailModal(appId){
@@ -2654,14 +3017,11 @@ async function saveServerDomainSettings(){
   const msg = $("adminDomainMsg");
   const serverDomain = ($("adminServerDomain")?.value || "").trim();
   const buyPageUrl = ($("adminBuyPageUrl")?.value || "").trim() || serverDomain;
-  const ownerUpiId = ($("adminOwnerUpi")?.value || "").trim();
   try{
-    const r = await request("/admin/settings/server-domain", "POST", { serverDomain: serverDomain, buyPageUrl: buyPageUrl, ownerUpiId: ownerUpiId });
+    const r = await request("/admin/settings/server-domain", "POST", { serverDomain: serverDomain, buyPageUrl: buyPageUrl });
     if(!r.ok) throw Error(r.error || "Save failed");
-    showToast("Server domain & payment settings saved!");
+    showToast("Server domain settings saved!");
     if(msg) msg.textContent = "Saved successfully.";
-    const lbl = $("pubUpiIdLabel");
-    if(lbl) lbl.textContent = ownerUpiId;
   }catch(e){
     if(msg) msg.textContent = e.message;
   }
@@ -3313,6 +3673,7 @@ async function loadSubDashboard(){
     if($("subKpiUsedKeys")) $("subKpiUsedKeys").textContent = String(st.usedKeys || 0);
     if($("subKpiExpiredKeys")) $("subKpiExpiredKeys").textContent = String(st.expiredKeys || 0);
     renderSubBalanceRequestsList(d.balanceRequests || []);
+    renderSubSubmittedFormsList(d.submittedForms || []);
   }catch(e){
     if($("subProfileCard")) $("subProfileCard").textContent = e.message || "Could not load dashboard";
   }
@@ -3322,7 +3683,93 @@ async function loadSubBalanceRequests(){
   try{
     const d = await request("/subadmin/balance/requests");
     renderSubBalanceRequestsList(d.balanceRequests || []);
-  }catch{}
+  }catch(e){
+    if($("subBalanceRequests")) $("subBalanceRequests").innerHTML = "<div class='item'><span class='badge badge-err'>ERROR</span> " + esc(e.message || "Could not load balance requests") + "</div>";
+  }
+}
+
+async function loadSubSubmittedForms(){
+  try{
+    const d = await request("/subadmin/forms");
+    renderSubSubmittedFormsList(d.forms || []);
+  }catch(e){
+    if($("subSubmittedFormsList")) $("subSubmittedFormsList").innerHTML = "<div class='item'><span class='badge badge-err'>ERROR</span> " + esc(e.message || "Could not load submitted forms") + "</div>";
+  }
+}
+
+function renderSubSubmittedFormsList(list){
+  const box = $("subSubmittedFormsList");
+  const sum = $("subFormsSummary");
+  if(!box) return;
+  const pend = list.filter(function(f){ return ["PENDING","UNDER_REVIEW"].indexOf(f.status) >= 0; }).length;
+  const app = list.filter(function(f){ return f.status === "APPROVED"; }).length;
+  const rej = list.filter(function(f){ return f.status === "REJECTED"; }).length;
+  if(sum) sum.textContent = "Pending / Under Review: " + pend + " | Approved: " + app + " | Rejected: " + rej;
+
+  box.innerHTML = list.map(function(f){
+    return "<div class='item'>"
+      + "<div class='item-top'><div><span class='badge'>" + esc(f.formType) + "</span> <b>" + esc(f.subject) + "</b> &mdash; <span class='badge'>" + esc(f.id) + "</span> " + badgeFor(f.status) + "</div>"
+      + "<div class='muted'>" + esc((f.createdAt || "").slice(0,19).replace("T"," ")) + "</div></div>"
+      + "<div class='muted' style='margin-top:4px'>" + esc(f.detailsText || "") + "</div>"
+      + (f.hasAttachment ? "<div class='muted' style='margin-top:4px'>Attachment: <b>" + esc(f.attachmentName || "Attached") + "</b> <button type='button' class='secondary' style='margin-left:6px' onclick=\\"viewMyFormAttachment('" + esc(f.id) + "')\\">View Attachment</button></div>" : "")
+      + (f.adminNote ? "<div style='margin-top:4px;color:var(--accent)'><b>Admin Note:</b> " + esc(f.adminNote) + "</div>" : "")
+      + "</div>";
+  }).join("") || "<div class='item muted'>No forms submitted yet.</div>";
+}
+
+async function viewMyFormAttachment(formId){
+  try{
+    const d = await request("/subadmin/forms/attachment?formId=" + encodeURIComponent(formId));
+    const att = d.attachment;
+    if(att.mimeType && att.mimeType.indexOf("image/") === 0){
+      openRecordModal("My Form Attachment — " + formId, "<div class='shot-stage'><img src='" + att.dataUrl + "' alt='Attachment' style='max-width:100%;height:auto;border-radius:8px'></div>");
+    }else{
+      openRecordModal("My Form Attachment — " + formId, "<a class='btn green' href='" + att.dataUrl + "' download='" + esc(att.fileName || "attachment") + "'>Download " + esc(att.fileName || "Attachment") + "</a>");
+    }
+  }catch(e){
+    alert(e.message || "Could not load attachment");
+  }
+}
+
+async function submitSubForm(){
+  const msg = $("subFormMsg");
+  const btn = $("subFormSubmitBtn");
+  const formType = $("subFormType")?.value || "GENERAL_FORM";
+  const subject = ($("subFormSubject")?.value || "").trim();
+  const details = ($("subFormDetails")?.value || "").trim();
+  const file = $("subFormFile")?.files?.[0];
+
+  if(subject.length < 3){ if(msg) msg.textContent = "Subject must be at least 3 characters."; return; }
+  if(details.length < 3){ if(msg) msg.textContent = "Details must be at least 3 characters."; return; }
+  if(file && file.size > 1536 * 1024){ if(msg) msg.textContent = "Attachment exceeds 1.5 MB limit."; return; }
+
+  const form = new FormData();
+  form.append("formType", formType);
+  form.append("subject", subject);
+  form.append("details", details);
+  if(file) form.append("attachment", file, file.name || "attachment");
+
+  if(btn) btn.disabled = true;
+  if(msg) msg.textContent = "Submitting form...";
+  try{
+    const r = await fetch("/api/subadmin/forms", {
+      method: "POST",
+      headers: { "Authorization": "Bearer " + token },
+      body: form
+    });
+    const d = await r.json();
+    if(!r.ok || !d.ok) throw Error(d.error || "Form submission failed");
+    if($("subFormSubject")) $("subFormSubject").value = "";
+    if($("subFormDetails")) $("subFormDetails").value = "";
+    if($("subFormFile")) $("subFormFile").value = "";
+    if(msg) msg.textContent = "Submitted! Form ID: " + d.form.id + " (Status: " + d.form.status + ")";
+    showToast("Form submitted to Main Admin (" + d.form.id + ")");
+    await loadSubSubmittedForms();
+  }catch(e){
+    if(msg) msg.textContent = e.message || "Form submission failed";
+  }finally{
+    if(btn) btn.disabled = false;
+  }
 }
 
 function renderSubBalanceRequestsList(list){
