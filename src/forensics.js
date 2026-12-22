@@ -877,18 +877,23 @@ export function getAiVisionStatus(env, overrideWorkersAiModel = "") {
   const resolvedWorkers = resolveWorkersAiVisionModel(env, overrideWorkersAiModel);
   const primaryProvider = hasCustom
     ? "CUSTOM_ANALYZER"
-    : hasGemini
-      ? "GEMINI_VISION"
-      : hasWorkersAi
-        ? "WORKERS_AI"
+    : hasWorkersAi
+      ? "WORKERS_AI"
+      : hasGemini
+        ? "GEMINI_VISION"
         : "NONE";
   return {
-    active: hasCustom || hasGemini || hasWorkersAi,
+    active: hasCustom || hasWorkersAi || hasGemini,
     primaryProvider,
+    defaultProvider: "WORKERS_AI",
+    defaultWorkersAiModel: DEFAULT_WORKERS_AI_VISION_MODEL,
     geminiConfigured: hasGemini,
+    geminiOptional: true,
+    geminiStatus: hasGemini ? "CONFIGURED (OPTIONAL)" : "OPTIONAL / NOT CONFIGURED",
     geminiModel: configuredModel || "gemini-2.5-flash",
     workersAiBound: hasWorkersAi,
-    workersAiModel: hasWorkersAi ? resolvedWorkers.model : "",
+    workersAiModel: hasWorkersAi ? resolvedWorkers.effectiveModel : "",
+    configuredWorkersAiModel: resolvedWorkers.effectiveModel,
     workersAiModelSupported: resolvedWorkers.isSupported,
     workersAiModelDeprecated: resolvedWorkers.isDeprecated,
     supportedWorkersAiModels: [...SUPPORTED_WORKERS_AI_VISION_MODELS],
@@ -896,15 +901,50 @@ export function getAiVisionStatus(env, overrideWorkersAiModel = "") {
   };
 }
 
+function buildWorkersAiProbePayload(model, probePngB64) {
+  const dataUri = `data:image/png;base64,${probePngB64}`;
+  if (String(model || "").startsWith("@cf/moondream/")) {
+    return {
+      task: "query",
+      image: dataUri,
+      question: "Reply with OK.",
+      reasoning: false,
+      temperature: 0,
+      max_tokens: 16,
+      stream: false
+    };
+  }
+  return {
+    messages: [{
+      role: "user",
+      content: [
+        { type: "text", text: "Reply with OK." },
+        { type: "image_url", image_url: { url: dataUri } }
+      ]
+    }],
+    temperature: 0,
+    max_tokens: 16
+  };
+}
+
 export async function checkWorkersAiModelAvailability(env, overrideWorkersAiModel = "") {
   const resolved = resolveWorkersAiVisionModel(env, overrideWorkersAiModel);
+  const checkedAt = new Date().toISOString();
+  const hasGemini = Boolean(cleanStr(env?.GEMINI_API_KEY || "", 300));
+  const geminiStatus = hasGemini ? "CONFIGURED (OPTIONAL)" : "OPTIONAL / NOT CONFIGURED";
+
   if (resolved.isDeprecated) {
     return {
       ok: false,
       available: false,
+      healthy: false,
+      provider: "WORKERS_AI",
       model: resolved.model,
       code: "WORKERS_AI_MODEL_5028_UNAVAILABLE",
       cfCode: 5028,
+      checkedAt,
+      geminiConfigured: hasGemini,
+      geminiStatus,
       message: resolved.reason
     };
   }
@@ -912,13 +952,19 @@ export async function checkWorkersAiModelAvailability(env, overrideWorkersAiMode
     return {
       ok: false,
       available: false,
+      healthy: false,
+      provider: "WORKERS_AI",
       model: resolved.model,
       code: "WORKERS_AI_UNSUPPORTED_MODEL",
       cfCode: 400,
+      checkedAt,
+      geminiConfigured: hasGemini,
+      geminiStatus,
       message: `${resolved.reason} Refusing to fall back to a text-only model.`
     };
   }
 
+  let catalogVerified = false;
   const accountId = cleanStr(env?.CLOUDFLARE_ACCOUNT_ID || "", 100);
   const apiToken = cleanStr(env?.CLOUDFLARE_API_TOKEN || "", 200);
   if (accountId && apiToken) {
@@ -937,26 +983,45 @@ export async function checkWorkersAiModelAvailability(env, overrideWorkersAiMode
           return {
             ok: false,
             available: false,
+            healthy: false,
+            provider: "WORKERS_AI",
             model: resolved.model,
             code: "WORKERS_AI_MODEL_5028_UNAVAILABLE",
             cfCode: 5028,
+            checkedAt,
+            geminiConfigured: hasGemini,
+            geminiStatus,
             message: `Model ${resolved.model} was not found in the account's Workers AI catalog.`
           };
         }
-        return {
-          ok: true,
-          available: true,
-          model: resolved.model,
-          code: "AVAILABLE_IN_CATALOG",
-          message: `Verified ${resolved.model} in Cloudflare account catalog.`
-        };
+        catalogVerified = true;
+        if (!env?.AI || typeof env.AI.run !== "function") {
+          return {
+            ok: true,
+            available: true,
+            healthy: true,
+            catalogVerified: true,
+            provider: "WORKERS_AI",
+            model: resolved.model,
+            code: "AVAILABLE_IN_CATALOG",
+            checkedAt,
+            geminiConfigured: hasGemini,
+            geminiStatus,
+            message: `Verified ${resolved.model} in Cloudflare account catalog.`
+          };
+        }
       }
     } catch (e) {
       return {
         ok: false,
         available: false,
+        healthy: false,
+        provider: "WORKERS_AI",
         model: resolved.model,
         code: "WORKERS_AI_CATALOG_CHECK_FAILED",
+        checkedAt,
+        geminiConfigured: hasGemini,
+        geminiStatus,
         message: sanitizeAiDiagnostic(e?.message || "Failed to query Workers AI catalog.")
       };
     }
@@ -966,38 +1031,80 @@ export async function checkWorkersAiModelAvailability(env, overrideWorkersAiMode
     return {
       ok: false,
       available: false,
+      healthy: false,
+      provider: "WORKERS_AI",
       model: resolved.model,
       code: "WORKERS_AI_NOT_BOUND",
+      checkedAt,
+      geminiConfigured: hasGemini,
+      geminiStatus,
       message: "Cloudflare Workers [ai] binding (env.AI) is not attached."
     };
   }
 
-  // Minimal 1x1 PNG probe via official binding schema to catch 5028 / 5000 account errors cleanly
+  // Minimal 1x1 PNG probe via official binding schema for the selected model to catch 5028 / 5000 / timeout errors cleanly
   const probePngB64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+  const payload = buildWorkersAiProbePayload(resolved.model, probePngB64);
+  const timeoutMs = Math.max(50, Number(env?.WORKERS_AI_TIMEOUT_MS) || DEFAULT_WORKERS_AI_TIMEOUT_MS);
+  const startedAt = Date.now();
+  let timerId = null;
   try {
-    const res = await env.AI.run(resolved.model, {
-      task: "query",
-      image: `data:image/png;base64,${probePngB64}`,
-      question: "Reply with OK.",
-      reasoning: false,
-      temperature: 0,
-      max_tokens: 16,
-      stream: false
+    const timeoutPromise = new Promise((_, reject) => {
+      timerId = setTimeout(() => {
+        const err = new Error(`Timed out after ${timeoutMs}ms`);
+        err.code = "WORKERS_AI_TIMEOUT";
+        err.httpStatus = 504;
+        reject(err);
+      }, timeoutMs);
     });
+    const res = await Promise.race([env.AI.run(resolved.model, payload), timeoutPromise]);
+    const latencyMs = Math.max(0, Date.now() - startedAt);
+    if (res === null || res === undefined || typeof res === "number" || typeof res === "boolean") {
+      const classified = classifyWorkersAiError({ code: "WORKERS_AI_MALFORMED_RESPONSE", message: "Empty or non-object response returned from Workers AI." }, resolved.model);
+      return { ok: false, available: false, healthy: false, provider: "WORKERS_AI", latencyMs, checkedAt, geminiConfigured: hasGemini, geminiStatus, ...classified };
+    }
     if (res?.success === false || (Array.isArray(res?.errors) && res.errors.length > 0)) {
       const classified = classifyWorkersAiError(res, resolved.model);
-      return { ok: false, available: false, ...classified };
+      return { ok: false, available: false, healthy: false, provider: "WORKERS_AI", latencyMs, checkedAt, geminiConfigured: hasGemini, geminiStatus, ...classified };
     }
+    const rawCandidate = typeof res === "string"
+      ? res
+      : (res?.result?.answer ??
+        res?.answer ??
+        res?.result?.response ??
+        res?.response ??
+        res?.description ??
+        res?.caption ??
+        res?.result?.caption ??
+        null);
+    if (rawCandidate === null || rawCandidate === undefined || (typeof rawCandidate === "string" && !rawCandidate.trim())) {
+      const classified = classifyWorkersAiError({ code: "WORKERS_AI_MALFORMED_RESPONSE", message: "Health check received an empty answer from Workers AI." }, resolved.model);
+      return { ok: false, available: false, healthy: false, provider: "WORKERS_AI", latencyMs, checkedAt, geminiConfigured: hasGemini, geminiStatus, ...classified };
+    }
+    const sampleResponse = sanitizeAiDiagnostic(
+      typeof rawCandidate === "string" ? rawCandidate : JSON.stringify(rawCandidate)
+    ).slice(0, 80);
     return {
       ok: true,
       available: true,
+      healthy: true,
+      catalogVerified,
+      provider: "WORKERS_AI",
       model: resolved.model,
       code: "AVAILABLE_VIA_BINDING",
-      message: `Workers AI binding responded for ${resolved.model}.`
+      latencyMs,
+      checkedAt,
+      sampleResponse,
+      geminiConfigured: hasGemini,
+      geminiStatus,
+      message: `Workers AI connection healthy for ${resolved.model} (${latencyMs} ms).`
     };
   } catch (e) {
+    const latencyMs = Math.max(0, Date.now() - startedAt);
     const classified = classifyWorkersAiError(e, resolved.model);
-    return { ok: false, available: false, ...classified };
+    return { ok: false, available: false, healthy: false, provider: "WORKERS_AI", latencyMs, checkedAt, geminiConfigured: hasGemini, geminiStatus, ...classified };
+  } finally {
+    if (timerId !== null) clearTimeout(timerId);
   }
 }
 
@@ -1208,7 +1315,36 @@ export async function analyzeScreenshotEvidence({ env, order, bytes, imageInfo, 
     ].join("\n");
     const imgB64 = (geminiApiKey || hasWorkersAi) ? bytesToBase64(bytes) : "";
 
-    if (geminiApiKey) {
+    if (hasWorkersAi) {
+      const timeoutMs = Number(env?.WORKERS_AI_TIMEOUT_MS) || DEFAULT_WORKERS_AI_TIMEOUT_MS;
+      const targetWorkersModel = resolvedWorkers.isSupported && !resolvedWorkers.isDeprecated
+        ? resolvedWorkers.effectiveModel
+        : resolvedWorkers.model;
+      try {
+        const workersOut = await runWorkersAiVision(env.AI, {
+          bytes,
+          imageInfo,
+          prompt,
+          imgB64,
+          model: targetWorkersModel,
+          timeoutMs
+        });
+        analyzerSource = "WORKERS_AI";
+        modelUsed = workersOut.modelUsed || targetWorkersModel;
+        analyzerDiagnostic = "";
+        analyzerError = null;
+        rawText = workersOut.rawText;
+        structured = workersOut.structured;
+      } catch (e) {
+        const classified = e?.classified || classifyWorkersAiError(e, targetWorkersModel);
+        analyzerError = classified;
+        analyzerSource = "WORKERS_AI_ERROR";
+        modelUsed = targetWorkersModel;
+        analyzerDiagnostic = sanitizeAiDiagnostic(classified.message);
+        rawText = "";
+        structured = {};
+      }
+    } else if (geminiApiKey) {
       const configuredModel = cleanStr(env?.GEMINI_VISION_MODEL || "", 80);
       const interactionModel = configuredModel || "gemini-helium";
       try {
@@ -1312,40 +1448,13 @@ export async function analyzeScreenshotEvidence({ env, order, bytes, imageInfo, 
       }
     }
 
-    if (!rawText && hasWorkersAi) {
-      const timeoutMs = Number(env?.WORKERS_AI_TIMEOUT_MS) || DEFAULT_WORKERS_AI_TIMEOUT_MS;
-      try {
-        const workersOut = await runWorkersAiVision(env.AI, {
-          bytes,
-          imageInfo,
-          prompt,
-          imgB64,
-          model: resolvedWorkers.model,
-          timeoutMs
-        });
-        analyzerSource = "WORKERS_AI";
-        modelUsed = workersOut.modelUsed || resolvedWorkers.model;
-        analyzerDiagnostic = "";
-        analyzerError = null;
-        rawText = workersOut.rawText;
-        structured = workersOut.structured;
-      } catch (e) {
-        const classified = e?.classified || classifyWorkersAiError(e, resolvedWorkers.model);
-        analyzerError = classified;
-        analyzerSource = "WORKERS_AI_ERROR";
-        modelUsed = resolvedWorkers.model;
-        analyzerDiagnostic = sanitizeAiDiagnostic(
-          `${analyzerDiagnostic ? analyzerDiagnostic + " | " : ""}${classified.message}`
-        );
-      }
-    }
-
     if (analyzerSource === "NONE" && !analyzerDiagnostic) {
       analyzerDiagnostic = "NO_VISION_PROVIDER_CONFIGURED";
     }
   }
 
-  if (!rawText && env?.ALLOW_PNG_TEXT_CHUNKS === "true" && imageInfo.mimeType === "image/png") {
+  const aiExplicitlyFailed = analyzerSource.endsWith("_ERROR");
+  if (!rawText && !aiExplicitlyFailed && env?.ALLOW_PNG_TEXT_CHUNKS === "true" && imageInfo.mimeType === "image/png") {
     const chunkText = extractPngTextChunks(bytes);
     if (chunkText) {
       analyzerSource = "PNG_TEXT_CHUNK";
@@ -1355,7 +1464,7 @@ export async function analyzeScreenshotEvidence({ env, order, bytes, imageInfo, 
     }
   }
 
-  if (!rawText && clientOcrText) {
+  if (!rawText && !aiExplicitlyFailed && clientOcrText) {
     analyzerSource = "CLIENT_OCR";
     analyzerDiagnostic = "";
     analyzerError = null;
@@ -1373,6 +1482,7 @@ export function evaluateVerificationChecks({
   nowMs,
   analyzerSource = "",
   analyzerDiagnostic = "",
+  modelUsed = "",
   confidenceThreshold = DEFAULT_AI_CONFIDENCE_THRESHOLD,
   pastToleranceSec = DEFAULT_TIME_TOLERANCE_SEC
 }) {
@@ -1425,7 +1535,7 @@ export function evaluateVerificationChecks({
       verificationConfidence: 15,
       manipulationScore,
       timestampComparison: { consistent: false, note: "Unreadable screenshot timestamp" },
-      aiAnalysis: { analyzerSource, analyzerDiagnostic, forensics, manipIndicators, extracted: parsed },
+      aiAnalysis: { analyzerSource, analyzerDiagnostic, modelUsed, forensics, manipIndicators, extracted: parsed },
       reasons: [unavailableReason]
     };
   }
@@ -1575,7 +1685,7 @@ export function evaluateVerificationChecks({
       verificationConfidence: Math.round(confidence),
       manipulationScore,
       timestampComparison,
-      aiAnalysis: { analyzerSource, analyzerDiagnostic, forensics, manipIndicators, extracted: parsed, confidence: Math.round(confidence) },
+      aiAnalysis: { analyzerSource, analyzerDiagnostic, modelUsed, forensics, manipIndicators, extracted: parsed, confidence: Math.round(confidence) },
       reasons: [
         `Screenshot fields matched (${Math.round(confidence)}% confidence; Status, Amount, Receiver UPI, Unique Remark, UTR, Timestamp & Forensics). Awaiting verified provider confirmation or Main Admin approval before key issuance.`
       ]
@@ -1589,7 +1699,7 @@ export function evaluateVerificationChecks({
     verificationConfidence: Math.round(confidence),
     manipulationScore,
     timestampComparison,
-    aiAnalysis: { analyzerSource, analyzerDiagnostic, forensics, manipIndicators, extracted: parsed, confidence: Math.round(confidence) },
+    aiAnalysis: { analyzerSource, analyzerDiagnostic, modelUsed, forensics, manipIndicators, extracted: parsed, confidence: Math.round(confidence) },
     reasons
   };
 }

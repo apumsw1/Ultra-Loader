@@ -2180,7 +2180,13 @@ async function renderPaymentSettingsPage(target){
     + "</div>"
     + "<div class='item' style='margin-top:12px'>"
     + "<h4 style='margin-top:0'>Verification &amp; Retention Summary</h4>"
-    + "<div class='muted'>AI Vision Service: " + (ai.active ? ("<span class='badge badge-ok'>ACTIVE (" + esc(ai.primaryProvider || "VISION") + ")</span>") : "<span class='badge badge-err'>INACTIVE</span>")
+    + "<div class='muted'>AI Vision Service: "
+    + (ai.workersAiBound
+      ? ("<span class='badge badge-ok'>ACTIVE (WORKERS_AI PRIMARY)</span> &bull; Model: <code>" + esc(ai.workersAiModel || "@cf/moondream/moondream3.1-9B-A2B") + "</code>")
+      : ai.active
+        ? ("<span class='badge badge-warn'>ACTIVE (" + esc(ai.primaryProvider || "VISION") + ")</span>")
+        : "<span class='badge badge-err'>WORKERS AI NOT BOUND</span>")
+    + " &bull; Gemini: <span class='badge'>" + esc(ai.geminiStatus || (ai.geminiConfigured ? "CONFIGURED (OPTIONAL)" : "OPTIONAL / NOT CONFIGURED")) + "</span>"
     + " &bull; Confidence Threshold: <b>" + esc(s.aiConfidenceThreshold || 75) + "%</b> &bull; Timestamp Tolerance: <b>" + esc(s.paymentTimeToleranceSec || 120) + "s</b> "
     + "<button type='button' class='secondary' style='margin-left:8px' onclick=\\"openAdminPage('sys_settings')\\">Tune AI Thresholds</button></div>"
     + "</div>"
@@ -2316,7 +2322,7 @@ async function openAiPaymentInspector(orderId){
     + "<b>Verification Status:</b> " + badgeFor(p.verificationResult) + " | <b>Order Status:</b> " + badgeFor(p.paymentStatus) + "<br>"
     + "<b>Bank Settlement:</b> " + (p.bankVerified ? "<span class='badge badge-ok'>Confirmed</span>" : "<span class='badge badge-warn'>Not Bank Confirmed</span>") + "<br>"
     + "<b>Confidence:</b> " + (p.verificationConfidence || 0) + "% | <b>Manipulation Score:</b> " + (p.manipulationScore || 0) + "%<br>"
-    + "<b>AI Analyzer:</b> " + esc(ai.analyzerSource || "-") + (ai.analyzerDiagnostic ? " (" + esc(ai.analyzerDiagnostic) + ")" : "") + "<br>"
+    + "<b>AI Analyzer:</b> " + esc(ai.analyzerSource || "-") + (ai.modelUsed ? " &bull; <code>" + esc(ai.modelUsed) + "</code>" : "") + (ai.analyzerDiagnostic ? " (" + esc(ai.analyzerDiagnostic) + ")" : "") + "<br>"
     + "<b>Forensics Indicators:</b> " + esc((ai.manipIndicators || []).join("; ") || "None detected") + "<br>"
     + "<b>Generated Key:</b> " + esc(p.generatedKeyHint || "None")
     + (p.generatedKeyHint ? " <button type='button' class='secondary' onclick=\\"copyKey('" + esc(p.generatedKeyHint) + "')\\">Copy</button>" : "")
@@ -3541,57 +3547,127 @@ async function renderSystemSettingsPage(target){
   const supportedModels = Array.isArray(ai.supportedWorkersAiModels) && ai.supportedWorkersAiModels.length
     ? ai.supportedWorkersAiModels
     : ["@cf/moondream/moondream3.1-9B-A2B", "@cf/meta/llama-3.2-11b-vision-instruct"];
-  const activeWorkersModel = cfg.workers_ai_vision_model || ai.workersAiModel || "@cf/moondream/moondream3.1-9B-A2B";
+  const activeWorkersModel = cfg.workers_ai_vision_model || ai.configuredWorkersAiModel || ai.workersAiModel || "@cf/moondream/moondream3.1-9B-A2B";
   const modelOptions = supportedModels.map(function(m){
-    return "<option value='" + esc(m) + "'" + (m === activeWorkersModel ? " selected" : "") + ">" + esc(m) + "</option>";
+    const label = m === "@cf/moondream/moondream3.1-9B-A2B" ? (m + " (Default)") : m;
+    return "<option value='" + esc(m) + "'" + (m === activeWorkersModel ? " selected" : "") + ">" + esc(label) + "</option>";
   }).join("");
-  const aiBadge = ai.active
-    ? "<span class='badge badge-ok'>ACTIVE (" + esc(ai.primaryProvider || "VISION") + ")</span>"
-    : "<span class='badge badge-err'>INACTIVE</span>";
-  const aiDetail = ai.active
-    ? ("Gemini: " + (ai.geminiConfigured ? ("Configured (" + esc(ai.geminiModel || "gemini-2.5-flash") + ")") : "Not set")
-      + " | Workers AI: " + (ai.workersAiBound ? ("Bound (" + esc(activeWorkersModel) + ")") : ("Not bound (Default: " + esc(activeWorkersModel) + ")")))
-    : "Configure GEMINI_API_KEY secret or Cloudflare Workers [ai] binding to activate automatic screenshot verification.";
+
+  const workersBadge = ai.workersAiBound
+    ? "<span class='badge badge-ok'>ACTIVE (PRIMARY / DEFAULT)</span>"
+    : ai.geminiConfigured
+      ? "<span class='badge badge-warn'>NOT BOUND (USING OPTIONAL GEMINI)</span>"
+      : "<span class='badge badge-err'>NOT BOUND</span>";
+
+  const geminiBadge = ai.geminiConfigured
+    ? "<span class='badge badge-ok'>CONFIGURED (OPTIONAL)</span>"
+    : "<span class='badge'>OPTIONAL / NOT CONFIGURED</span>";
+
+  const workersNote = ai.workersAiBound
+    ? ("Cloudflare Workers AI binding (env.AI) is active as the primary screenshot verifier using <code>" + esc(activeWorkersModel) + "</code>.")
+    : "Attach Cloudflare Workers [ai] binding (<code>env.AI</code>) to activate primary automatic screenshot verification. While inactive or on failure, screenshots are saved and sent to Pending Manual Review.";
+
+  const geminiNote = ai.geminiConfigured
+    ? ("Optional fallback key detected (Model: <code>" + esc(ai.geminiModel || "gemini-2.5-flash") + "</code>). Workers AI remains primary.")
+    : "Gemini API key is optional and not required when Cloudflare Workers AI is active.";
+
   target.innerHTML = ""
     + "<div class='panel'>" + renderModuleHeader("System Settings & App Config", "config", "Configure AI verification rules and global key pricing.")
-    + "<div class='item' style='margin-bottom:12px'><b>AI Screenshot Vision Service:</b> " + aiBadge + "<div class='muted' style='margin-top:4px'>" + aiDetail + "</div></div>"
+    + "<div class='item' style='margin-bottom:12px;border-left:4px solid " + (ai.workersAiBound ? "var(--green)" : "var(--warn)") + "'>"
+    + "<div style='display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px'>"
+    + "<div><b>Primary AI Screenshot Provider:</b> Cloudflare Workers AI " + workersBadge + "</div>"
+    + "<span class='badge'>Model: " + esc(activeWorkersModel) + "</span>"
+    + "</div>"
+    + "<div class='muted' style='margin-top:6px'>" + workersNote + "</div>"
+    + "<div style='margin-top:8px;padding-top:8px;border-top:1px solid #20344f;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px'>"
+    + "<div><b>Gemini Vision (Optional):</b> " + geminiBadge + "</div>"
+    + "<span class='muted' style='font-size:12px'>" + geminiNote + "</span>"
+    + "</div>"
+    + "<div class='muted' style='margin-top:8px;font-size:12px'>Fail-safe policy: If Workers AI fails or is unavailable, submitted screenshots are saved and routed to <b>Pending Manual Review</b> (never auto-approved).</div>"
+    + "</div>"
     + "<h3>AI Verification &amp; Key Pricing</h3>"
     + "<div class='grid'>"
     + "<div><label>AI Verification Confidence Threshold (%)</label><input id='setConf' type='number' min='40' max='99' value='" + esc(cfg.ai_confidence_threshold || 75) + "'></div>"
     + "<div><label>Payment Timestamp Tolerance (seconds)</label><input id='setTol' type='number' min='30' max='900' value='" + esc(cfg.payment_time_tolerance_sec || 120) + "'></div>"
     + "<div><label>Legacy Global Key Price</label><input id='setKeyPrice' type='number' min='0' value='" + esc(cfg.key_price || 200) + "'></div>"
-    + "<div><label>Workers AI Vision Model</label><select id='setWorkersAiModel'>" + modelOptions + "</select></div>"
+    + "<div><label>Workers AI Vision Model (Primary)</label><select id='setWorkersAiModel'>" + modelOptions + "</select></div>"
     + "</div>"
-    + "<div class='btn-row' style='margin-top:8px'>"
+    + "<div class='btn-row' style='margin-top:10px'>"
     + "<button type='button' class='green' onclick='saveSystemSettings()'>Save System Settings</button>"
-    + "<button type='button' class='blue' onclick='checkWorkersAiModelCatalog()'>Check Workers AI Catalog</button>"
+    + "<button id='testAiHealthBtn' type='button' class='secondary' onclick='checkWorkersAiModelCatalog()'>Test Workers AI Connection &amp; Model Health</button>"
     + "</div>"
-    + "<p id='sysSetMsg' class='msg'></p></div>";
+    + "<p id='sysSetMsg' class='msg'></p>"
+    + "<div id='aiHealthResult' class='item hidden' style='margin-top:10px'></div>"
+    + "</div>";
 }
 
 async function saveSystemSettings(){
+  const msgEl = $("sysSetMsg");
+  if(msgEl) msgEl.textContent = "Saving settings...";
   try{
-    await request("/admin/settings/system", "POST", {
+    const res = await request("/admin/settings/system", "POST", {
       aiConfidenceThreshold: Number($("setConf").value),
       paymentTimeToleranceSec: Number($("setTol").value),
       keyPrice: Number($("setKeyPrice").value),
       workersAiModel: $("setWorkersAiModel") ? $("setWorkersAiModel").value : "@cf/moondream/moondream3.1-9B-A2B"
     });
     showToast("System settings saved");
-    if($("sysSetMsg")) $("sysSetMsg").textContent = "Saved successfully.";
+    const target = $("adminPageContent");
+    if(target && currentAdminPage === "sys_settings"){
+      await renderSystemSettingsPage(target);
+    }
+    if($("sysSetMsg")) $("sysSetMsg").textContent = "Saved successfully (Active Workers AI model: " + ((res.settings && res.settings.workers_ai_vision_model) || "@cf/moondream/moondream3.1-9B-A2B") + ").";
   }catch(e){ if($("sysSetMsg")) $("sysSetMsg").textContent = e.message; }
 }
 
 async function checkWorkersAiModelCatalog(){
   const msgEl = $("sysSetMsg");
-  if(msgEl) msgEl.textContent = "Checking Workers AI model catalog availability...";
+  const box = $("aiHealthResult");
+  const btn = $("testAiHealthBtn");
+  const selected = $("setWorkersAiModel") ? $("setWorkersAiModel").value : "@cf/moondream/moondream3.1-9B-A2B";
+  if(btn) btn.disabled = true;
+  if(msgEl) msgEl.textContent = "Running live Workers AI connection & model health test for " + selected + "...";
+  if(box){
+    box.classList.remove("hidden");
+    box.style.borderLeft = "4px solid var(--accent)";
+    box.innerHTML = "<div class='muted'>Testing Workers AI connection &amp; model <code>" + esc(selected) + "</code>...</div>";
+  }
   try{
-    const selected = $("setWorkersAiModel") ? $("setWorkersAiModel").value : "@cf/moondream/moondream3.1-9B-A2B";
-    const res = await request("/admin/settings/ai-check", "POST", { workersAiModel: selected });
-    if(msgEl) msgEl.textContent = (res.message || "Model available.") + " (" + (res.code || "OK") + ")";
-    showToast("Workers AI model verified");
+    const r = await fetch("/api/admin/settings/ai-check", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "Authorization": "Bearer " + token },
+      body: JSON.stringify({ workersAiModel: selected })
+    });
+    const res = await r.json().catch(function(){ return { ok: false, message: "Invalid server response" }; });
+    const healthy = r.ok && res.ok;
+    if(msgEl) msgEl.textContent = (res.message || (healthy ? "Model healthy." : "Health test failed.")) + (res.code ? " (" + res.code + ")" : "");
+    if(box){
+      box.classList.remove("hidden");
+      box.style.borderLeft = "4px solid " + (healthy ? "var(--green)" : "var(--danger)");
+      box.innerHTML = "<div style='display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px'>"
+        + "<div><b>Workers AI Health Test:</b> " + (healthy ? "<span class='badge badge-ok'>HEALTHY</span>" : "<span class='badge badge-err'>FAILED</span>") + "</div>"
+        + "<span class='badge'>" + esc(res.code || (healthy ? "OK" : "ERROR")) + "</span>"
+        + "</div>"
+        + "<div class='muted' style='margin-top:6px'>"
+        + "<b>Provider:</b> " + esc(res.provider || "WORKERS_AI")
+        + " | <b>Tested Model:</b> <code>" + esc(res.model || selected) + "</code>"
+        + (res.latencyMs !== undefined && res.latencyMs !== null ? (" | <b>Latency:</b> " + esc(res.latencyMs) + " ms") : "")
+        + "</div>"
+        + "<div class='muted' style='margin-top:4px'><b>Result:</b> " + esc(res.message || "-") + "</div>"
+        + (res.sampleResponse ? ("<div class='muted' style='margin-top:4px'><b>Model Response:</b> <code>" + esc(res.sampleResponse) + "</code></div>") : "")
+        + "<div class='muted' style='margin-top:4px'><b>Gemini Fallback:</b> " + esc(res.geminiStatus || "OPTIONAL / NOT CONFIGURED") + (res.checkedAt ? (" | <b>Checked:</b> " + esc(fmtUtcShort(res.checkedAt))) : "") + "</div>";
+    }
+    showToast(healthy ? "Workers AI model verified" : "Workers AI health test failed");
   }catch(e){
-    if(msgEl) msgEl.textContent = e.message || "Workers AI model check failed";
+    const errText = e.message || "Workers AI model check failed";
+    if(msgEl) msgEl.textContent = errText;
+    if(box){
+      box.classList.remove("hidden");
+      box.style.borderLeft = "4px solid var(--danger)";
+      box.innerHTML = "<div><b>Workers AI Health Test:</b> <span class='badge badge-err'>FAILED</span></div><div class='muted' style='margin-top:4px'>" + esc(errText) + "</div>";
+    }
+  }finally{
+    if(btn) btn.disabled = false;
   }
 }
 

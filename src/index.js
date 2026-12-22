@@ -1134,6 +1134,11 @@ async function init(db) {
 
   await db.prepare(`
     INSERT OR IGNORE INTO ul_settings(setting_key,setting_value)
+    VALUES('workers_ai_vision_model', ?)
+  `).bind(DEFAULT_WORKERS_AI_VISION_MODEL).run();
+
+  await db.prepare(`
+    INSERT OR IGNORE INTO ul_settings(setting_key,setting_value)
     VALUES(?, '1')
   `).bind(PACKAGE_VERSION_KEY).run();
 
@@ -5043,6 +5048,7 @@ async function adminRoutes(req, env, db, path) {
       nowMs,
       analyzerSource,
       analyzerDiagnostic,
+      modelUsed,
       confidenceThreshold: sysCfg.ai_confidence_threshold,
       pastToleranceSec: sysCfg.payment_time_tolerance_sec
     });
@@ -6122,9 +6128,20 @@ async function adminRoutes(req, env, db, path) {
   }
 
   if (path === "/api/admin/settings/system" && method === "POST") {
-    const conf = Number(b.aiConfidenceThreshold ?? b.ai_confidence_threshold);
-    const tol = Number(b.paymentTimeToleranceSec ?? b.payment_time_tolerance_sec);
-    const kp = Number(b.keyPrice ?? b.key_price);
+    const existingCfg = await getSystemSettings(db);
+    const hasConf = b.aiConfidenceThreshold !== undefined || b.ai_confidence_threshold !== undefined;
+    const hasTol = b.paymentTimeToleranceSec !== undefined || b.payment_time_tolerance_sec !== undefined;
+    const hasKp = b.keyPrice !== undefined || b.key_price !== undefined;
+
+    const conf = hasConf
+      ? Number(b.aiConfidenceThreshold ?? b.ai_confidence_threshold)
+      : existingCfg.ai_confidence_threshold;
+    const tol = hasTol
+      ? Number(b.paymentTimeToleranceSec ?? b.payment_time_tolerance_sec)
+      : existingCfg.payment_time_tolerance_sec;
+    const kp = hasKp
+      ? Number(b.keyPrice ?? b.key_price)
+      : existingCfg.key_price;
     const requestedWorkersModel = str(b.workersAiModel ?? b.workers_ai_vision_model ?? "", 120);
 
     if (!Number.isFinite(conf) || conf < 40 || conf > 99) {
@@ -6149,7 +6166,6 @@ async function adminRoutes(req, env, db, path) {
       }
       finalWorkersModel = resolved.model;
     } else {
-      const existingCfg = await getSystemSettings(db);
       finalWorkersModel = existingCfg.workers_ai_vision_model;
     }
 
@@ -7993,6 +8009,7 @@ export default {
           nowMs,
           analyzerSource,
           analyzerDiagnostic,
+          modelUsed,
           confidenceThreshold: sysCfg.ai_confidence_threshold,
           pastToleranceSec: sysCfg.payment_time_tolerance_sec
         });

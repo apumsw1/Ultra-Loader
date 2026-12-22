@@ -2533,7 +2533,9 @@ test("29. AI Vision Service (Gemini generateContent fallback, Workers AI fallbac
   assert.equal(reverifyRes.data.verificationResult, "SCREENSHOT_MATCHED");
   assert.equal(reverifyRes.data.activationKey, null);
 
-  // 4. Gemini API with /interactions returning 404 cleanly falls back to gemini-2.5-flash:generateContent -> matches screenshot, then webhook issues key
+  // 4. When Workers AI is not bound, optional Gemini API with /interactions returning 404 cleanly falls back to gemini-2.5-flash:generateContent -> matches screenshot, then webhook issues key
+  const savedAiBinding = env.AI;
+  delete env.AI;
   const origFetch = globalThis.fetch;
   const calledUrls = [];
   globalThis.fetch = async (url) => {
@@ -2637,17 +2639,21 @@ test("29. AI Vision Service (Gemini generateContent fallback, Workers AI fallbac
     globalThis.fetch = origFetch;
   }
 
-  // 6. When Gemini returns HTTP 500 on all models, worker seamlessly falls back to Workers AI (env.AI) and matches screenshot
-  globalThis.fetch = async () => new Response("Service error", { status: 500 });
+  // 6. When Workers AI is attached alongside optional Gemini, Workers AI is PRIMARY and succeeds without calling Gemini
+  let geminiFetchCount = 0;
+  globalThis.fetch = async () => {
+    geminiFetchCount++;
+    return new Response("Should not be called when Workers AI is active", { status: 500 });
+  };
   try {
-    env.AI = {
+    env.AI = savedAiBinding || {
       async run() {
         return {
           response: {
             status: "SUCCESS",
             amount: 50,
             receiverUpi: "store@okicici",
-            payerInfo: "Fallback User",
+            payerInfo: "Primary Workers AI User",
             txnRef: "639988776655",
             paymentDate: nowIso.slice(0, 10),
             paymentTime: nowIso.slice(11, 19) + "Z",
@@ -2660,20 +2666,45 @@ test("29. AI Vision Service (Gemini generateContent fallback, Workers AI fallbac
         };
       }
     };
-    const ordWaiFb = await api(env, "/api/payments/create", {
+    const sysCfgPrimary = await api(env, "/api/admin/settings/system", { token: admToken });
+    assert.equal(sysCfgPrimary.status, 200);
+    assert.equal(sysCfgPrimary.data.aiVision.primaryProvider, "WORKERS_AI");
+
+    const ordWaiPri = await api(env, "/api/payments/create", {
       method: "POST",
       body: { packageId: "plan_1d", deviceId: "DEV-WAI-FB-1", paymentMethod: "PAYTM", requestId: "wai-fb-1" }
     });
-    const upWaiFb = await uploadMultipart(env, {
-      orderId: ordWaiFb.data.orderId,
+    env.AI = {
+      async run() {
+        return {
+          answer: JSON.stringify({
+            status: "SUCCESS",
+            amount: 50,
+            receiverUpi: "store@okicici",
+            payerInfo: "Primary Workers AI User",
+            txnRef: "639988776655",
+            paymentDate: nowIso.slice(0, 10),
+            paymentTime: nowIso.slice(11, 19) + "Z",
+            confidence: 93,
+            aiGenerated: false,
+            edited: false,
+            blurry: false,
+            rawText: `Payment Successful ₹50.00 to store@okicici UTR: 639988776655 ${nowIso}`
+          })
+        };
+      }
+    };
+    const upWaiPri = await uploadMultipart(env, {
+      orderId: ordWaiPri.data.orderId,
       deviceId: "DEV-WAI-FB-1",
-      screenshot: { bytes: makeMinimalPng(800, 1400, 104), name: "waifb.png", type: "image/png" }
+      screenshot: { bytes: makeMinimalPng(800, 1400, 104), name: "waipri.png", type: "image/png" }
     });
-    assert.equal(upWaiFb.status, 200);
-    assert.equal(upWaiFb.data.paymentStatus, "Pending");
-    assert.equal(upWaiFb.data.verificationResult, "SCREENSHOT_MATCHED");
-    assert.ok(upWaiFb.data.paymentTrackingId && upWaiFb.data.paymentTrackingId.startsWith("ULTX-"));
-    assert.equal(upWaiFb.data.activationKey, null);
+    assert.equal(upWaiPri.status, 200);
+    assert.equal(upWaiPri.data.paymentStatus, "Pending");
+    assert.equal(upWaiPri.data.verificationResult, "SCREENSHOT_MATCHED");
+    assert.ok(upWaiPri.data.paymentTrackingId && upWaiPri.data.paymentTrackingId.startsWith("ULTX-"));
+    assert.equal(upWaiPri.data.activationKey, null);
+    assert.equal(geminiFetchCount, 0, "Workers AI is primary so Gemini must not be invoked when Workers AI is active");
   } finally {
     globalThis.fetch = origFetch;
   }
@@ -3827,6 +3858,211 @@ test("35. Payment Tracking ID, Unified Status Checker (Key & Tracking ID), 3-Lan
   assert.ok(html.includes("कृपया अपना Transaction Tracking ID नोट कर लें।"));
   assert.ok(html.includes("NEVER share your full bank account number, UPI PIN, OTP, or password."));
 });
+
+test("36. Workers AI Primary Provider, Optional Gemini Status, Selected Model Execution, Real Health Check, & Preserved Settings", async () => {
+  const sqlite = new DatabaseSync(":memory:");
+  const env = makeEnv(sqlite);
+  env.WORKERS_AI_TIMEOUT_MS = "150";
+
+  // Pre-seed custom DB settings BEFORE first init() / request to prove existing DB values are never overwritten
+  sqlite.exec(`
+    CREATE TABLE IF NOT EXISTS ul_settings (setting_key TEXT PRIMARY KEY, setting_value TEXT NOT NULL);
+    INSERT INTO ul_settings(setting_key, setting_value) VALUES('ai_confidence_threshold', '84');
+    INSERT INTO ul_settings(setting_key, setting_value) VALUES('payment_time_tolerance_sec', '300');
+    INSERT INTO ul_settings(setting_key, setting_value) VALUES('key_price', '275');
+  `);
+
+  const runLog = [];
+  let aiResponder = null;
+  env.AI = {
+    async run(model, input) {
+      runLog.push({ model, input });
+      return await aiResponder(model, input);
+    }
+  };
+
+  const admToken = (await api(env, "/api/admin/login", {
+    method: "POST",
+    body: { password: env.ADMIN_PASSWORD }
+  })).data.token;
+  await configureTestUpi(env, admToken, "store@okicici");
+
+  // 1 & 2 & 3 & 4 & 9: Workers AI is primary & default (@cf/moondream/moondream3.1-9B-A2B), Gemini is OPTIONAL / NOT CONFIGURED, existing DB settings preserved
+  const sys0 = await api(env, "/api/admin/settings/system", { token: admToken });
+  assert.equal(sys0.status, 200);
+  assert.equal(sys0.data.settings.ai_confidence_threshold, 84);
+  assert.equal(sys0.data.settings.payment_time_tolerance_sec, 300);
+  assert.equal(sys0.data.settings.key_price, 275);
+  assert.equal(sys0.data.settings.workers_ai_vision_model, "@cf/moondream/moondream3.1-9B-A2B");
+  assert.equal(sys0.data.aiVision.active, true);
+  assert.equal(sys0.data.aiVision.primaryProvider, "WORKERS_AI");
+  assert.equal(sys0.data.aiVision.defaultProvider, "WORKERS_AI");
+  assert.equal(sys0.data.aiVision.defaultWorkersAiModel, "@cf/moondream/moondream3.1-9B-A2B");
+  assert.equal(sys0.data.aiVision.workersAiBound, true);
+  assert.equal(sys0.data.aiVision.workersAiModel, "@cf/moondream/moondream3.1-9B-A2B");
+  assert.equal(sys0.data.aiVision.geminiConfigured, false);
+  assert.equal(sys0.data.aiVision.geminiOptional, true);
+  assert.equal(sys0.data.aiVision.geminiStatus, "OPTIONAL / NOT CONFIGURED");
+
+  // HTML displays Workers AI as primary, Gemini as OPTIONAL / NOT CONFIGURED, and includes the real health test control
+  const html = await (await worker.fetch(new Request("https://worker.test/"), env)).text();
+  assert.ok(html.includes("OPTIONAL / NOT CONFIGURED"));
+  assert.ok(html.includes("Test Workers AI Connection"));
+  assert.ok(html.includes("aiHealthResult"));
+
+  // 7 & 9: Admin switches Workers AI model to @cf/meta/llama-3.2-11b-vision-instruct via partial update; existing threshold/tolerance/price remain preserved
+  const saveLlama = await api(env, "/api/admin/settings/system", {
+    method: "POST",
+    token: admToken,
+    body: { workersAiModel: "@cf/meta/llama-3.2-11b-vision-instruct" }
+  });
+  assert.equal(saveLlama.status, 200);
+  assert.equal(saveLlama.data.settings.workers_ai_vision_model, "@cf/meta/llama-3.2-11b-vision-instruct");
+  assert.equal(saveLlama.data.settings.ai_confidence_threshold, 84);
+  assert.equal(saveLlama.data.settings.payment_time_tolerance_sec, 300);
+  assert.equal(saveLlama.data.settings.key_price, 275);
+  assert.equal(saveLlama.data.aiVision.workersAiModel, "@cf/meta/llama-3.2-11b-vision-instruct");
+
+  // 8: Real connection/model health test actually calls env.AI.run with the selected Llama 3.2 vision schema and returns latency + sampleResponse
+  aiResponder = async (model, input) => {
+    assert.equal(model, "@cf/meta/llama-3.2-11b-vision-instruct");
+    assert.ok(Array.isArray(input.messages), "Llama 3.2 health probe must use chat messages vision schema");
+    return { response: "OK" };
+  };
+  const healthOk = await api(env, "/api/admin/settings/ai-check", {
+    method: "POST",
+    token: admToken,
+    body: { workersAiModel: "@cf/meta/llama-3.2-11b-vision-instruct" }
+  });
+  assert.equal(healthOk.status, 200);
+  assert.equal(healthOk.data.ok, true);
+  assert.equal(healthOk.data.healthy, true);
+  assert.equal(healthOk.data.provider, "WORKERS_AI");
+  assert.equal(healthOk.data.model, "@cf/meta/llama-3.2-11b-vision-instruct");
+  assert.equal(healthOk.data.code, "AVAILABLE_VIA_BINDING");
+  assert.equal(typeof healthOk.data.latencyMs, "number");
+  assert.equal(healthOk.data.sampleResponse, "OK");
+  assert.equal(healthOk.data.geminiStatus, "OPTIONAL / NOT CONFIGURED");
+
+  // Real health test detects empty/malformed response as failure (422)
+  aiResponder = async () => ({ response: "" });
+  const healthEmpty = await api(env, "/api/admin/settings/ai-check", {
+    method: "POST",
+    token: admToken,
+    body: { workersAiModel: "@cf/meta/llama-3.2-11b-vision-instruct" }
+  });
+  assert.equal(healthEmpty.status, 422);
+  assert.equal(healthEmpty.data.healthy, false);
+  assert.equal(healthEmpty.data.code, "WORKERS_AI_MALFORMED_RESPONSE");
+
+  // 7: Selected model (@cf/meta/llama-3.2-11b-vision-instruct) is actually used by backend upload-screenshot API
+  const nowIso = new Date().toISOString();
+  aiResponder = async (model, input) => {
+    assert.equal(model, "@cf/meta/llama-3.2-11b-vision-instruct");
+    assert.ok(Array.isArray(input.messages));
+    return {
+      response: JSON.stringify({
+        status: "SUCCESS",
+        amount: 50,
+        receiverUpi: "store@okicici",
+        payerInfo: "Llama User",
+        txnRef: "811122223331",
+        paymentDate: nowIso.slice(0, 10),
+        paymentTime: nowIso.slice(11, 19) + "Z",
+        assessment: "GENUINE",
+        genuine: true,
+        confidence: 95,
+        rawText: `Paid ₹50.00 to store@okicici UTR 811122223331 ${nowIso}`
+      })
+    };
+  };
+  const ordLlama = await api(env, "/api/payments/create", {
+    method: "POST",
+    body: { packageId: "plan_1d", deviceId: "DEV-LLAMA-1", paymentMethod: "GPAY", requestId: "llama-1" }
+  });
+  const upLlama = await uploadMultipart(env, {
+    orderId: ordLlama.data.orderId,
+    deviceId: "DEV-LLAMA-1",
+    screenshot: { bytes: makeMinimalPng(800, 1400, 121), name: "llama_ok.png", type: "image/png" }
+  });
+  assert.equal(upLlama.status, 200);
+  assert.equal(upLlama.data.verificationResult, "SCREENSHOT_MATCHED");
+  assert.equal(upLlama.data.activationKey, null);
+  assert.equal(runLog[runLog.length - 1].model, "@cf/meta/llama-3.2-11b-vision-instruct");
+
+  // 5 & 6: When Workers AI fails (even if GEMINI_API_KEY is also set), save screenshot and send to Pending Manual Review with ZERO auto-key
+  env.GEMINI_API_KEY = "optional-gemini-key";
+  aiResponder = async () => {
+    const err = new Error("Workers AI upstream 5003 failure");
+    err.code = 5003;
+    throw err;
+  };
+  const ordFail = await api(env, "/api/payments/create", {
+    method: "POST",
+    body: { packageId: "plan_1d", deviceId: "DEV-WAI-FAIL-1", paymentMethod: "PHONEPE", requestId: "wai-fail-1" }
+  });
+  const upFail = await uploadMultipart(env, {
+    orderId: ordFail.data.orderId,
+    deviceId: "DEV-WAI-FAIL-1",
+    screenshot: { bytes: makeMinimalPng(800, 1400, 122), name: "wai_fail.png", type: "image/png" }
+  });
+  assert.equal(upFail.status, 422);
+  assert.equal(upFail.data.paymentStatus, "Pending Review");
+  assert.equal(upFail.data.verificationStatus, "MANUAL_REVIEW");
+  assert.equal(upFail.data.verificationResult, "REVIEW REQUIRED");
+  assert.equal(upFail.data.activationKey, null);
+
+  const savedShot = sqlite.prepare("SELECT * FROM payment_screenshots WHERE order_id=?").get(ordFail.data.orderId);
+  assert.ok(savedShot && savedShot.image_data, "Screenshot must be saved when Workers AI fails");
+  const trackFail = sqlite.prepare("SELECT verification_status FROM payment_tracking_records WHERE order_id=?").get(ordFail.data.orderId);
+  assert.equal(trackFail.verification_status, "MANUAL_REVIEW");
+  const keysCountBeforeApprove = sqlite.prepare("SELECT COUNT(*) AS c FROM activation_keys WHERE order_id=?").get(ordFail.data.orderId);
+  assert.equal(Number(keysCountBeforeApprove.c), 0, "Zero keys may be generated when AI verification fails");
+
+  // Re-verify after switching back to default @cf/moondream/moondream3.1-9B-A2B -> uses Moondream and matches
+  await api(env, "/api/admin/settings/system", {
+    method: "POST",
+    token: admToken,
+    body: { workersAiModel: "@cf/moondream/moondream3.1-9B-A2B" }
+  });
+  aiResponder = async (model, input) => {
+    assert.equal(model, "@cf/moondream/moondream3.1-9B-A2B");
+    assert.equal(input.task, "query");
+    return {
+      answer: JSON.stringify({
+        status: "SUCCESS",
+        amount: 50,
+        receiverUpi: "store@okicici",
+        payerInfo: "Recovered User",
+        txnRef: "811122223339",
+        paymentDate: nowIso.slice(0, 10),
+        paymentTime: nowIso.slice(11, 19) + "Z",
+        assessment: "GENUINE",
+        genuine: true,
+        confidence: 96,
+        rawText: `Paid ₹50.00 to store@okicici UTR 811122223339 ${nowIso}`
+      })
+    };
+  };
+  const reverifyOk = await api(env, "/api/admin/purchases/reverify", {
+    method: "POST",
+    token: admToken,
+    body: { orderId: ordFail.data.orderId }
+  });
+  assert.equal(reverifyOk.status, 200);
+  assert.equal(reverifyOk.data.verificationResult, "SCREENSHOT_MATCHED");
+  assert.equal(reverifyOk.data.activationKey, null);
+
+  // Admin manual approval completes workflow and issues 1 ACTIVE key
+  const approveOk = await api(env, "/api/admin/purchases/decision", {
+    method: "POST",
+    token: admToken,
+    body: { orderId: ordFail.data.orderId, action: "APPROVE", upiTxnRef: "811122223339" }
+  });
+  assert.equal(approveOk.status, 200);
+  assert.ok(approveOk.data.key && approveOk.data.key.startsWith("UL-"));
+});
+
 
 
 
