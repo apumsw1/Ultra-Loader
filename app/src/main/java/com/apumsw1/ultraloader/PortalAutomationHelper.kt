@@ -9,6 +9,7 @@ import android.net.NetworkCapabilities
 import android.net.wifi.WifiInfo
 import android.net.wifi.WifiManager
 import android.os.Build
+import android.os.SystemClock
 import org.json.JSONObject
 import java.net.URI
 import java.util.Locale
@@ -95,6 +96,8 @@ object VpnAutomationBridge {
     const val VPN_PACKAGE = "com.fast.free.unblock.thunder.vpn"
     const val VPN_DIALOG_PACKAGE = "com.android.vpndialogs"
     const val ACTION_RETURN_FROM_VPN = "com.apumsw1.ultraloader.RETURN_FROM_VPN"
+    const val ACTION_RETURN_FROM_VPN_TIMEOUT = "com.apumsw1.ultraloader.RETURN_FROM_VPN_TIMEOUT"
+    const val DEFAULT_FALLBACK_TIMEOUT_MS = 120_000L
 
     @Volatile
     var appInForeground: Boolean = false
@@ -111,20 +114,155 @@ object VpnAutomationBridge {
     @Volatile
     private var lastClickAtMs: Long = 0L
 
+    @Volatile
+    private var fallbackSessionId: Long = 0L
+
+    @Volatile
+    private var fallbackDeadlineElapsedMs: Long = 0L
+
+    @Volatile
+    private var logoutFallbackTriggered: Boolean = false
+
+    @Volatile
+    private var normalVpnLogoutStarted: Boolean = false
+
+    @Volatile
+    private var fallbackReturnClaimed: Boolean = false
+
+    @Synchronized
+    fun startFallbackWindowIfNeeded(
+        sessionId: Long,
+        timeoutMs: Long = DEFAULT_FALLBACK_TIMEOUT_MS,
+        nowElapsedMs: Long = SystemClock.elapsedRealtime()
+    ): Long {
+        if (fallbackSessionId == sessionId && fallbackDeadlineElapsedMs > 0L) {
+            return fallbackDeadlineElapsedMs
+        }
+        fallbackSessionId = sessionId
+        fallbackDeadlineElapsedMs = nowElapsedMs + timeoutMs
+        logoutFallbackTriggered = false
+        normalVpnLogoutStarted = false
+        fallbackReturnClaimed = false
+        android.util.Log.i(
+            TAG,
+            "Started 120s VPN fallback window session=$sessionId deadlineElapsed=$fallbackDeadlineElapsedMs"
+        )
+        return fallbackDeadlineElapsedMs
+    }
+
+    @Synchronized
+    fun restoreFallbackWindow(
+        sessionId: Long,
+        deadlineElapsedMs: Long,
+        fallbackTriggered: Boolean,
+        normalVpnStarted: Boolean
+    ) {
+        fallbackSessionId = sessionId
+        fallbackDeadlineElapsedMs = deadlineElapsedMs
+        logoutFallbackTriggered = fallbackTriggered
+        normalVpnLogoutStarted = normalVpnStarted
+        if (!fallbackTriggered) {
+            fallbackReturnClaimed = false
+        }
+    }
+
+    fun getFallbackSessionId(): Long = fallbackSessionId
+
+    fun getFallbackDeadlineElapsedMs(): Long = fallbackDeadlineElapsedMs
+
+    fun isLogoutFallbackTriggered(): Boolean = logoutFallbackTriggered
+
+    fun isNormalVpnLogoutStarted(): Boolean = normalVpnLogoutStarted
+
+    fun hasFallbackDeadlineExpired(nowElapsedMs: Long = SystemClock.elapsedRealtime()): Boolean {
+        return fallbackDeadlineElapsedMs > 0L && nowElapsedMs >= fallbackDeadlineElapsedMs
+    }
+
+    fun remainingFallbackMs(nowElapsedMs: Long = SystemClock.elapsedRealtime()): Long {
+        if (fallbackDeadlineElapsedMs <= 0L) return 0L
+        return (fallbackDeadlineElapsedMs - nowElapsedMs).coerceAtLeast(0L)
+    }
+
+    fun isFallbackWaitActive(): Boolean {
+        return fallbackDeadlineElapsedMs > 0L && !logoutFallbackTriggered && !normalVpnLogoutStarted
+    }
+
+    @Synchronized
+    fun tryClaimFallbackTrigger(): Boolean {
+        if (logoutFallbackTriggered || normalVpnLogoutStarted) return false
+        logoutFallbackTriggered = true
+        disarm()
+        android.util.Log.w(TAG, "Claimed 120s VPN fallback trigger for session=$fallbackSessionId")
+        return true
+    }
+
+    @Synchronized
+    fun tryClaimFallbackReturnToApp(): Boolean {
+        if (fallbackReturnClaimed) return false
+        fallbackReturnClaimed = true
+        return true
+    }
+
+    @Synchronized
+    fun tryClaimNormalVpnLogout(): Boolean {
+        if (logoutFallbackTriggered || normalVpnLogoutStarted) return false
+        normalVpnLogoutStarted = true
+        android.util.Log.i(TAG, "Claimed normal VPN logout for session=$fallbackSessionId")
+        return true
+    }
+
+    @Synchronized
+    fun releaseNormalVpnLogoutClaim() {
+        if (!logoutFallbackTriggered) {
+            normalVpnLogoutStarted = false
+        }
+    }
+
+    @Synchronized
+    fun resetFallbackState() {
+        fallbackSessionId = 0L
+        fallbackDeadlineElapsedMs = 0L
+        logoutFallbackTriggered = false
+        normalVpnLogoutStarted = false
+        fallbackReturnClaimed = false
+    }
+
     fun arm(timeoutMs: Long = 60_000L) {
+        if (logoutFallbackTriggered || hasFallbackDeadlineExpired()) {
+            disarm()
+            return
+        }
+        val effectiveTimeout = if (fallbackDeadlineElapsedMs > 0L) {
+            timeoutMs.coerceAtMost(remainingFallbackMs().coerceAtLeast(1L))
+        } else {
+            timeoutMs
+        }
         val now = System.currentTimeMillis()
-        armedUntilMs = now + timeoutMs
+        armedUntilMs = now + effectiveTimeout
         returnToAppClaimed = false
         clickAttempts = 0
         lastClickAtMs = 0L
-        android.util.Log.i(TAG, "Armed VPN bridge for ${timeoutMs}ms")
+        android.util.Log.i(TAG, "Armed VPN bridge for ${effectiveTimeout}ms")
     }
 
     fun extendArmIfNeeded(minRemainingMs: Long = 20_000L, extensionMs: Long = 35_000L) {
+        if (logoutFallbackTriggered || hasFallbackDeadlineExpired()) {
+            disarm()
+            return
+        }
         val now = System.currentTimeMillis()
         if (armedUntilMs > 0L && armedUntilMs - now < minRemainingMs) {
-            armedUntilMs = now + extensionMs
-            android.util.Log.d(TAG, "Extended VPN bridge deadline by ${extensionMs}ms")
+            val cappedExtension = if (fallbackDeadlineElapsedMs > 0L) {
+                extensionMs.coerceAtMost(remainingFallbackMs())
+            } else {
+                extensionMs
+            }
+            if (cappedExtension <= 0L) {
+                disarm()
+                return
+            }
+            armedUntilMs = now + cappedExtension
+            android.util.Log.d(TAG, "Extended VPN bridge deadline by ${cappedExtension}ms")
         }
     }
 
@@ -137,15 +275,21 @@ object VpnAutomationBridge {
         lastClickAtMs = 0L
     }
 
-    fun isArmed(): Boolean = System.currentTimeMillis() < armedUntilMs
+    fun isArmed(): Boolean {
+        if (logoutFallbackTriggered || hasFallbackDeadlineExpired()) return false
+        return System.currentTimeMillis() < armedUntilMs
+    }
 
-    fun remainingArmMs(): Long = (armedUntilMs - System.currentTimeMillis()).coerceAtLeast(0L)
+    fun remainingArmMs(): Long {
+        if (logoutFallbackTriggered || hasFallbackDeadlineExpired()) return 0L
+        return (armedUntilMs - System.currentTimeMillis()).coerceAtLeast(0L)
+    }
 
     fun getClickAttempts(): Int = clickAttempts
 
     @Synchronized
     fun claimReturnToApp(): Boolean {
-        if (returnToAppClaimed) return false
+        if (logoutFallbackTriggered || returnToAppClaimed) return false
         returnToAppClaimed = true
         return true
     }

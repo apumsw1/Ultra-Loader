@@ -64,6 +64,7 @@ class MainActivity : AppCompatActivity() {
             "com.fast.free.unblock.thunder.vpn"
 
         private const val VPN_RETURN_LOGOUT_DELAY_MS = 3000L
+        private const val VPN_LOGOUT_FALLBACK_TIMEOUT_MS = 120_000L
         private const val LOGOUT_SEARCH_TIMEOUT_MS = 60_000L
         private const val PORTAL_LOAD_WATCHDOG_MS = 10_000L
 
@@ -164,6 +165,13 @@ private var isActivityInForeground = false
 private var vpnConnectedConfirmed = false
 private var startupPortalChecked = false
 
+private val logoutStateLock = Any()
+@Volatile private var vpnFallbackDeadlineElapsedMs = 0L
+@Volatile private var logoutFallbackTriggered = false
+@Volatile private var normalVpnLogoutStarted = false
+@Volatile private var logoutStartedWhileBackgrounded = false
+private var lastLogoutPageReloadTarget: String? = null
+
 private var stepNotificationUrlDetected = false
 private var stepOriginalPortalOpened = false
 private var stepLoginCompleted = false
@@ -228,22 +236,56 @@ private val checkLoginRunnable = Runnable { checkPortalLogin() }
 private val detectLogoutRunnable = Runnable { detectLogoutControl() }
 private val vpnWaitPollRunnable = Runnable {
     if (stage == Stage.WAIT_VPN && !isFinishing && !isDestroyed) {
-        if (isVpnAutoConnectEnabled()) {
+        if (!logoutFallbackTriggered && hasVpnFallbackDeadlineExpired()) {
+            checkAndTriggerVpnFallbackTimeout()
+            return@Runnable
+        }
+        if (isVpnAutoConnectEnabled() && !logoutFallbackTriggered && !hasVpnFallbackDeadlineExpired()) {
             VpnAutomationBridge.extendArmIfNeeded()
         }
         checkVpnStatus()
     }
 }
+private val vpnFallbackTimeoutRunnable = Runnable {
+    if (!isFinishing && !isDestroyed) {
+        checkAndTriggerVpnFallbackTimeout()
+    }
+}
+private val fallbackBackgroundLogoutRunnable = Runnable {
+    if (!isFinishing && !isDestroyed &&
+        logoutFallbackTriggered &&
+        stage == Stage.LOGOUT &&
+        !stepLogoutVerified &&
+        !logoutSearchRunning &&
+        !secondLoginTimerRunning
+    ) {
+        if (!isActivityInForeground) {
+            logoutStartedWhileBackgrounded = true
+        }
+        if (logoutSearchStartedAt == 0L) {
+            logoutSearchStartedAt = SystemClock.elapsedRealtime()
+        }
+        clickPortalLogout()
+    }
+}
 private val vpnReturnLogoutDelayRunnable = Runnable {
     vpnReturnDelayPending = false
     if (stage == Stage.LOGOUT && isActivityInForeground && !isFinishing && !isDestroyed) {
+        if (logoutFallbackTriggered) {
+            return@Runnable
+        }
         if (!isVpnConnected()) {
-            onVpnStateChanged(false)
+            if (hasVpnFallbackDeadlineExpired()) {
+                triggerVpnTimeoutLogoutFallback()
+            } else {
+                onVpnStateChanged(false)
+            }
         } else {
             Log.i(TAG, "Exact 3s post-VPN wait elapsed; starting 60s Logout loop")
             stepReturnedFromVpnToWebView = true
             logoutSearchStartedAt = SystemClock.elapsedRealtime()
             lastLogoutPageReloadAt = 0L
+            lastLogoutPageReloadTarget = null
             clickPortalLogout()
         }
     }
@@ -284,6 +326,7 @@ private var networkCallbackRegistered = false
 private var wifiCallbackRegistered = false
 private var vpnCallbackRegistered = false
 private var wifiPortalReceiverRegistered = false
+private var wifiFallbackTimeoutReceiverRegistered = false
 private var wifiStateReceiverRegistered = false
 private var systemBatteryReceiverRegistered = false
 private var lastWifiCapabilities: NetworkCapabilities? = null
@@ -313,6 +356,17 @@ private val wifiPortalReceiver = object : BroadcastReceiver() {
         val detectionType = intent.getStringExtra("detection_type")
         val detectedAt = intent.getLongExtra("detected_at", System.currentTimeMillis())
         handleDetectedPortalLaunch(detectedUrl, detectionType, detectedAt)
+    }
+}
+
+private val vpnFallbackTimeoutReceiver = object : BroadcastReceiver() {
+    override fun onReceive(context: Context?, intent: Intent?) {
+        if (intent?.action != PortalMonitorService.ACTION_VPN_FALLBACK_TIMEOUT) return
+        handler.post {
+            if (!isFinishing && !isDestroyed) {
+                checkAndTriggerVpnFallbackTimeout()
+            }
+        }
     }
 }
 
@@ -360,7 +414,7 @@ private fun resetForNewWifiSession(cm: ConnectivityManager?, newWifi: Network?, 
     Log.i(TAG, "Resetting portal session for Wi-Fi change ($activeWifiFingerprint -> $newFingerprint)")
     workflowSessionId++
     cancelWorkflowCallbacks()
-    VpnAutomationBridge.disarm()
+    resetVpnFallbackState()
     PortalMonitorService.cancelVpnReturnNotification(this)
     cm?.let { PortalNetworkHelper.clearProcessNetworkBinding(it) }
     WifiNotificationListener.clearSessionState(this)
@@ -573,6 +627,14 @@ private val updater = object : Runnable {
     override fun run() {
         if (!appInitialized || isFinishing || isDestroyed) return
 
+        if (stage == Stage.WAIT_VPN &&
+            !logoutFallbackTriggered &&
+            !normalVpnLogoutStarted &&
+            hasVpnFallbackDeadlineExpired()
+        ) {
+            checkAndTriggerVpnFallbackTimeout()
+        }
+
         updateRouterInfo()
         updateDeviceDataUsage()
         updateActivationStatus()
@@ -630,6 +692,10 @@ override fun onCreate(savedInstanceState: Bundle?) {
 
 private fun restoreWorkflowInstanceState(savedInstanceState: Bundle) {
     pendingWebViewState = savedInstanceState.getBundle("webview_state")
+    val restoredSessionId = savedInstanceState.getLong("workflow_session_id", 0L)
+    if (restoredSessionId > 0L) {
+        workflowSessionId = restoredSessionId
+    }
     stage = try {
         Stage.valueOf(savedInstanceState.getString("stage", Stage.IDLE.name) ?: Stage.IDLE.name)
     } catch (_: Exception) {
@@ -641,6 +707,12 @@ private fun restoreWorkflowInstanceState(savedInstanceState: Bundle) {
     completedSessionUrl = savedInstanceState.getString("completed_session_url", null)
     autoLaunchConsumedForWifiSession = savedInstanceState.getBoolean("auto_launch_consumed", false)
     vpnOpened = savedInstanceState.getBoolean("vpn_opened", false)
+    vpnOpenedAtMs = savedInstanceState.getLong("vpn_opened_at_ms", 0L)
+    vpnFallbackDeadlineElapsedMs = savedInstanceState.getLong("vpn_fallback_deadline_elapsed", 0L)
+    logoutFallbackTriggered = savedInstanceState.getBoolean("logout_fallback_triggered", false)
+    normalVpnLogoutStarted = savedInstanceState.getBoolean("normal_vpn_logout_started", false)
+    awaitingLogoutPageReload = savedInstanceState.getBoolean("awaiting_logout_page_reload", false)
+    logoutSearchStartedAt = savedInstanceState.getLong("logout_search_started_at", 0L)
     loginSubmitted = savedInstanceState.getBoolean("login_submitted", false)
     vpnConnectedConfirmed = savedInstanceState.getBoolean("vpn_connected_confirmed", false)
     secondLoginButtonFound = savedInstanceState.getBoolean("second_login_button_found", false)
@@ -655,10 +727,19 @@ private fun restoreWorkflowInstanceState(savedInstanceState: Bundle) {
     googlePageLoadedInWebView = savedInstanceState.getBoolean("step_google_loaded", false)
     realInternetProbeVerified = savedInstanceState.getBoolean("step_real_net", false)
     netWorkingVerified = savedInstanceState.getBoolean("net_working_verified", false)
+    if (vpnFallbackDeadlineElapsedMs > 0L && !stepLogoutVerified) {
+        VpnAutomationBridge.restoreFallbackWindow(
+            sessionId = workflowSessionId,
+            deadlineElapsedMs = vpnFallbackDeadlineElapsedMs,
+            fallbackTriggered = logoutFallbackTriggered,
+            normalVpnStarted = normalVpnLogoutStarted
+        )
+    }
 }
 
 override fun onSaveInstanceState(outState: Bundle) {
     super.onSaveInstanceState(outState)
+    outState.putLong("workflow_session_id", workflowSessionId)
     outState.putString("stage", stage.name)
     outState.putString("portal_url", portalUrl)
     outState.putString("active_session_url", activeSessionUrl)
@@ -666,6 +747,12 @@ override fun onSaveInstanceState(outState: Bundle) {
     outState.putString("completed_session_url", completedSessionUrl)
     outState.putBoolean("auto_launch_consumed", autoLaunchConsumedForWifiSession)
     outState.putBoolean("vpn_opened", vpnOpened)
+    outState.putLong("vpn_opened_at_ms", vpnOpenedAtMs)
+    outState.putLong("vpn_fallback_deadline_elapsed", vpnFallbackDeadlineElapsedMs)
+    outState.putBoolean("logout_fallback_triggered", logoutFallbackTriggered)
+    outState.putBoolean("normal_vpn_logout_started", normalVpnLogoutStarted)
+    outState.putBoolean("awaiting_logout_page_reload", awaitingLogoutPageReload)
+    outState.putLong("logout_search_started_at", logoutSearchStartedAt)
     outState.putBoolean("login_submitted", loginSubmitted)
     outState.putBoolean("vpn_connected_confirmed", vpnConnectedConfirmed)
     outState.putBoolean("second_login_button_found", secondLoginButtonFound)
@@ -830,9 +917,11 @@ private fun initializeApplication() {
 
     registerLicenseNetworkCallback()
     registerWifiPortalReceiver()
+    registerVpnFallbackTimeoutReceiver()
     registerWifiStateReceiver()
     registerSystemBatteryReceiver()
     restorePersistedLogoutControl()
+    restorePersistedVpnFallbackStateIfNeeded()
 
     handler.post(updater)
     handler.post(globeUpdater)
@@ -906,6 +995,8 @@ private fun initializeApplication() {
     val handledIncoming = handleIncomingLaunchIntent(intent)
     if (!handledIncoming && stage == Stage.IDLE) {
         checkExistingWifiPortalOnStartup()
+    } else if (stage == Stage.WAIT_VPN && vpnFallbackDeadlineElapsedMs > 0L && !logoutFallbackTriggered) {
+        scheduleVpnFallbackTimeoutCheck()
     }
 
     refreshSystemMetrics(null)
@@ -1821,15 +1912,23 @@ private fun createScreen() {
                         detectLogoutControl()
                     }
                     Stage.LOGOUT -> {
+                        logoutStartedWhileBackgrounded = false
                         if (awaitingLogoutPageReload) {
                             awaitingLogoutPageReload = false
                             handler.removeCallbacks(logoutRetryRunnable)
+                            handler.removeCallbacks(fallbackBackgroundLogoutRunnable)
                             clickPortalLogout()
                         }
                     }
                     Stage.VERIFY_LOGOUT -> {
                         handler.removeCallbacks(verifyLogoutRunnable)
-                        verifyPortalLogout()
+                        if (logoutVerifyRunning) {
+                            if (!stepLogoutVerified) {
+                                handler.postDelayed(verifyLogoutRunnable, 350L)
+                            }
+                        } else {
+                            verifyPortalLogout()
+                        }
                     }
                     Stage.WAIT_SECOND_LOGIN -> {
                         if (secondLoginButtonFound) {
@@ -2843,6 +2942,8 @@ private fun cancelWorkflowCallbacks() {
     handler.removeCallbacks(checkLoginRunnable)
     handler.removeCallbacks(detectLogoutRunnable)
     handler.removeCallbacks(vpnWaitPollRunnable)
+    handler.removeCallbacks(vpnFallbackTimeoutRunnable)
+    handler.removeCallbacks(fallbackBackgroundLogoutRunnable)
     handler.removeCallbacks(vpnReturnLogoutDelayRunnable)
     handler.removeCallbacks(logoutRetryRunnable)
     handler.removeCallbacks(verifyLogoutRunnable)
@@ -2986,6 +3087,7 @@ private fun startPortalProcess(userInitiated: Boolean = false) {
     }
 
     cancelWorkflowCallbacks()
+    resetVpnFallbackState()
     VpnAutomationBridge.disarm()
     PortalMonitorService.cancelVpnReturnNotification(this)
     hideFloatingConnectedStatus()
@@ -3503,6 +3605,272 @@ private fun detectLogoutControl() {
     }
 }
 
+private fun startVpnFallbackTimerIfNeeded() {
+    var startedNow = false
+    synchronized(logoutStateLock) {
+        if (vpnFallbackDeadlineElapsedMs == 0L) {
+            val nowElapsed = SystemClock.elapsedRealtime()
+            vpnFallbackDeadlineElapsedMs = VpnAutomationBridge.startFallbackWindowIfNeeded(
+                sessionId = workflowSessionId,
+                timeoutMs = VPN_LOGOUT_FALLBACK_TIMEOUT_MS,
+                nowElapsedMs = nowElapsed
+            )
+            logoutFallbackTriggered = false
+            normalVpnLogoutStarted = false
+            logoutStartedWhileBackgrounded = false
+            persistVpnFallbackPrefs()
+            startedNow = true
+        }
+    }
+    if (!logoutFallbackTriggered && !normalVpnLogoutStarted) {
+        notifyMonitorServiceFallbackWatch(true)
+        scheduleVpnFallbackTimeoutCheck()
+    }
+    if (startedNow) {
+        Log.i(TAG, "Started 120s VPN logout fallback timer session=$workflowSessionId deadlineElapsed=$vpnFallbackDeadlineElapsedMs")
+        workflowStatus("AUTO LOGOUT FALLBACK: 120s")
+        pushTerminalEvent("FALLBACK TIMER: 120s", cyan, allowPortalWord = false)
+    }
+}
+
+private fun hasVpnFallbackDeadlineExpired(nowElapsedMs: Long = SystemClock.elapsedRealtime()): Boolean {
+    return vpnFallbackDeadlineElapsedMs > 0L && nowElapsedMs >= vpnFallbackDeadlineElapsedMs
+}
+
+private fun remainingVpnFallbackMs(nowElapsedMs: Long = SystemClock.elapsedRealtime()): Long {
+    if (vpnFallbackDeadlineElapsedMs <= 0L) return 0L
+    return (vpnFallbackDeadlineElapsedMs - nowElapsedMs).coerceAtLeast(0L)
+}
+
+private fun scheduleVpnFallbackTimeoutCheck() {
+    handler.removeCallbacks(vpnFallbackTimeoutRunnable)
+    if (vpnFallbackDeadlineElapsedMs <= 0L ||
+        logoutFallbackTriggered ||
+        normalVpnLogoutStarted ||
+        stepLogoutVerified ||
+        isFinishing ||
+        isDestroyed
+    ) {
+        return
+    }
+    if (stage != Stage.WAIT_VPN && !(stage == Stage.LOGOUT && vpnReturnDelayPending)) {
+        return
+    }
+    val remainingMs = remainingVpnFallbackMs()
+    handler.postDelayed(vpnFallbackTimeoutRunnable, remainingMs)
+}
+
+private fun persistVpnFallbackPrefs() {
+    try {
+        getSharedPreferences(WifiNotificationListener.PREFS, Context.MODE_PRIVATE)
+            .edit()
+            .putLong("vpn_fallback_session_id", workflowSessionId)
+            .putLong("vpn_fallback_deadline_elapsed", vpnFallbackDeadlineElapsedMs)
+            .putBoolean("vpn_fallback_triggered", logoutFallbackTriggered)
+            .putBoolean("vpn_normal_logout_started", normalVpnLogoutStarted)
+            .putString("vpn_fallback_portal_url", portalUrl)
+            .apply()
+    } catch (_: Exception) {
+    }
+}
+
+private fun clearVpnFallbackPrefs() {
+    try {
+        getSharedPreferences(WifiNotificationListener.PREFS, Context.MODE_PRIVATE)
+            .edit()
+            .remove("vpn_fallback_session_id")
+            .remove("vpn_fallback_deadline_elapsed")
+            .remove("vpn_fallback_triggered")
+            .remove("vpn_normal_logout_started")
+            .remove("vpn_fallback_portal_url")
+            .apply()
+    } catch (_: Exception) {
+    }
+}
+
+private fun restorePersistedVpnFallbackStateIfNeeded() {
+    try {
+        if (vpnFallbackDeadlineElapsedMs > 0L || stepLogoutVerified || netWorkingVerified) return
+        val prefs = getSharedPreferences(WifiNotificationListener.PREFS, Context.MODE_PRIVATE)
+        val savedSession = prefs.getLong("vpn_fallback_session_id", 0L)
+        val savedDeadline = prefs.getLong("vpn_fallback_deadline_elapsed", 0L)
+        val savedFallback = prefs.getBoolean("vpn_fallback_triggered", false)
+        val savedNormal = prefs.getBoolean("vpn_normal_logout_started", false)
+        val savedPortalUrl = prefs.getString("vpn_fallback_portal_url", null).orEmpty()
+        val nowElapsed = SystemClock.elapsedRealtime()
+        if (savedSession <= 0L || savedDeadline <= 0L || detectedLogoutControl == null) return
+        // Ignore stale state from a previous device boot where elapsedRealtime would be far behind.
+        if (savedDeadline - nowElapsed > VPN_LOGOUT_FALLBACK_TIMEOUT_MS * 2L) return
+
+        synchronized(logoutStateLock) {
+            if (workflowSessionId == 0L) {
+                workflowSessionId = savedSession
+            }
+            if (portalUrl.isBlank() && savedPortalUrl.isNotBlank()) {
+                portalUrl = savedPortalUrl
+            }
+            vpnFallbackDeadlineElapsedMs = savedDeadline
+            logoutFallbackTriggered = savedFallback
+            normalVpnLogoutStarted = savedNormal
+            if (stage == Stage.IDLE) {
+                stepLoginCompleted = true
+                stepLogoutControlDetected = true
+                stage = if (savedFallback || savedNormal) Stage.LOGOUT else Stage.WAIT_VPN
+            }
+            VpnAutomationBridge.restoreFallbackWindow(
+                sessionId = workflowSessionId,
+                deadlineElapsedMs = vpnFallbackDeadlineElapsedMs,
+                fallbackTriggered = logoutFallbackTriggered,
+                normalVpnStarted = normalVpnLogoutStarted
+            )
+        }
+    } catch (_: Exception) {
+    }
+}
+
+private fun cancelVpnFallbackTimer() {
+    synchronized(logoutStateLock) {
+        handler.removeCallbacks(vpnFallbackTimeoutRunnable)
+        handler.removeCallbacks(fallbackBackgroundLogoutRunnable)
+        notifyMonitorServiceFallbackWatch(false)
+        clearVpnFallbackPrefs()
+    }
+}
+
+private fun resetVpnFallbackState() {
+    synchronized(logoutStateLock) {
+        handler.removeCallbacks(vpnFallbackTimeoutRunnable)
+        handler.removeCallbacks(fallbackBackgroundLogoutRunnable)
+        vpnFallbackDeadlineElapsedMs = 0L
+        logoutFallbackTriggered = false
+        normalVpnLogoutStarted = false
+        logoutStartedWhileBackgrounded = false
+        lastLogoutPageReloadTarget = null
+        VpnAutomationBridge.resetFallbackState()
+        clearVpnFallbackPrefs()
+        notifyMonitorServiceFallbackWatch(false)
+    }
+}
+
+private fun notifyMonitorServiceFallbackWatch(start: Boolean) {
+    try {
+        val svcIntent = Intent(this, PortalMonitorService::class.java).apply {
+            action = if (start) {
+                PortalMonitorService.ACTION_START_VPN_FALLBACK_WATCH
+            } else {
+                PortalMonitorService.ACTION_CANCEL_VPN_FALLBACK_WATCH
+            }
+        }
+        startService(svcIntent)
+    } catch (_: Exception) {
+    }
+}
+
+private fun bringAppToForegroundForFallback() {
+    try {
+        VpnAutoConnectService.requestReturnForFallbackTimeout(this)
+    } catch (_: Exception) {
+    }
+    try {
+        val returnIntent = Intent(this, MainActivity::class.java).apply {
+            action = VpnAutomationBridge.ACTION_RETURN_FROM_VPN_TIMEOUT
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or
+                Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or
+                Intent.FLAG_ACTIVITY_SINGLE_TOP
+        }
+        startActivity(returnIntent)
+    } catch (_: Exception) {
+    }
+}
+
+private fun checkAndTriggerVpnFallbackTimeout() {
+    if (isFinishing || isDestroyed) return
+    if (stepLogoutVerified || netWorkingVerified || stage == Stage.FINISHED || stage == Stage.IDLE) return
+    if (logoutFallbackTriggered || normalVpnLogoutStarted) return
+    if (!hasVpnFallbackDeadlineExpired()) {
+        scheduleVpnFallbackTimeoutCheck()
+        return
+    }
+    if (isVpnConnected() && stage == Stage.WAIT_VPN && isActivityInForeground) {
+        proceedToLogoutAfterVpnConfirmed()
+        return
+    }
+    triggerVpnTimeoutLogoutFallback()
+}
+
+private fun triggerVpnTimeoutLogoutFallback() {
+    val claimed = synchronized(logoutStateLock) {
+        if (logoutFallbackTriggered ||
+            normalVpnLogoutStarted ||
+            stepLogoutVerified ||
+            netWorkingVerified ||
+            stage == Stage.FINISHED ||
+            stage == Stage.IDLE
+        ) {
+            false
+        } else if (!VpnAutomationBridge.tryClaimFallbackTrigger()) {
+            false
+        } else {
+            logoutFallbackTriggered = true
+            true
+        }
+    }
+    if (!claimed) return
+
+    Log.w(TAG, "120s VPN timeout expired; triggering automatic Portal Logout fallback over Wi-Fi")
+    vpnReturnDelayPending = false
+    handler.removeCallbacks(vpnWaitPollRunnable)
+    handler.removeCallbacks(vpnFallbackTimeoutRunnable)
+    handler.removeCallbacks(vpnReturnLogoutDelayRunnable)
+    handler.removeCallbacks(logoutRetryRunnable)
+    handler.removeCallbacks(verifyLogoutRunnable)
+    handler.removeCallbacks(fallbackBackgroundLogoutRunnable)
+    VpnAutomationBridge.disarm()
+    notifyMonitorServiceFallbackWatch(false)
+    PortalMonitorService.cancelVpnReturnNotification(this)
+    persistVpnFallbackPrefs()
+
+    try {
+        vpnDialog?.dismiss()
+        vpnDialog = null
+        vpnDialogShown = false
+    } catch (_: Exception) {
+    }
+
+    if (!isActivityInForeground) {
+        bringAppToForegroundForFallback()
+    }
+
+    val cm = connectivityManager
+        ?: (getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager).also {
+            connectivityManager = it
+        }
+    val boundWifi = PortalNetworkHelper.bindToWifiNetwork(cm, preservedWifiNetwork ?: portalNetwork)
+    if (boundWifi != null) {
+        preservedWifiNetwork = boundWifi
+        portalNetwork = boundWifi
+    }
+
+    stage = Stage.LOGOUT
+    logoutSearchAttempts = 0
+    logoutSearchStartedAt = SystemClock.elapsedRealtime()
+    lastLogoutPageReloadAt = 0L
+    lastLogoutPageReloadTarget = null
+    logoutSearchRunning = false
+    logoutVerifyRunning = false
+    awaitingLogoutPageReload = false
+    updateInternetStatus()
+
+    workflowStatus("2-MINUTE TIMEOUT — STARTING PORTAL LOGOUT")
+    pushTerminalEvent("2-MINUTE TIMEOUT — NEXT STEP", cyan, allowPortalWord = false)
+
+    if (isActivityInForeground) {
+        clickPortalLogout()
+    } else {
+        handler.postDelayed(fallbackBackgroundLogoutRunnable, 450L)
+    }
+}
+
 private fun openThunderVpn() {
     if (!checkActivationBeforeAction()) return
 
@@ -3518,7 +3886,28 @@ private fun openThunderVpn() {
         return
     }
 
+    synchronized(logoutStateLock) {
+        if (logoutFallbackTriggered || VpnAutomationBridge.isLogoutFallbackTriggered()) {
+            Log.w(TAG, "openThunderVpn skipped: 120s fallback already triggered")
+            logoutFallbackTriggered = true
+            stage = Stage.LOGOUT
+            clickPortalLogout()
+            return
+        }
+        if (normalVpnLogoutStarted) {
+            Log.d(TAG, "openThunderVpn skipped: normal VPN logout already started")
+            return
+        }
+    }
+
     stage = Stage.WAIT_VPN
+    startVpnFallbackTimerIfNeeded()
+
+    if (hasVpnFallbackDeadlineExpired()) {
+        checkAndTriggerVpnFallbackTimeout()
+        return
+    }
+
     vpnConnectedConfirmed = isVpnConnected()
 
     if (vpnConnectedConfirmed && isActivityInForeground) {
@@ -3529,7 +3918,7 @@ private fun openThunderVpn() {
     handler.removeCallbacks(vpnWaitPollRunnable)
     if (vpnOpened) {
         VpnAutomationBridge.arm(60_000L)
-        workflowStatus("WAITING FOR THUNDER VPN...")
+        workflowStatus("VPN CONNECTION PENDING")
         handler.postDelayed(vpnWaitPollRunnable, 1200L)
         checkVpnStatus()
         return
@@ -3545,13 +3934,17 @@ private fun openThunderVpn() {
         VpnAutomationBridge.disarm()
         Log.e(TAG, "Thunder VPN package ($VPN_PACKAGE) not installed")
         statusText("● THUNDER VPN NOT INSTALLED", red)
+        workflowStatus("VPN FAILED — WAITING FOR AUTO LOGOUT")
+        pushTerminalEvent("VPN FAILED — WAITING FOR FALLBACK", red, allowPortalWord = false)
+        handler.postDelayed(vpnWaitPollRunnable, 1200L)
         showVpnDialog()
         return
     }
 
     try {
         Log.i(TAG, "Launching Thunder VPN ($VPN_PACKAGE)")
-        workflowStatus("OPENING THUNDER VPN...")
+        workflowStatus("VPN CONNECTION PENDING")
+        pushTerminalEvent("VPN CONNECTION PENDING", cyan, allowPortalWord = false)
         pushTerminalEvent("INTERNET NEXT PROCESS RUNNING", cyan, allowPortalWord = false)
         launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         startActivity(launch)
@@ -3560,7 +3953,9 @@ private fun openThunderVpn() {
         VpnAutomationBridge.disarm()
         Log.e(TAG, "Failed to launch Thunder VPN", e)
         statusText("● VPN OPEN FAILED", red)
+        workflowStatus("VPN FAILED — WAITING FOR AUTO LOGOUT")
         pushTerminalEvent("VPN: LAUNCH FAILED", red, allowPortalWord = false)
+        handler.postDelayed(vpnWaitPollRunnable, 1200L)
         showVpnDialog()
     }
 }
@@ -3576,13 +3971,22 @@ private fun isVpnConnected(): Boolean {
 private fun onVpnStateChanged(connected: Boolean) {
     vpnConnectedConfirmed = connected
     syncTerminalVpnState(connected)
-    Log.d(TAG, "onVpnStateChanged(connected=$connected, stage=$stage, foreground=$isActivityInForeground)")
+    Log.d(TAG, "onVpnStateChanged(connected=$connected, stage=$stage, foreground=$isActivityInForeground, fallback=$logoutFallbackTriggered)")
 
     if (::ipDetails.isInitialized) {
         updateVpnLine(connected)
     }
 
     if (connected) {
+        if (logoutFallbackTriggered || VpnAutomationBridge.isLogoutFallbackTriggered()) {
+            Log.i(TAG, "Ignoring late VPN connection for Logout because 120s fallback already triggered")
+            if (stage == Stage.IDLE || stage == Stage.FINISHED || stage == Stage.CHECK_INTERNET) {
+                updateInternetStatus()
+                refreshIpLocationIfNeeded()
+            }
+            return
+        }
+
         handler.removeCallbacks(vpnWaitPollRunnable)
         try {
             vpnDialog?.dismiss()
@@ -3596,6 +4000,8 @@ private fun onVpnStateChanged(connected: Boolean) {
                 VpnAutomationBridge.disarm()
                 PortalMonitorService.cancelVpnReturnNotification(this)
                 proceedToLogoutAfterVpnConfirmed()
+            } else if (hasVpnFallbackDeadlineExpired()) {
+                triggerVpnTimeoutLogoutFallback()
             } else {
                 VpnAutoConnectService.requestReturnToUltraLoader(this)
             }
@@ -3604,10 +4010,30 @@ private fun onVpnStateChanged(connected: Boolean) {
             refreshIpLocationIfNeeded()
         }
     } else {
+        if (logoutFallbackTriggered ||
+            stepLogoutVerified ||
+            stage == Stage.WAIT_SECOND_LOGIN ||
+            stage == Stage.CHECK_INTERNET ||
+            stage == Stage.FINISHED
+        ) {
+            updateInternetStatus()
+            return
+        }
+
         if (stage == Stage.WAIT_VPN ||
             stage == Stage.LOGOUT ||
             stage == Stage.VERIFY_LOGOUT
         ) {
+            if (hasVpnFallbackDeadlineExpired()) {
+                triggerVpnTimeoutLogoutFallback()
+                return
+            }
+
+            synchronized(logoutStateLock) {
+                normalVpnLogoutStarted = false
+                VpnAutomationBridge.releaseNormalVpnLogoutClaim()
+                persistVpnFallbackPrefs()
+            }
             vpnReturnDelayPending = false
             handler.removeCallbacks(vpnReturnLogoutDelayRunnable)
             handler.removeCallbacks(logoutRetryRunnable)
@@ -3623,7 +4049,11 @@ private fun onVpnStateChanged(connected: Boolean) {
             } else {
                 VpnAutomationBridge.disarm()
             }
-            workflowStatus("VPN DISCONNECTED — RECONNECT THUNDER VPN")
+            if (vpnFallbackDeadlineElapsedMs > 0L) {
+                notifyMonitorServiceFallbackWatch(true)
+                scheduleVpnFallbackTimeoutCheck()
+            }
+            workflowStatus("VPN FAILED — WAITING FOR AUTO LOGOUT")
             handler.postDelayed(vpnWaitPollRunnable, 1200L)
             if (isActivityInForeground && !isVpnAutoConnectEnabled()) {
                 showVpnDialog()
@@ -3637,11 +4067,31 @@ private fun onVpnStateChanged(connected: Boolean) {
 private fun proceedToLogoutAfterVpnConfirmed() {
     if (stage != Stage.WAIT_VPN || !isActivityInForeground || isFinishing || isDestroyed) return
     if (!isVpnConnected()) return
-    if (vpnReturnDelayPending) return
+
+    val claimed = synchronized(logoutStateLock) {
+        if (logoutFallbackTriggered ||
+            normalVpnLogoutStarted ||
+            vpnReturnDelayPending ||
+            VpnAutomationBridge.isLogoutFallbackTriggered() ||
+            !VpnAutomationBridge.tryClaimNormalVpnLogout()
+        ) {
+            false
+        } else {
+            normalVpnLogoutStarted = true
+            persistVpnFallbackPrefs()
+            true
+        }
+    }
+    if (!claimed) {
+        Log.d(TAG, "proceedToLogoutAfterVpnConfirmed ignored: fallback=$logoutFallbackTriggered normal=$normalVpnLogoutStarted")
+        return
+    }
 
     syncTerminalVpnState(true)
     stepVpnConnectedConfirmed = true
     handler.removeCallbacks(vpnWaitPollRunnable)
+    handler.removeCallbacks(vpnFallbackTimeoutRunnable)
+    notifyMonitorServiceFallbackWatch(false)
     VpnAutomationBridge.disarm()
     PortalMonitorService.cancelVpnReturnNotification(this)
 
@@ -3656,6 +4106,7 @@ private fun proceedToLogoutAfterVpnConfirmed() {
     logoutSearchAttempts = 0
     logoutSearchStartedAt = 0L
     lastLogoutPageReloadAt = 0L
+    lastLogoutPageReloadTarget = null
     logoutSearchRunning = false
     awaitingLogoutPageReload = false
     vpnReturnDelayPending = true
@@ -3678,6 +4129,20 @@ private fun checkVpnStatus() {
         updateVpnLine(connected)
     }
 
+    if (logoutFallbackTriggered || VpnAutomationBridge.isLogoutFallbackTriggered()) {
+        logoutFallbackTriggered = true
+        if (stage == Stage.WAIT_VPN) {
+            stage = Stage.LOGOUT
+            clickPortalLogout()
+        }
+        return
+    }
+
+    if (stage == Stage.WAIT_VPN && !connected && hasVpnFallbackDeadlineExpired()) {
+        checkAndTriggerVpnFallbackTimeout()
+        return
+    }
+
     if (connected) {
         handler.removeCallbacks(vpnWaitPollRunnable)
         try {
@@ -3687,18 +4152,22 @@ private fun checkVpnStatus() {
         } catch (_: Exception) {
         }
 
-        if (stage == Stage.WAIT_VPN && isActivityInForeground) {
-            proceedToLogoutAfterVpnConfirmed()
+        if (stage == Stage.WAIT_VPN) {
+            if (isActivityInForeground) {
+                proceedToLogoutAfterVpnConfirmed()
+            } else if (!normalVpnLogoutStarted) {
+                VpnAutoConnectService.requestReturnToUltraLoader(this)
+            }
         } else {
             updateInternetStatus()
             refreshIpLocationIfNeeded()
         }
     } else if (stage == Stage.WAIT_VPN) {
-        workflowStatus("WAITING FOR THUNDER VPN CONNECTION")
+        workflowStatus("VPN CONNECTION PENDING")
         handler.removeCallbacks(vpnWaitPollRunnable)
         handler.postDelayed(vpnWaitPollRunnable, 1200L)
         val waitedMs = if (vpnOpenedAtMs > 0L) SystemClock.elapsedRealtime() - vpnOpenedAtMs else 0L
-        if (isActivityInForeground && (!isVpnAutoConnectEnabled() || waitedMs >= 25_000L)) {
+        if (isActivityInForeground && !hasVpnFallbackDeadlineExpired() && (!isVpnAutoConnectEnabled() || waitedMs >= 25_000L)) {
             showVpnDialog()
         }
     }
@@ -3717,6 +4186,7 @@ private fun updateVpnLine(connected: Boolean) {
 }
 
 private fun showVpnDialog() {
+    if (logoutFallbackTriggered || hasVpnFallbackDeadlineExpired()) return
     if (vpnDialogShown || !isActivityInForeground || isFinishing || isDestroyed) return
 
     vpnDialogShown = true
@@ -3734,7 +4204,9 @@ private fun showVpnDialog() {
         .setPositiveButton("CHECK / CONTINUE") { _, _ ->
             vpnDialog = null
             vpnDialogShown = false
-            if (isVpnConnected()) {
+            if (logoutFallbackTriggered || hasVpnFallbackDeadlineExpired()) {
+                checkAndTriggerVpnFallbackTimeout()
+            } else if (isVpnConnected()) {
                 if (stage == Stage.WAIT_VPN && isActivityInForeground) {
                     proceedToLogoutAfterVpnConfirmed()
                 }
@@ -3769,13 +4241,14 @@ private fun showVpnDialog() {
 }
 
 private fun scheduleLogoutRetryAfterNetworkError() {
-    if ((stage != Stage.LOGOUT && stage != Stage.VERIFY_LOGOUT) || secondLoginTimerRunning) return
-    if (!isVpnConnected()) {
+    if ((stage != Stage.LOGOUT && stage != Stage.VERIFY_LOGOUT) || secondLoginTimerRunning || stepLogoutVerified) return
+    if (!logoutFallbackTriggered && !isVpnConnected()) {
         onVpnStateChanged(false)
         return
     }
     handler.removeCallbacks(verifyLogoutRunnable)
     handler.removeCallbacks(logoutRetryRunnable)
+    handler.removeCallbacks(fallbackBackgroundLogoutRunnable)
     logoutVerifyRunning = false
     logoutSearchRunning = false
     stage = Stage.LOGOUT
@@ -3785,6 +4258,9 @@ private fun scheduleLogoutRetryAfterNetworkError() {
         logoutSearchStartedAt = now
     }
     val elapsedMs = now - logoutSearchStartedAt
+
+    workflowStatus("PORTAL LOGOUT FAILED — RETRYING")
+    pushTerminalEvent("NEXT STEP RETRYING...", red, allowPortalWord = false)
 
     if (elapsedMs < LOGOUT_SEARCH_TIMEOUT_MS) {
         val cm = connectivityManager
@@ -3796,13 +4272,24 @@ private fun scheduleLogoutRetryAfterNetworkError() {
             preservedWifiNetwork = boundWifi
             portalNetwork = boundWifi
         }
-        val targetPage = detectedLogoutControl?.pageUrl?.takeIf { PortalNetworkHelper.isValidHttpUrl(it) }
-            ?: portalUrl
+        val controlPage = detectedLogoutControl?.pageUrl?.takeIf { PortalNetworkHelper.isValidHttpUrl(it) }
+        val basePortalPage = portalUrl.takeIf { PortalNetworkHelper.isValidHttpUrl(it) }
+        val targetPage = if (
+            controlPage != null &&
+            basePortalPage != null &&
+            controlPage != basePortalPage &&
+            lastLogoutPageReloadTarget == controlPage
+        ) {
+            basePortalPage
+        } else {
+            controlPage ?: basePortalPage ?: portalUrl
+        }
         if (::webView.isInitialized &&
             PortalNetworkHelper.isValidHttpUrl(targetPage) &&
             now - lastLogoutPageReloadAt >= 4000L
         ) {
             lastLogoutPageReloadAt = now
+            lastLogoutPageReloadTarget = targetPage
             awaitingLogoutPageReload = true
             Log.d(TAG, "Reloading portal over bound Wi-Fi for Logout retry (${elapsedMs}ms/${LOGOUT_SEARCH_TIMEOUT_MS}ms): $targetPage")
             webView.loadUrl(targetPage)
@@ -3818,9 +4305,9 @@ private fun scheduleLogoutRetryAfterNetworkError() {
 }
 
 private fun clickPortalLogout() {
-    if (stage != Stage.LOGOUT || secondLoginTimerRunning || logoutSearchRunning || isFinishing || isDestroyed) return
+    if (stage != Stage.LOGOUT || secondLoginTimerRunning || logoutSearchRunning || stepLogoutVerified || isFinishing || isDestroyed) return
 
-    if (!isVpnConnected()) {
+    if (!logoutFallbackTriggered && !isVpnConnected()) {
         onVpnStateChanged(false)
         return
     }
@@ -3839,10 +4326,17 @@ private fun clickPortalLogout() {
     }
 
     handler.removeCallbacks(logoutRetryRunnable)
+    handler.removeCallbacks(fallbackBackgroundLogoutRunnable)
     logoutSearchRunning = true
     logoutSearchAttempts++
 
-    workflowStatus("CLICKING PORTAL LOGOUT... (${elapsedMs / 1000L}s/60s)")
+    workflowStatus(
+        if (logoutFallbackTriggered) {
+            "FALLBACK LOGOUT IN PROGRESS (${elapsedMs / 1000L}s/60s)"
+        } else {
+            "CLICKING PORTAL LOGOUT... (${elapsedMs / 1000L}s/60s)"
+        }
+    )
     pushTerminalEvent("WAIT PROCESSING...", cyan, allowPortalWord = false)
 
     val cm = connectivityManager
@@ -3850,7 +4344,7 @@ private fun clickPortalLogout() {
             connectivityManager = it
         }
 
-    // Route portal Logout directly over the preserved Wi-Fi network, not the VPN tunnel.
+    // Route portal Logout directly over the preserved Wi-Fi network, never the VPN tunnel.
     val boundWifi = PortalNetworkHelper.bindToWifiNetwork(cm, preservedWifiNetwork ?: portalNetwork)
     if (boundWifi != null) {
         preservedWifiNetwork = boundWifi
@@ -3862,17 +4356,18 @@ private fun clickPortalLogout() {
 
     webView.evaluateJavascript(script) { result ->
         logoutSearchRunning = false
+        logoutStartedWhileBackgrounded = false
 
-        if (stage != Stage.LOGOUT || expectedSession != workflowSessionId || isFinishing || isDestroyed) {
+        if (stage != Stage.LOGOUT || expectedSession != workflowSessionId || stepLogoutVerified || isFinishing || isDestroyed) {
             return@evaluateJavascript
         }
-        Log.d(TAG, "clickPortalLogout#$logoutSearchAttempts elapsed=${SystemClock.elapsedRealtime() - logoutSearchStartedAt}ms jsResult=$result")
+        Log.d(TAG, "clickPortalLogout#$logoutSearchAttempts fallback=$logoutFallbackTriggered elapsed=${SystemClock.elapsedRealtime() - logoutSearchStartedAt}ms jsResult=$result")
 
         if (result?.contains("LOGOUT_CLICKED") == true || result?.contains("ALREADY_LOGGED_OUT") == true) {
             stage = Stage.VERIFY_LOGOUT
             logoutVerifyAttempts = 0
             logoutVerifyRunning = false
-            workflowStatus("VERIFYING PORTAL LOGOUT...")
+            workflowStatus("VERIFYING PORTAL LOGOUT")
             handler.removeCallbacks(verifyLogoutRunnable)
             val verifyDelay = if (result.contains("ALREADY_LOGGED_OUT")) 150L else 900L
             handler.postDelayed(verifyLogoutRunnable, verifyDelay)
@@ -3890,12 +4385,23 @@ private fun clickPortalLogout() {
             val lostPage = curUrl.isBlank() ||
                 curUrl == "about:blank" ||
                 curUrl.startsWith("chrome-error:", ignoreCase = true)
-            val reloadTarget = detectedLogoutControl?.pageUrl?.takeIf { PortalNetworkHelper.isValidHttpUrl(it) }
-                ?: portalUrl
+            val controlPage = detectedLogoutControl?.pageUrl?.takeIf { PortalNetworkHelper.isValidHttpUrl(it) }
+            val basePortalPage = portalUrl.takeIf { PortalNetworkHelper.isValidHttpUrl(it) }
+            val reloadTarget = if (
+                controlPage != null &&
+                basePortalPage != null &&
+                controlPage != basePortalPage &&
+                lastLogoutPageReloadTarget == controlPage
+            ) {
+                basePortalPage
+            } else {
+                controlPage ?: basePortalPage ?: portalUrl
+            }
             if ((lostPage || nowAfter - lastLogoutPageReloadAt >= 8000L) &&
                 PortalNetworkHelper.isValidHttpUrl(reloadTarget)
             ) {
                 lastLogoutPageReloadAt = nowAfter
+                lastLogoutPageReloadTarget = reloadTarget
                 awaitingLogoutPageReload = true
                 webView.loadUrl(reloadTarget)
             } else {
@@ -3906,9 +4412,9 @@ private fun clickPortalLogout() {
 }
 
 private fun verifyPortalLogout() {
-    if (stage != Stage.VERIFY_LOGOUT || logoutVerifyRunning || isFinishing || isDestroyed) return
+    if (stage != Stage.VERIFY_LOGOUT || logoutVerifyRunning || stepLogoutVerified || isFinishing || isDestroyed) return
 
-    if (!isVpnConnected()) {
+    if (!logoutFallbackTriggered && !isVpnConnected()) {
         onVpnStateChanged(false)
         return
     }
@@ -3923,13 +4429,14 @@ private fun verifyPortalLogout() {
 
     webView.evaluateJavascript(script) { result ->
         logoutVerifyRunning = false
-        if (stage != Stage.VERIFY_LOGOUT || expectedSession != workflowSessionId || isFinishing || isDestroyed) {
+        if (stage != Stage.VERIFY_LOGOUT || expectedSession != workflowSessionId || stepLogoutVerified || isFinishing || isDestroyed) {
             return@evaluateJavascript
         }
-        Log.d(TAG, "verifyPortalLogout#$logoutVerifyAttempts jsResult=$result")
+        Log.d(TAG, "verifyPortalLogout#$logoutVerifyAttempts fallback=$logoutFallbackTriggered jsResult=$result")
 
         when {
             result?.contains("LOGOUT_VERIFIED_") == true -> {
+                cancelVpnFallbackTimer()
                 stepLogoutVerified = true
                 workflowStatus("PORTAL LOGOUT SUCCESS")
                 pushTerminalEvent("INTERNET NEXT PROCESS RUNNING", cyan, allowPortalWord = false)
@@ -4010,7 +4517,7 @@ private fun clickPortalLoginAgent() {
 
     if (loginActionSearchAttempts >= 12) {
         stopSecondLoginTimer()
-        if (stepLogoutVerified && isVpnConnected()) {
+        if (stepLogoutVerified && (isVpnConnected() || logoutFallbackTriggered)) {
             Log.i(TAG, "Second login action link not required or absent after 12 attempts; proceeding to Google & internet verification")
             stepSecondSignInCompleted = true
             startInAppInternetRefreshCheck()
@@ -4058,7 +4565,7 @@ private fun clickPortalLoginAgent() {
             handler.postDelayed(secondLoginAgentRunnable, 1000)
         } else {
             stopSecondLoginTimer()
-            if (stepLogoutVerified && isVpnConnected()) {
+            if (stepLogoutVerified && (isVpnConnected() || logoutFallbackTriggered)) {
                 Log.i(TAG, "Second login action button exhausted after 12 attempts; proceeding to Google & internet verification")
                 stepSecondSignInCompleted = true
                 startInAppInternetRefreshCheck()
@@ -4257,8 +4764,8 @@ private fun verifyCheckInternetPageLoaded(url: String?) {
                 realInternetProbeVerified = true
                 terminalFeed.lastInternetCheckResult = "VALIDATED"
             }
-            Log.i(TAG, "Google loaded in WebView (realInternetProbeVerified=$realInternetProbeVerified, vpn=${isVpnConnected()})")
-            if (realInternetProbeVerified && isVpnConnected()) {
+            Log.i(TAG, "Google loaded in WebView (realInternetProbeVerified=$realInternetProbeVerified, vpn=${isVpnConnected()}, fallback=$logoutFallbackTriggered)")
+            if (realInternetProbeVerified && (isVpnConnected() || logoutFallbackTriggered)) {
                 markInternetConnected()
             } else {
                 workflowStatus("GOOGLE LOADED — VERIFYING INTERNET & VPN...")
@@ -4277,30 +4784,33 @@ private fun verifyCheckInternetPageLoaded(url: String?) {
 private fun markInternetConnected() {
     if (netWorkingVerified || isFinishing || isDestroyed) return
 
+    val vpnOrFallbackSatisfied =
+        (stepVpnConnectedConfirmed && stepReturnedFromVpnToWebView && isVpnConnected()) ||
+            (logoutFallbackTriggered && stepLogoutVerified)
+
     val allStepsReady =
         stepNotificationUrlDetected &&
             stepOriginalPortalOpened &&
             stepLoginCompleted &&
             stepLogoutControlDetected &&
-            stepVpnConnectedConfirmed &&
-            stepReturnedFromVpnToWebView &&
+            vpnOrFallbackSatisfied &&
             stepLogoutVerified &&
             stepSecondSignInCompleted &&
             googlePageLoadedInWebView &&
-            realInternetProbeVerified &&
-            isVpnConnected()
+            realInternetProbeVerified
 
     if (!allStepsReady) {
         Log.d(
             TAG,
             "markInternetConnected blocked: notif=$stepNotificationUrlDetected opened=$stepOriginalPortalOpened " +
                 "login=$stepLoginCompleted logoutCtrl=$stepLogoutControlDetected vpnStep=$stepVpnConnectedConfirmed " +
-                "retVpn=$stepReturnedFromVpnToWebView logoutVer=$stepLogoutVerified second=$stepSecondSignInCompleted " +
+                "retVpn=$stepReturnedFromVpnToWebView fallback=$logoutFallbackTriggered logoutVer=$stepLogoutVerified second=$stepSecondSignInCompleted " +
                 "google=$googlePageLoadedInWebView netProbe=$realInternetProbeVerified vpnNow=${isVpnConnected()}"
         )
         return
     }
 
+    cancelVpnFallbackTimer()
     handler.removeCallbacks(netCheckRefreshRunnable)
     handler.removeCallbacks(netCheckPageTimeoutRunnable)
     handler.removeCallbacks(liveNetCheckRunnable)
@@ -4363,8 +4873,8 @@ private fun startLiveNetWorkingCheck() {
                 realInternetProbeVerified = true
                 terminalFeed.lastInternetCheckResult = "204 OK"
                 pushTerminalEvent("INTERNET CHECK: 204 OK", green, allowPortalWord = false)
-                Log.i(TAG, "Real internet probe succeeded (googleLoaded=$googlePageLoadedInWebView, vpn=${isVpnConnected()})")
-                if (googlePageLoadedInWebView && isVpnConnected()) {
+                Log.i(TAG, "Real internet probe succeeded (googleLoaded=$googlePageLoadedInWebView, vpn=${isVpnConnected()}, fallback=$logoutFallbackTriggered)")
+                if (googlePageLoadedInWebView && (isVpnConnected() || logoutFallbackTriggered)) {
                     markInternetConnected()
                 } else {
                     if (::webView.isInitialized && isValidGoogleCheckUrl(webView.url)) {
@@ -4438,14 +4948,14 @@ private fun updateInternetStatus() {
 
     internetStatus.setTextColor(if (validated) green else red)  
 
-    if (stage == Stage.CHECK_INTERNET && googlePageLoadedInWebView && !netWorkingVerified && validated && isVpnConnected()) {
+    if (stage == Stage.CHECK_INTERNET && googlePageLoadedInWebView && !netWorkingVerified && validated && (isVpnConnected() || logoutFallbackTriggered)) {
         realInternetProbeVerified = true
         markInternetConnected()
     }
 
     if (  
         stage == Stage.FINISHED &&  
-        isVpnConnected() &&  
+        (isVpnConnected() || logoutFallbackTriggered) &&  
         validated &&  
         !dashboardShown  
     ) {  
@@ -4456,7 +4966,7 @@ private fun updateInternetStatus() {
 private fun loadIpDashboard() {  
     if (  
         dashboardShown ||  
-        !isVpnConnected() ||  
+        (!isVpnConnected() && !logoutFallbackTriggered) ||  
         !(hasValidatedInternet() || netWorkingVerified)  
     ) return  
 
@@ -4564,6 +5074,21 @@ private fun registerWifiPortalReceiver() {
         wifiPortalReceiverRegistered = true
     } catch (_: Exception) {
         wifiPortalReceiverRegistered = false
+    }
+}
+
+private fun registerVpnFallbackTimeoutReceiver() {
+    if (wifiFallbackTimeoutReceiverRegistered) return
+    try {
+        val filter = IntentFilter(PortalMonitorService.ACTION_VPN_FALLBACK_TIMEOUT)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            registerReceiver(vpnFallbackTimeoutReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+        } else {
+            registerReceiver(vpnFallbackTimeoutReceiver, filter)
+        }
+        wifiFallbackTimeoutReceiverRegistered = true
+    } catch (_: Exception) {
+        wifiFallbackTimeoutReceiverRegistered = false
     }
 }
 
@@ -4848,6 +5373,16 @@ private fun handleIncomingLaunchIntent(launchIntent: Intent?): Boolean {
         return true
     }
 
+    if (action == VpnAutomationBridge.ACTION_RETURN_FROM_VPN_TIMEOUT) {
+        launchIntent.action = null
+        handler.post {
+            if (!isFinishing && !isDestroyed) {
+                checkAndTriggerVpnFallbackTimeout()
+            }
+        }
+        return true
+    }
+
     val incomingUrl = extractIncomingPortalUrl(launchIntent)
     if (!incomingUrl.isNullOrBlank()) {
         val detType = launchIntent.getStringExtra("detection_type")
@@ -5060,22 +5595,61 @@ override fun onResume() {
         return
     }
 
-    if (netWorkingVerified && isVpnConnected()) {
+    if (netWorkingVerified && (isVpnConnected() || logoutFallbackTriggered)) {
         statusText("● CONNECTED", green)
         showFloatingConnectedStatus()
     } else if (stage == Stage.WAIT_VPN) {
-        checkVpnStatus()
-    } else if (stage == Stage.LOGOUT && !vpnReturnDelayPending && !secondLoginTimerRunning && !logoutSearchRunning && !awaitingLogoutPageReload) {
-        if (isVpnConnected()) {
-            stepVpnConnectedConfirmed = true
-            if (!stepReturnedFromVpnToWebView) {
-                vpnReturnDelayPending = true
-                workflowStatus("VPN CONNECTED")
-                handler.removeCallbacks(vpnReturnLogoutDelayRunnable)
-                handler.postDelayed(vpnReturnLogoutDelayRunnable, VPN_RETURN_LOGOUT_DELAY_MS)
-            } else {
+        if (!logoutFallbackTriggered && hasVpnFallbackDeadlineExpired()) {
+            checkAndTriggerVpnFallbackTimeout()
+        } else {
+            scheduleVpnFallbackTimeoutCheck()
+            checkVpnStatus()
+        }
+    } else if (stage == Stage.LOGOUT && !vpnReturnDelayPending && !secondLoginTimerRunning) {
+        if (logoutFallbackTriggered) {
+            if (logoutStartedWhileBackgrounded && logoutSearchRunning && !stepLogoutVerified) {
+                Log.w(TAG, "Resuming after backgrounded fallback Logout; restarting foreground Logout attempt")
+                logoutSearchRunning = false
+                logoutSearchStartedAt = SystemClock.elapsedRealtime()
+            }
+            logoutStartedWhileBackgrounded = false
+            if (!logoutSearchRunning && !awaitingLogoutPageReload && !stepLogoutVerified) {
                 clickPortalLogout()
             }
+        } else if (!logoutSearchRunning && !awaitingLogoutPageReload) {
+            if (isVpnConnected()) {
+                stepVpnConnectedConfirmed = true
+                if (!stepReturnedFromVpnToWebView) {
+                    val claimed = synchronized(logoutStateLock) {
+                        if (normalVpnLogoutStarted) {
+                            true
+                        } else if (!logoutFallbackTriggered && VpnAutomationBridge.tryClaimNormalVpnLogout()) {
+                            normalVpnLogoutStarted = true
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                    if (claimed) {
+                        vpnReturnDelayPending = true
+                        workflowStatus("VPN CONNECTED")
+                        handler.removeCallbacks(vpnReturnLogoutDelayRunnable)
+                        handler.postDelayed(vpnReturnLogoutDelayRunnable, VPN_RETURN_LOGOUT_DELAY_MS)
+                    }
+                } else {
+                    clickPortalLogout()
+                }
+            } else if (hasVpnFallbackDeadlineExpired()) {
+                triggerVpnTimeoutLogoutFallback()
+            } else {
+                onVpnStateChanged(false)
+            }
+        }
+    } else if (stage == Stage.VERIFY_LOGOUT && !logoutVerifyRunning && !stepLogoutVerified) {
+        if (logoutFallbackTriggered || isVpnConnected()) {
+            verifyPortalLogout()
+        } else if (hasVpnFallbackDeadlineExpired()) {
+            triggerVpnTimeoutLogoutFallback()
         } else {
             onVpnStateChanged(false)
         }
@@ -5083,7 +5657,7 @@ override fun onResume() {
         if (hasValidatedInternet()) {
             realInternetProbeVerified = true
         }
-        if (googlePageLoadedInWebView && realInternetProbeVerified && isVpnConnected()) {
+        if (googlePageLoadedInWebView && realInternetProbeVerified && (isVpnConnected() || logoutFallbackTriggered)) {
             markInternetConnected()
         } else {
             if (!realInternetProbeVerified) {
@@ -5135,6 +5709,14 @@ override fun onDestroy() {
         } catch (_: Exception) {
         }
         wifiPortalReceiverRegistered = false
+    }
+
+    if (wifiFallbackTimeoutReceiverRegistered) {
+        try {
+            unregisterReceiver(vpnFallbackTimeoutReceiver)
+        } catch (_: Exception) {
+        }
+        wifiFallbackTimeoutReceiverRegistered = false
     }
 
     if (wifiStateReceiverRegistered) {

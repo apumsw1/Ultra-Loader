@@ -55,6 +55,12 @@ class VpnAutoConnectService : AccessibilityService() {
             instance.returnToUltraLoader()
             return true
         }
+
+        fun requestReturnForFallbackTimeout(context: Context): Boolean {
+            val instance = activeInstance ?: return false
+            instance.returnToUltraLoaderForFallback()
+            return true
+        }
     }
 
     private val handler = Handler(Looper.getMainLooper())
@@ -82,7 +88,12 @@ class VpnAutoConnectService : AccessibilityService() {
         inspectActiveWindowAndConnect()
     }
 
+    private val fallbackTimeoutCheckRunnable = Runnable {
+        checkFallbackTimeoutInService()
+    }
+
     private var returnRetryCount = 0
+    private var fallbackReturnRetryCount = 0
 
     private val retryReturnRunnable: Runnable = object : Runnable {
         override fun run() {
@@ -92,11 +103,26 @@ class VpnAutoConnectService : AccessibilityService() {
                 }
             if (!VpnAutomationBridge.appInForeground &&
                 !VpnAutomationBridge.isArmed() &&
+                !VpnAutomationBridge.isLogoutFallbackTriggered() &&
                 PortalNetworkHelper.isVpnConnected(cm)
             ) {
                 launchUltraLoaderForeground()
                 if (returnRetryCount < 3) {
                     returnRetryCount++
+                    handler.postDelayed(this, 650L)
+                }
+            }
+        }
+    }
+
+    private val retryFallbackReturnRunnable: Runnable = object : Runnable {
+        override fun run() {
+            if (!VpnAutomationBridge.appInForeground &&
+                VpnAutomationBridge.isLogoutFallbackTriggered()
+            ) {
+                launchUltraLoaderForeground(VpnAutomationBridge.ACTION_RETURN_FROM_VPN_TIMEOUT)
+                if (fallbackReturnRetryCount < 2) {
+                    fallbackReturnRetryCount++
                     handler.postDelayed(this, 650L)
                 }
             }
@@ -133,6 +159,7 @@ class VpnAutoConnectService : AccessibilityService() {
         fakeConnectedSinceMs = 0L
         registerVpnCallback()
         Log.i(TAG, "Accessibility service connected (armed=${VpnAutomationBridge.isArmed()})")
+        scheduleFallbackWatchdogIfNeeded()
         if (VpnAutomationBridge.isArmed()) {
             scheduleInspect(200L)
         }
@@ -176,7 +203,16 @@ class VpnAutoConnectService : AccessibilityService() {
             }
 
         if (PortalNetworkHelper.isVpnConnected(cm)) {
-            returnToUltraLoader()
+            if (!VpnAutomationBridge.isLogoutFallbackTriggered()) {
+                returnToUltraLoader()
+            }
+            return
+        }
+
+        if (VpnAutomationBridge.isLogoutFallbackTriggered() ||
+            (VpnAutomationBridge.isFallbackWaitActive() && VpnAutomationBridge.hasFallbackDeadlineExpired())
+        ) {
+            returnToUltraLoaderForFallback()
             return
         }
 
@@ -188,12 +224,14 @@ class VpnAutoConnectService : AccessibilityService() {
             return
         }
 
+        scheduleFallbackWatchdogIfNeeded()
         scheduleInspect(220L)
     }
 
     override fun onInterrupt() {
         Log.w(TAG, "Accessibility service interrupted")
         handler.removeCallbacks(inspectRunnable)
+        handler.removeCallbacks(fallbackTimeoutCheckRunnable)
         connectingSinceMs = 0L
         fakeConnectedSinceMs = 0L
     }
@@ -235,13 +273,52 @@ class VpnAutoConnectService : AccessibilityService() {
         }
     }
 
+    private fun scheduleFallbackWatchdogIfNeeded() {
+        if (!VpnAutomationBridge.isFallbackWaitActive()) return
+        val remainingMs = VpnAutomationBridge.remainingFallbackMs()
+        handler.removeCallbacks(fallbackTimeoutCheckRunnable)
+        handler.postDelayed(fallbackTimeoutCheckRunnable, remainingMs.coerceAtLeast(100L))
+    }
+
+    private fun checkFallbackTimeoutInService() {
+        if (!VpnAutomationBridge.isFallbackWaitActive() && !VpnAutomationBridge.isLogoutFallbackTriggered()) return
+        val cm = connectivityManager
+            ?: (getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager).also {
+                connectivityManager = it
+            }
+        if (PortalNetworkHelper.isVpnConnected(cm) && !VpnAutomationBridge.isLogoutFallbackTriggered()) {
+            returnToUltraLoader()
+            return
+        }
+        if (VpnAutomationBridge.isLogoutFallbackTriggered() || VpnAutomationBridge.hasFallbackDeadlineExpired()) {
+            returnToUltraLoaderForFallback()
+        } else {
+            scheduleFallbackWatchdogIfNeeded()
+        }
+    }
+
     private fun scheduleInspect(delayMs: Long) {
         if (!VpnAutomationBridge.isArmed()) return
+        scheduleFallbackWatchdogIfNeeded()
         handler.removeCallbacks(inspectRunnable)
         handler.postDelayed(inspectRunnable, delayMs)
     }
 
     private fun inspectActiveWindowAndConnect() {
+        if (VpnAutomationBridge.isLogoutFallbackTriggered() ||
+            (VpnAutomationBridge.isFallbackWaitActive() && VpnAutomationBridge.hasFallbackDeadlineExpired())
+        ) {
+            val cm = connectivityManager
+                ?: (getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager).also {
+                    connectivityManager = it
+                }
+            if (!PortalNetworkHelper.isVpnConnected(cm) || VpnAutomationBridge.isLogoutFallbackTriggered()) {
+                Log.i(TAG, "120s VPN fallback deadline expired -> returning to Ultra Loader")
+                returnToUltraLoaderForFallback()
+                return
+            }
+        }
+
         if (!VpnAutomationBridge.isArmed()) {
             connectingSinceMs = 0L
             fakeConnectedSinceMs = 0L
@@ -671,6 +748,7 @@ class VpnAutoConnectService : AccessibilityService() {
     }
 
     private fun returnToUltraLoader() {
+        if (VpnAutomationBridge.isLogoutFallbackTriggered()) return
         val cm = connectivityManager
             ?: (getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager).also {
                 connectivityManager = it
@@ -680,6 +758,7 @@ class VpnAutoConnectService : AccessibilityService() {
         connectingSinceMs = 0L
         fakeConnectedSinceMs = 0L
         handler.removeCallbacks(inspectRunnable)
+        handler.removeCallbacks(fallbackTimeoutCheckRunnable)
         VpnAutomationBridge.disarm()
         if (!VpnAutomationBridge.claimReturnToApp()) return
 
@@ -689,10 +768,40 @@ class VpnAutoConnectService : AccessibilityService() {
         handler.postDelayed(retryReturnRunnable, 350L)
     }
 
-    private fun launchUltraLoaderForeground() {
+    private fun returnToUltraLoaderForFallback() {
+        val cm = connectivityManager
+            ?: (getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager).also {
+                connectivityManager = it
+            }
+        if (!VpnAutomationBridge.isLogoutFallbackTriggered() &&
+            PortalNetworkHelper.isVpnConnected(cm)
+        ) {
+            returnToUltraLoader()
+            return
+        }
+
+        connectingSinceMs = 0L
+        fakeConnectedSinceMs = 0L
+        handler.removeCallbacks(inspectRunnable)
+        handler.removeCallbacks(fallbackTimeoutCheckRunnable)
+        handler.removeCallbacks(retryReturnRunnable)
+        VpnAutomationBridge.tryClaimFallbackTrigger()
+        VpnAutomationBridge.disarm()
+
+        if (!VpnAutomationBridge.appInForeground && VpnAutomationBridge.tryClaimFallbackReturnToApp()) {
+            fallbackReturnRetryCount = 0
+            launchUltraLoaderForeground(VpnAutomationBridge.ACTION_RETURN_FROM_VPN_TIMEOUT)
+            handler.removeCallbacks(retryFallbackReturnRunnable)
+            handler.postDelayed(retryFallbackReturnRunnable, 350L)
+        }
+    }
+
+    private fun launchUltraLoaderForeground(
+        launchAction: String = VpnAutomationBridge.ACTION_RETURN_FROM_VPN
+    ) {
         try {
             val intent = Intent(this, MainActivity::class.java).apply {
-                action = VpnAutomationBridge.ACTION_RETURN_FROM_VPN
+                action = launchAction
                 addFlags(
                     Intent.FLAG_ACTIVITY_NEW_TASK or
                         Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or

@@ -12,7 +12,9 @@ import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.util.Log
 import java.util.Collections
 import java.util.concurrent.ConcurrentHashMap
@@ -26,6 +28,7 @@ class PortalMonitorService : Service() {
         private const val NOTIFICATION_ID = 7101
         private const val WIFI_NOTIFICATION_ID = 7102
         private const val VPN_RETURN_NOTIFICATION_ID = 7103
+        private const val VPN_FALLBACK_NOTIFICATION_ID = 7104
 
         private const val ACTION_OPEN_PORTAL =
             "com.apumsw1.ultraloader.OPEN_PORTAL"
@@ -36,10 +39,20 @@ class PortalMonitorService : Service() {
         const val ACTION_PORTAL_NOTIFICATION_DETECTED =
             "com.apumsw1.ultraloader.PORTAL_NOTIFICATION_DETECTED"
 
+        const val ACTION_START_VPN_FALLBACK_WATCH =
+            "com.apumsw1.ultraloader.START_VPN_FALLBACK_WATCH"
+
+        const val ACTION_CANCEL_VPN_FALLBACK_WATCH =
+            "com.apumsw1.ultraloader.CANCEL_VPN_FALLBACK_WATCH"
+
+        const val ACTION_VPN_FALLBACK_TIMEOUT =
+            "com.apumsw1.ultraloader.VPN_FALLBACK_TIMEOUT"
+
         fun cancelVpnReturnNotification(context: Context) {
             try {
-                (context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager)
-                    .cancel(VPN_RETURN_NOTIFICATION_ID)
+                val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+                nm.cancel(VPN_RETURN_NOTIFICATION_ID)
+                nm.cancel(VPN_FALLBACK_NOTIFICATION_ID)
             } catch (_: Exception) {
             }
         }
@@ -72,6 +85,12 @@ class PortalMonitorService : Service() {
 
     @Volatile
     private var activeWifiFingerprint: String? = null
+
+    private val serviceHandler = Handler(Looper.getMainLooper())
+
+    private val fallbackWatchdogRunnable = Runnable {
+        handleVpnFallbackWatchTick()
+    }
 
     private val wifiNetworks: MutableSet<Network> = Collections.newSetFromMap(ConcurrentHashMap())
     private val captiveNetworks: MutableSet<Network> = Collections.newSetFromMap(ConcurrentHashMap())
@@ -284,9 +303,13 @@ class PortalMonitorService : Service() {
     }
 
     private fun handleConfirmedVpnWhileArmed() {
+        if (VpnAutomationBridge.isLogoutFallbackTriggered() ||
+            VpnAutomationBridge.isNormalVpnLogoutStarted()
+        ) return
         if (!VpnAutomationBridge.isArmed() || VpnAutomationBridge.appInForeground) return
         if (!PortalNetworkHelper.isVpnConnected(connectivityManager)) return
 
+        serviceHandler.removeCallbacks(fallbackWatchdogRunnable)
         Log.i(TAG, "Confirmed OS VPN while armed; initiating return to Ultra Loader")
         val handledByAccessibility = VpnAutoConnectService.requestReturnToUltraLoader(this)
         if (!handledByAccessibility) {
@@ -347,6 +370,103 @@ class PortalMonitorService : Service() {
                 .setPriority(Notification.PRIORITY_HIGH)
                 .build()
             notificationManager().notify(VPN_RETURN_NOTIFICATION_ID, notif)
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun scheduleVpnFallbackWatch() {
+        if (!VpnAutomationBridge.isFallbackWaitActive()) return
+        val remainingMs = VpnAutomationBridge.remainingFallbackMs()
+        serviceHandler.removeCallbacks(fallbackWatchdogRunnable)
+        serviceHandler.postDelayed(fallbackWatchdogRunnable, remainingMs.coerceAtLeast(100L))
+    }
+
+    private fun handleVpnFallbackWatchTick() {
+        if (!VpnAutomationBridge.isFallbackWaitActive() &&
+            !VpnAutomationBridge.isLogoutFallbackTriggered()
+        ) return
+
+        if (!VpnAutomationBridge.isLogoutFallbackTriggered() &&
+            PortalNetworkHelper.isVpnConnected(connectivityManager)
+        ) {
+            handleConfirmedVpnWhileArmed()
+            return
+        }
+
+        if (!VpnAutomationBridge.isLogoutFallbackTriggered() &&
+            !VpnAutomationBridge.hasFallbackDeadlineExpired()
+        ) {
+            scheduleVpnFallbackWatch()
+            return
+        }
+
+        VpnAutomationBridge.tryClaimFallbackTrigger()
+        VpnAutomationBridge.disarm()
+
+        try {
+            val timeoutBroadcast = Intent(ACTION_VPN_FALLBACK_TIMEOUT).apply {
+                setPackage(packageName)
+                putExtra("session_id", VpnAutomationBridge.getFallbackSessionId())
+            }
+            sendBroadcast(timeoutBroadcast)
+        } catch (_: Exception) {
+        }
+
+        if (VpnAutomationBridge.appInForeground) return
+
+        val handledByAccessibility = VpnAutoConnectService.requestReturnForFallbackTimeout(this)
+        if (!handledByAccessibility && VpnAutomationBridge.tryClaimFallbackReturnToApp()) {
+            val returnIntent = Intent(this, MainActivity::class.java).apply {
+                action = VpnAutomationBridge.ACTION_RETURN_FROM_VPN_TIMEOUT
+                addFlags(
+                    Intent.FLAG_ACTIVITY_NEW_TASK or
+                        Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or
+                        Intent.FLAG_ACTIVITY_SINGLE_TOP
+                )
+            }
+            try {
+                startActivity(returnIntent)
+            } catch (e: Exception) {
+                Log.w(TAG, "Fallback return startActivity failed: ${e.message}")
+            }
+        }
+
+        try {
+            val returnIntent = Intent(this, MainActivity::class.java).apply {
+                action = VpnAutomationBridge.ACTION_RETURN_FROM_VPN_TIMEOUT
+                addFlags(
+                    Intent.FLAG_ACTIVITY_NEW_TASK or
+                        Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or
+                        Intent.FLAG_ACTIVITY_SINGLE_TOP
+                )
+            }
+            val pendingFlags = PendingIntent.FLAG_UPDATE_CURRENT or
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                    PendingIntent.FLAG_IMMUTABLE
+                } else {
+                    0
+                }
+            val pi = PendingIntent.getActivity(
+                this,
+                VPN_FALLBACK_NOTIFICATION_ID,
+                returnIntent,
+                pendingFlags
+            )
+            val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                Notification.Builder(this, WIFI_ALERT_CHANNEL_ID)
+            } else {
+                @Suppress("DEPRECATION")
+                Notification.Builder(this)
+            }
+            val notif = builder
+                .setSmallIcon(android.R.drawable.stat_notify_sync)
+                .setContentTitle("2-Minute Timeout")
+                .setContentText("Returning to Ultra Loader for Portal Reset")
+                .setContentIntent(pi)
+                .setAutoCancel(true)
+                .setPriority(Notification.PRIORITY_HIGH)
+                .build()
+            notificationManager().notify(VPN_FALLBACK_NOTIFICATION_ID, notif)
         } catch (_: Exception) {
         }
     }
@@ -684,11 +804,21 @@ class PortalMonitorService : Service() {
                 )
                 updateMonitorNotification()
             }
+
+            ACTION_START_VPN_FALLBACK_WATCH -> {
+                scheduleVpnFallbackWatch()
+            }
+
+            ACTION_CANCEL_VPN_FALLBACK_WATCH -> {
+                serviceHandler.removeCallbacks(fallbackWatchdogRunnable)
+                notificationManager().cancel(VPN_FALLBACK_NOTIFICATION_ID)
+            }
         }
         return START_STICKY
     }
 
     override fun onDestroy() {
+        serviceHandler.removeCallbacksAndMessages(null)
         wifiCallback?.let { callback ->
             try {
                 connectivityManager.unregisterNetworkCallback(callback)

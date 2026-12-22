@@ -13,6 +13,7 @@ import android.net.Uri
 import android.net.wifi.WifiInfo
 import android.net.wifi.WifiManager
 import android.os.Looper
+import android.os.SystemClock
 import android.os.UserHandle
 import android.provider.Settings
 import android.service.notification.StatusBarNotification
@@ -43,8 +44,10 @@ import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowNetwork
 import org.robolectric.shadows.ShadowNetworkCapabilities
 import org.robolectric.shadows.ShadowNetworkInfo
+import org.robolectric.shadows.ShadowSystemClock
 import java.lang.reflect.Field
 import java.lang.reflect.Method
+import java.time.Duration
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [33])
@@ -62,6 +65,9 @@ class PortalAutomationTest {
 
     @After
     fun tearDown() {
+        VpnAutomationBridge.disarm()
+        VpnAutomationBridge.resetFallbackState()
+        VpnAutomationBridge.appInForeground = false
         WifiNotificationListener.clearSessionState(context)
         NetworkStatusManager.updateCaptivePortalState(false, null)
         NetworkStatusManager.updateVpnConnectionState(false)
@@ -1011,6 +1017,373 @@ class PortalAutomationTest {
             ActivationManager.clearAllLicensesForTesting(context)
             ActivationManager.resetCipherForProduction()
         }
+    }
+
+    @Test
+    fun vpnFallbackBridgeEnforcesSingle120sDeadlineAndMutualExclusion() {
+        val companion = MainActivity::class.java.getDeclaredField("Companion").apply { isAccessible = true }.get(null)
+        val fallbackTimeoutField = MainActivity::class.java.getDeclaredField("VPN_LOGOUT_FALLBACK_TIMEOUT_MS").apply { isAccessible = true }
+        assertEquals(120_000L, fallbackTimeoutField.getLong(companion))
+        assertEquals(120_000L, VpnAutomationBridge.DEFAULT_FALLBACK_TIMEOUT_MS)
+
+        VpnAutomationBridge.resetFallbackState()
+        val t0 = SystemClock.elapsedRealtime()
+        val deadline1 = VpnAutomationBridge.startFallbackWindowIfNeeded(sessionId = 11L, nowElapsedMs = t0)
+        assertEquals(t0 + 120_000L, deadline1)
+
+        // Calling again with same sessionId must NOT reset or extend the deadline
+        ShadowSystemClock.advanceBy(Duration.ofSeconds(30))
+        val deadline2 = VpnAutomationBridge.startFallbackWindowIfNeeded(sessionId = 11L, nowElapsedMs = SystemClock.elapsedRealtime())
+        assertEquals(deadline1, deadline2)
+        assertFalse(VpnAutomationBridge.hasFallbackDeadlineExpired())
+
+        VpnAutomationBridge.arm(60_000L)
+        assertTrue(VpnAutomationBridge.isArmed())
+
+        // Mutual exclusion: normal VPN claim prevents fallback claim
+        assertTrue(VpnAutomationBridge.tryClaimNormalVpnLogout())
+        assertFalse(VpnAutomationBridge.tryClaimFallbackTrigger())
+        VpnAutomationBridge.releaseNormalVpnLogoutClaim()
+
+        // Advance past 120s: deadline expires, arm becomes inactive, fallback claim succeeds once
+        ShadowSystemClock.advanceBy(Duration.ofSeconds(95))
+        assertTrue(VpnAutomationBridge.hasFallbackDeadlineExpired())
+        assertFalse(VpnAutomationBridge.isArmed())
+        assertTrue(VpnAutomationBridge.tryClaimFallbackTrigger())
+        assertFalse(VpnAutomationBridge.tryClaimFallbackTrigger())
+        assertFalse(VpnAutomationBridge.tryClaimNormalVpnLogout())
+        assertFalse(VpnAutomationBridge.claimReturnToApp())
+
+        // Genuinely new session resets and gets a new 120s deadline
+        val deadline3 = VpnAutomationBridge.startFallbackWindowIfNeeded(sessionId = 12L)
+        assertTrue(deadline3 > deadline1)
+        assertFalse(VpnAutomationBridge.isLogoutFallbackTriggered())
+        assertFalse(VpnAutomationBridge.isNormalVpnLogoutStarted())
+    }
+
+    private fun buildInitializedTestActivity(
+        launchIntent: Intent? = null,
+        savedInstanceState: android.os.Bundle? = null
+    ): Pair<org.robolectric.android.controller.ActivityController<MainActivity>, MainActivity> {
+        val controller = if (launchIntent != null) {
+            Robolectric.buildActivity(MainActivity::class.java, launchIntent)
+        } else {
+            Robolectric.buildActivity(MainActivity::class.java)
+        }
+        controller.create(savedInstanceState)
+        val activity = controller.get()
+        callPrivateMethod(activity, "createScreen")
+        setPrivateField(activity, "appInitialized", true)
+        callPrivateMethod(activity, "restorePersistedLogoutControl")
+        callPrivateMethod(activity, "restorePersistedVpnFallbackStateIfNeeded")
+        controller.start().resume()
+        if (launchIntent != null) {
+            callPrivateMethod(activity, "handleIncomingLaunchIntent", arrayOf(Intent::class.java), launchIntent)
+        }
+        shadowOf(Looper.getMainLooper()).idle()
+        return controller to activity
+    }
+
+    @Test
+    fun scenarioA_normalVpnSuccessBefore120sPreserves3SecondDelayAndBlocksFallback() {
+        ActivationManager.cipherDelegate = object : ActivationManager.CipherDelegate {
+            override fun encrypt(plain: ByteArray): ByteArray = plain
+            override fun decrypt(payload: ByteArray): ByteArray = payload
+        }
+        try {
+            installActiveTestLicense()
+            val (controller, activity) = buildInitializedTestActivity()
+
+            setPrivateField(activity, "workflowSessionId", 101L)
+            setPrivateField(activity, "portalUrl", "http://172.16.0.1/status")
+            setPrivateField(activity, "stepNotificationUrlDetected", true)
+            setPrivateField(activity, "stepOriginalPortalOpened", true)
+            setPrivateField(activity, "stepLoginCompleted", true)
+            setPrivateField(activity, "stepLogoutControlDetected", true)
+            setPrivateField(
+                activity,
+                "detectedLogoutControl",
+                DetectedLogoutControl(pageUrl = "http://172.16.0.1/status", id = "logoutBtn", text = "Logout")
+            )
+
+            callPrivateMethod(activity, "openThunderVpn")
+            assertEquals("WAIT_VPN", (getPrivateField<Any>(activity, "stage") as Enum<*>).name)
+            val deadline = getPrivateField<Long>(activity, "vpnFallbackDeadlineElapsedMs")
+            assertTrue(deadline > 0L)
+            assertFalse(getPrivateBooleanField(activity, "logoutFallbackTriggered"))
+
+            // Connect OS VPN at +20s (well before 120s deadline)
+            ShadowSystemClock.advanceBy(Duration.ofSeconds(20))
+            attachMockVpnNetwork(701)
+            callPrivateMethod(activity, "onVpnStateChanged", arrayOf(Boolean::class.javaPrimitiveType!!), true)
+
+            assertEquals("LOGOUT", (getPrivateField<Any>(activity, "stage") as Enum<*>).name)
+            assertTrue(getPrivateBooleanField(activity, "normalVpnLogoutStarted"))
+            assertTrue(getPrivateBooleanField(activity, "vpnReturnDelayPending"))
+            assertFalse(getPrivateBooleanField(activity, "logoutFallbackTriggered"))
+            assertFalse(VpnAutomationBridge.isArmed())
+
+            // Even after advancing past 120s, normal VPN claim prevents duplicate fallback
+            ShadowSystemClock.advanceBy(Duration.ofSeconds(110))
+            callPrivateMethod(activity, "checkAndTriggerVpnFallbackTimeout")
+            assertFalse(getPrivateBooleanField(activity, "logoutFallbackTriggered"))
+
+            controller.destroy()
+        } finally {
+            ActivationManager.clearAllLicensesForTesting(context)
+            ActivationManager.resetCipherForProduction()
+        }
+    }
+
+    @Test
+    fun scenarioBAndC_vpnFailureOrDelayTriggersFallbackAt120sWithoutResettingDeadline() {
+        ActivationManager.cipherDelegate = object : ActivationManager.CipherDelegate {
+            override fun encrypt(plain: ByteArray): ByteArray = plain
+            override fun decrypt(payload: ByteArray): ByteArray = payload
+        }
+        try {
+            installActiveTestLicense()
+            val (controller, activity) = buildInitializedTestActivity()
+
+            setPrivateField(activity, "workflowSessionId", 202L)
+            setPrivateField(activity, "portalUrl", "http://172.16.0.1/status")
+            setPrivateField(activity, "stepNotificationUrlDetected", true)
+            setPrivateField(activity, "stepOriginalPortalOpened", true)
+            setPrivateField(activity, "stepLoginCompleted", true)
+            setPrivateField(activity, "stepLogoutControlDetected", true)
+            setPrivateField(
+                activity,
+                "detectedLogoutControl",
+                DetectedLogoutControl(pageUrl = "http://172.16.0.1/status", id = "logoutBtn", text = "Logout")
+            )
+
+            // Thunder VPN is not installed in Robolectric PM -> triggers launch failure branch
+            callPrivateMethod(activity, "openThunderVpn")
+            assertEquals("WAIT_VPN", (getPrivateField<Any>(activity, "stage") as Enum<*>).name)
+            val initialDeadline = getPrivateField<Long>(activity, "vpnFallbackDeadlineElapsedMs")
+            assertTrue(initialDeadline > 0L)
+
+            // Repeated VPN checks, re-opens, and disconnect callbacks at +30s and +60s must NOT reset deadline
+            ShadowSystemClock.advanceBy(Duration.ofSeconds(30))
+            callPrivateMethod(activity, "checkVpnStatus")
+            callPrivateMethod(activity, "openThunderVpn")
+            assertEquals(initialDeadline, getPrivateField<Long>(activity, "vpnFallbackDeadlineElapsedMs"))
+
+            ShadowSystemClock.advanceBy(Duration.ofSeconds(30))
+            callPrivateMethod(activity, "onVpnStateChanged", arrayOf(Boolean::class.javaPrimitiveType!!), false)
+            assertEquals(initialDeadline, getPrivateField<Long>(activity, "vpnFallbackDeadlineElapsedMs"))
+            assertFalse(getPrivateBooleanField(activity, "logoutFallbackTriggered"))
+
+            // Advance remaining 60s to reach exact 120s deadline
+            ShadowSystemClock.advanceBy(Duration.ofSeconds(60))
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(100))
+
+            assertTrue(getPrivateBooleanField(activity, "logoutFallbackTriggered"))
+            assertTrue(VpnAutomationBridge.isLogoutFallbackTriggered())
+            assertFalse(VpnAutomationBridge.isArmed())
+            assertEquals("LOGOUT", (getPrivateField<Any>(activity, "stage") as Enum<*>).name)
+
+            // Scenario G: late VPN connect or duplicate timeout callback must not start normal VPN logout
+            attachMockVpnNetwork(702)
+            callPrivateMethod(activity, "onVpnStateChanged", arrayOf(Boolean::class.javaPrimitiveType!!), true)
+            callPrivateMethod(activity, "checkAndTriggerVpnFallbackTimeout")
+            assertFalse(getPrivateBooleanField(activity, "normalVpnLogoutStarted"))
+
+            controller.destroy()
+        } finally {
+            ActivationManager.clearAllLicensesForTesting(context)
+            ActivationManager.resetCipherForProduction()
+        }
+    }
+
+    @Test
+    fun scenarioD_deadlineSurvivesPauseAndRecreationAndTriggersFallbackOnTimeoutReturn() {
+        ActivationManager.cipherDelegate = object : ActivationManager.CipherDelegate {
+            override fun encrypt(plain: ByteArray): ByteArray = plain
+            override fun decrypt(payload: ByteArray): ByteArray = payload
+        }
+        try {
+            installActiveTestLicense()
+            val (controller1, activity1) = buildInitializedTestActivity()
+
+            setPrivateField(activity1, "workflowSessionId", 303L)
+            setPrivateField(activity1, "portalUrl", "http://172.16.0.1/status")
+            setPrivateField(activity1, "stepNotificationUrlDetected", true)
+            setPrivateField(activity1, "stepOriginalPortalOpened", true)
+            setPrivateField(activity1, "stepLoginCompleted", true)
+            setPrivateField(activity1, "stepLogoutControlDetected", true)
+            val logoutCtrl = DetectedLogoutControl(pageUrl = "http://172.16.0.1/status", id = "logoutBtn", text = "Logout")
+            setPrivateField(activity1, "detectedLogoutControl", logoutCtrl)
+            callPrivateMethod(activity1, "persistDetectedLogoutControl", arrayOf(DetectedLogoutControl::class.java), logoutCtrl)
+
+            callPrivateMethod(activity1, "openThunderVpn")
+            val savedDeadline = getPrivateField<Long>(activity1, "vpnFallbackDeadlineElapsedMs")
+            assertTrue(savedDeadline > 0L)
+
+            val savedState = android.os.Bundle()
+            controller1.pause().saveInstanceState(savedState).stop().destroy()
+
+            // Advance 120s while Activity was paused/destroyed, then recreate and deliver ACTION_RETURN_FROM_VPN_TIMEOUT
+            ShadowSystemClock.advanceBy(Duration.ofSeconds(121))
+            val returnIntent = Intent(context, MainActivity::class.java).apply {
+                action = VpnAutomationBridge.ACTION_RETURN_FROM_VPN_TIMEOUT
+            }
+            val (controller2, activity2) = buildInitializedTestActivity(
+                launchIntent = returnIntent,
+                savedInstanceState = savedState
+            )
+
+            assertEquals(savedDeadline, getPrivateField<Long>(activity2, "vpnFallbackDeadlineElapsedMs"))
+            assertTrue(getPrivateBooleanField(activity2, "logoutFallbackTriggered"))
+            assertEquals("LOGOUT", (getPrivateField<Any>(activity2, "stage") as Enum<*>).name)
+
+            controller2.destroy()
+        } finally {
+            ActivationManager.clearAllLicensesForTesting(context)
+            ActivationManager.resetCipherForProduction()
+        }
+    }
+
+    @Test
+    fun scenarioE_vpnConnectedJustBefore120sPreventsDuplicateFallback() {
+        ActivationManager.cipherDelegate = object : ActivationManager.CipherDelegate {
+            override fun encrypt(plain: ByteArray): ByteArray = plain
+            override fun decrypt(payload: ByteArray): ByteArray = payload
+        }
+        try {
+            installActiveTestLicense()
+            val (controller, activity) = buildInitializedTestActivity()
+
+            setPrivateField(activity, "workflowSessionId", 404L)
+            setPrivateField(activity, "portalUrl", "http://172.16.0.1/status")
+            setPrivateField(activity, "stepNotificationUrlDetected", true)
+            setPrivateField(activity, "stepOriginalPortalOpened", true)
+            setPrivateField(activity, "stepLoginCompleted", true)
+            setPrivateField(activity, "stepLogoutControlDetected", true)
+            setPrivateField(
+                activity,
+                "detectedLogoutControl",
+                DetectedLogoutControl(pageUrl = "http://172.16.0.1/status", id = "logoutBtn", text = "Logout")
+            )
+
+            callPrivateMethod(activity, "openThunderVpn")
+            ShadowSystemClock.advanceBy(Duration.ofSeconds(119))
+            attachMockVpnNetwork(703)
+            callPrivateMethod(activity, "onVpnStateChanged", arrayOf(Boolean::class.javaPrimitiveType!!), true)
+
+            assertTrue(getPrivateBooleanField(activity, "normalVpnLogoutStarted"))
+            assertFalse(getPrivateBooleanField(activity, "logoutFallbackTriggered"))
+            assertEquals("LOGOUT", (getPrivateField<Any>(activity, "stage") as Enum<*>).name)
+
+            // Cross 120s boundary immediately afterward; fallback must NOT trigger
+            ShadowSystemClock.advanceBy(Duration.ofSeconds(2))
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(100))
+            assertFalse(getPrivateBooleanField(activity, "logoutFallbackTriggered"))
+            assertTrue(getPrivateBooleanField(activity, "normalVpnLogoutStarted"))
+
+            controller.destroy()
+        } finally {
+            ActivationManager.clearAllLicensesForTesting(context)
+            ActivationManager.resetCipherForProduction()
+        }
+    }
+
+    @Test
+    fun scenarioFAndG_fallbackLogoutAndCompletionWorkWithoutVpnOverWifi() {
+        ActivationManager.cipherDelegate = object : ActivationManager.CipherDelegate {
+            override fun encrypt(plain: ByteArray): ByteArray = plain
+            override fun decrypt(payload: ByteArray): ByteArray = payload
+        }
+        try {
+            installActiveTestLicense()
+            val (controller, activity) = buildInitializedTestActivity()
+
+            setPrivateField(activity, "workflowSessionId", 505L)
+            setPrivateField(activity, "portalUrl", "http://172.16.0.1/status")
+            setPrivateField(activity, "stepNotificationUrlDetected", true)
+            setPrivateField(activity, "stepOriginalPortalOpened", true)
+            setPrivateField(activity, "stepLoginCompleted", true)
+            setPrivateField(activity, "stepLogoutControlDetected", true)
+            setPrivateField(
+                activity,
+                "detectedLogoutControl",
+                DetectedLogoutControl(pageUrl = "http://172.16.0.1/logout_page", id = "logoutBtn", text = "Logout")
+            )
+
+            // Trigger fallback with NO VPN connected
+            callPrivateMethod(activity, "openThunderVpn")
+            ShadowSystemClock.advanceBy(Duration.ofSeconds(121))
+            callPrivateMethod(activity, "checkAndTriggerVpnFallbackTimeout")
+
+            assertTrue(getPrivateBooleanField(activity, "logoutFallbackTriggered"))
+            assertEquals("LOGOUT", (getPrivateField<Any>(activity, "stage") as Enum<*>).name)
+
+            // Network error retry during fallback Logout must stay in LOGOUT (not revert to WAIT_VPN)
+            callPrivateMethod(activity, "scheduleLogoutRetryAfterNetworkError")
+            assertEquals("LOGOUT", (getPrivateField<Any>(activity, "stage") as Enum<*>).name)
+            assertTrue(getPrivateBooleanField(activity, "awaitingLogoutPageReload"))
+
+            // Disconnected VPN callback must NOT revert fallback LOGOUT back to WAIT_VPN
+            callPrivateMethod(activity, "onVpnStateChanged", arrayOf(Boolean::class.javaPrimitiveType!!), false)
+            assertEquals("LOGOUT", (getPrivateField<Any>(activity, "stage") as Enum<*>).name)
+
+            // After logout is verified, second login & completion succeed without VPN
+            setPrivateField(activity, "stepLogoutVerified", true)
+            val waitSecondStage = Class.forName("${MainActivity::class.java.name}\$Stage")
+                .enumConstants!!.first { (it as Enum<*>).name == "WAIT_SECOND_LOGIN" }
+            setPrivateField(activity, "stage", waitSecondStage)
+            setPrivateField(activity, "loginActionSearchAttempts", 12)
+            callPrivateMethod(activity, "clickPortalLoginAgent")
+
+            assertTrue(getPrivateBooleanField(activity, "stepSecondSignInCompleted"))
+            assertEquals("CHECK_INTERNET", (getPrivateField<Any>(activity, "stage") as Enum<*>).name)
+
+            setPrivateField(activity, "googlePageLoadedInWebView", true)
+            setPrivateField(activity, "realInternetProbeVerified", true)
+            callPrivateMethod(activity, "markInternetConnected")
+
+            assertTrue(getPrivateBooleanField(activity, "netWorkingVerified"))
+            assertEquals("FINISHED", (getPrivateField<Any>(activity, "stage") as Enum<*>).name)
+            assertEquals("● CONNECTED", getPrivateField<TextView>(activity, "status").text.toString())
+
+            controller.destroy()
+        } finally {
+            ActivationManager.clearAllLicensesForTesting(context)
+            ActivationManager.resetCipherForProduction()
+        }
+    }
+
+    private fun installActiveTestLicense() {
+        ActivationManager.clearAllLicensesForTesting(context)
+        ActivationManager.upsertLicense(
+            context,
+            ActivationManager.License(
+                key = "ULTR-FALL-2026",
+                deviceId = "test-dev",
+                expiresAt = System.currentTimeMillis() + 5 * 86_400_000L,
+                status = ActivationManager.STATUS_ACTIVE,
+                durationDays = 5,
+                paidAmount = 150
+            )
+        )
+    }
+
+    private fun attachMockVpnNetwork(netId: Int) {
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        val vpnNetwork = ShadowNetwork.newInstance(netId)
+        @Suppress("DEPRECATION")
+        val vpnInfo = ShadowNetworkInfo.newInstance(
+            NetworkInfo.DetailedState.CONNECTED,
+            ConnectivityManager.TYPE_VPN,
+            0,
+            true,
+            NetworkInfo.State.CONNECTED
+        )
+        val vpnCaps = ShadowNetworkCapabilities.newInstance()
+        shadowOf(vpnCaps).addTransportType(NetworkCapabilities.TRANSPORT_VPN)
+        shadowOf(vpnCaps).removeCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+        shadowOf(cm).addNetwork(vpnNetwork, vpnInfo)
+        shadowOf(cm).setNetworkCapabilities(vpnNetwork, vpnCaps)
     }
 
     private fun findTextViewWithExactText(view: View, text: String): TextView? {
