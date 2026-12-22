@@ -1139,6 +1139,11 @@ async function init(db) {
 
   await db.prepare(`
     INSERT OR IGNORE INTO ul_settings(setting_key,setting_value)
+    VALUES('screenshot_retention_days', ?)
+  `).bind(String(DEFAULT_SCREENSHOT_RETENTION_DAYS)).run();
+
+  await db.prepare(`
+    INSERT OR IGNORE INTO ul_settings(setting_key,setting_value)
     VALUES(?, '1')
   `).bind(PACKAGE_VERSION_KEY).run();
 
@@ -1263,20 +1268,25 @@ async function getPrice(db) {
   return Math.max(0, Number(r?.setting_value ?? 200));
 }
 
-async function getSystemSettings(db) {
+async function getSystemSettings(db, env = null) {
   const rows = await db.prepare(
-    "SELECT setting_key, setting_value FROM ul_settings WHERE setting_key IN ('key_price','ai_confidence_threshold','payment_time_tolerance_sec','workers_ai_vision_model')"
+    "SELECT setting_key, setting_value FROM ul_settings WHERE setting_key IN ('key_price','ai_confidence_threshold','payment_time_tolerance_sec','workers_ai_vision_model','screenshot_retention_days')"
   ).all();
   const map = new Map((rows.results || []).map(r => [r.setting_key, r.setting_value]));
   const rawWorkersModel = str(map.get("workers_ai_vision_model") || "", 120);
   const resolvedModel = rawWorkersModel && SUPPORTED_WORKERS_AI_VISION_MODELS.includes(rawWorkersModel)
     ? rawWorkersModel
     : "";
+  const rawRetention = Number(map.get("screenshot_retention_days") ?? env?.SCREENSHOT_RETENTION_DAYS ?? DEFAULT_SCREENSHOT_RETENTION_DAYS);
+  const retentionDays = Number.isFinite(rawRetention)
+    ? Math.max(1, Math.min(3650, Math.round(rawRetention)))
+    : DEFAULT_SCREENSHOT_RETENTION_DAYS;
   return {
     key_price: Math.max(0, Number(map.get("key_price") ?? 200)),
     ai_confidence_threshold: Math.max(40, Math.min(99, Number(map.get("ai_confidence_threshold") ?? DEFAULT_AI_CONFIDENCE_THRESHOLD))),
     payment_time_tolerance_sec: Math.max(30, Math.min(900, Number(map.get("payment_time_tolerance_sec") ?? DEFAULT_TIME_TOLERANCE_SEC))),
-    workers_ai_vision_model: resolvedModel || DEFAULT_WORKERS_AI_VISION_MODEL
+    workers_ai_vision_model: resolvedModel || DEFAULT_WORKERS_AI_VISION_MODEL,
+    screenshot_retention_days: retentionDays
   };
 }
 
@@ -1597,7 +1607,8 @@ async function loadScreenshotBytes(env, shot) {
 }
 
 async function cleanupExpiredScreenshots(db, env, nowMs = Date.now()) {
-  const retentionDays = Math.max(1, Number(env?.SCREENSHOT_RETENTION_DAYS || DEFAULT_SCREENSHOT_RETENTION_DAYS));
+  const sysCfg = await getSystemSettings(db, env);
+  const retentionDays = Math.max(1, Number(sysCfg.screenshot_retention_days || env?.SCREENSHOT_RETENTION_DAYS || DEFAULT_SCREENSHOT_RETENTION_DAYS));
   const cutoffIso = new Date(nowMs - retentionDays * 86400 * 1000).toISOString();
   const now = new Date(nowMs).toISOString();
 
@@ -6099,7 +6110,7 @@ async function adminRoutes(req, env, db, path) {
   }
 
   if (path === "/api/admin/settings/system" && method === "GET") {
-    const sysCfg = await getSystemSettings(db);
+    const sysCfg = await getSystemSettings(db, env);
     return json({
       ok: true,
       settings: sysCfg,
@@ -6108,7 +6119,7 @@ async function adminRoutes(req, env, db, path) {
   }
 
   if (path === "/api/admin/settings/ai-check" && method === "POST") {
-    const sysCfg = await getSystemSettings(db);
+    const sysCfg = await getSystemSettings(db, env);
     const requestedModel = str(b.workersAiModel || b.model || sysCfg.workers_ai_vision_model, 120);
     const checkRes = await checkWorkersAiModelAvailability(env, requestedModel);
     if (!checkRes.ok) {
@@ -6128,10 +6139,11 @@ async function adminRoutes(req, env, db, path) {
   }
 
   if (path === "/api/admin/settings/system" && method === "POST") {
-    const existingCfg = await getSystemSettings(db);
+    const existingCfg = await getSystemSettings(db, env);
     const hasConf = b.aiConfidenceThreshold !== undefined || b.ai_confidence_threshold !== undefined;
     const hasTol = b.paymentTimeToleranceSec !== undefined || b.payment_time_tolerance_sec !== undefined;
     const hasKp = b.keyPrice !== undefined || b.key_price !== undefined;
+    const hasRet = b.screenshotRetentionDays !== undefined || b.screenshot_retention_days !== undefined;
 
     const conf = hasConf
       ? Number(b.aiConfidenceThreshold ?? b.ai_confidence_threshold)
@@ -6142,6 +6154,9 @@ async function adminRoutes(req, env, db, path) {
     const kp = hasKp
       ? Number(b.keyPrice ?? b.key_price)
       : existingCfg.key_price;
+    const retDays = hasRet
+      ? Number(b.screenshotRetentionDays ?? b.screenshot_retention_days)
+      : existingCfg.screenshot_retention_days;
     const requestedWorkersModel = str(b.workersAiModel ?? b.workers_ai_vision_model ?? "", 120);
 
     if (!Number.isFinite(conf) || conf < 40 || conf > 99) {
@@ -6152,6 +6167,9 @@ async function adminRoutes(req, env, db, path) {
     }
     if (!Number.isFinite(kp) || kp < 0 || kp > 10000000) {
       return json({ error: "Key price must be 0–10000000" }, 400);
+    }
+    if (!Number.isFinite(retDays) || retDays < 1 || retDays > 3650) {
+      return json({ error: "Screenshot retention days must be between 1 and 3650" }, 400);
     }
 
     let finalWorkersModel = "";
@@ -6175,17 +6193,18 @@ async function adminRoutes(req, env, db, path) {
       db.prepare("INSERT INTO ul_settings(setting_key,setting_value) VALUES('payment_time_tolerance_sec',?) ON CONFLICT(setting_key) DO UPDATE SET setting_value=excluded.setting_value").bind(String(Math.round(tol))),
       db.prepare("INSERT INTO ul_settings(setting_key,setting_value) VALUES('key_price',?) ON CONFLICT(setting_key) DO UPDATE SET setting_value=excluded.setting_value").bind(String(Math.round(kp))),
       db.prepare("INSERT INTO ul_settings(setting_key,setting_value) VALUES('workers_ai_vision_model',?) ON CONFLICT(setting_key) DO UPDATE SET setting_value=excluded.setting_value").bind(finalWorkersModel),
+      db.prepare("INSERT INTO ul_settings(setting_key,setting_value) VALUES('screenshot_retention_days',?) ON CONFLICT(setting_key) DO UPDATE SET setting_value=excluded.setting_value").bind(String(Math.round(retDays))),
       recordAdminActivityStmt(db, {
         module: "SYSTEM",
         action: "UPDATE_SETTINGS",
         targetType: "SETTINGS",
         targetId: "system",
-        summary: `Updated system settings (AI confidence ${Math.round(conf)}%, tolerance ${Math.round(tol)}s, price ${Math.round(kp)}, Workers AI model ${finalWorkersModel})`,
+        summary: `Updated system settings (AI confidence ${Math.round(conf)}%, tolerance ${Math.round(tol)}s, retention ${Math.round(retDays)}d, price ${Math.round(kp)}, Workers AI model ${finalWorkersModel})`,
         createdAt: now
       })
     ]);
 
-    const updatedCfg = await getSystemSettings(db);
+    const updatedCfg = await getSystemSettings(db, env);
     return json({
       ok: true,
       settings: updatedCfg,
@@ -6231,7 +6250,7 @@ async function adminRoutes(req, env, db, path) {
 
   if (path === "/api/admin/payments/settings" && method === "GET") {
     const upiCfg = await getActiveUpiConfig(db);
-    const sysCfg = await getSystemSettings(db);
+    const sysCfg = await getSystemSettings(db, env);
     const lastUpiLog = await db.prepare(
       "SELECT actor, summary, created_at FROM admin_activity_logs WHERE target_id='owner_upi_id' ORDER BY created_at DESC LIMIT 1"
     ).first();
@@ -6249,6 +6268,7 @@ async function adminRoutes(req, env, db, path) {
       aiVision: getAiVisionStatus(env, sysCfg.workers_ai_vision_model),
       aiConfidenceThreshold: sysCfg.ai_confidence_threshold,
       paymentTimeToleranceSec: sysCfg.payment_time_tolerance_sec,
+      screenshotRetentionDays: sysCfg.screenshot_retention_days,
       lastUpdatedAt: upiCfg.updatedAt || lastUpiLog?.created_at || "",
       lastUpdatedBy: upiCfg.updatedBy || lastUpiLog?.actor || ""
     });

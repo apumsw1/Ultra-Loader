@@ -3894,6 +3894,7 @@ test("36. Workers AI Primary Provider, Optional Gemini Status, Selected Model Ex
   assert.equal(sys0.data.settings.payment_time_tolerance_sec, 300);
   assert.equal(sys0.data.settings.key_price, 275);
   assert.equal(sys0.data.settings.workers_ai_vision_model, "@cf/moondream/moondream3.1-9B-A2B");
+  assert.equal(sys0.data.settings.screenshot_retention_days, 60);
   assert.equal(sys0.data.aiVision.active, true);
   assert.equal(sys0.data.aiVision.primaryProvider, "WORKERS_AI");
   assert.equal(sys0.data.aiVision.defaultProvider, "WORKERS_AI");
@@ -3904,13 +3905,19 @@ test("36. Workers AI Primary Provider, Optional Gemini Status, Selected Model Ex
   assert.equal(sys0.data.aiVision.geminiOptional, true);
   assert.equal(sys0.data.aiVision.geminiStatus, "OPTIONAL / NOT CONFIGURED");
 
-  // HTML displays Workers AI as primary, Gemini as OPTIONAL / NOT CONFIGURED, and includes the real health test control
+  const paySet0 = await api(env, "/api/admin/payments/settings", { token: admToken });
+  assert.equal(paySet0.status, 200);
+  assert.equal(paySet0.data.screenshotRetentionDays, 60);
+
+  // HTML displays Workers AI as primary, Gemini as OPTIONAL / NOT CONFIGURED, Screenshot Retention Days input, and the real health test control
   const html = await (await worker.fetch(new Request("https://worker.test/"), env)).text();
   assert.ok(html.includes("OPTIONAL / NOT CONFIGURED"));
   assert.ok(html.includes("Test Workers AI Connection"));
   assert.ok(html.includes("aiHealthResult"));
+  assert.ok(html.includes("Screenshot Retention Days"));
+  assert.ok(html.includes("setRetentionDays"));
 
-  // 7 & 9: Admin switches Workers AI model to @cf/meta/llama-3.2-11b-vision-instruct via partial update; existing threshold/tolerance/price remain preserved
+  // 7 & 9: Admin switches Workers AI model to @cf/meta/llama-3.2-11b-vision-instruct via partial update; existing threshold/tolerance/price/retention remain preserved
   const saveLlama = await api(env, "/api/admin/settings/system", {
     method: "POST",
     token: admToken,
@@ -3921,6 +3928,7 @@ test("36. Workers AI Primary Provider, Optional Gemini Status, Selected Model Ex
   assert.equal(saveLlama.data.settings.ai_confidence_threshold, 84);
   assert.equal(saveLlama.data.settings.payment_time_tolerance_sec, 300);
   assert.equal(saveLlama.data.settings.key_price, 275);
+  assert.equal(saveLlama.data.settings.screenshot_retention_days, 60);
   assert.equal(saveLlama.data.aiVision.workersAiModel, "@cf/meta/llama-3.2-11b-vision-instruct");
 
   // 8: Real connection/model health test actually calls env.AI.run with the selected Llama 3.2 vision schema and returns latency + sampleResponse
@@ -4061,6 +4069,37 @@ test("36. Workers AI Primary Provider, Optional Gemini Status, Selected Model Ex
   });
   assert.equal(approveOk.status, 200);
   assert.ok(approveOk.data.key && approveOk.data.key.startsWith("UL-"));
+
+  // Screenshot Retention Days validation, update, and scheduled cleanup enforcement
+  const badRetention = await api(env, "/api/admin/settings/system", {
+    method: "POST",
+    token: admToken,
+    body: { screenshotRetentionDays: 0 }
+  });
+  assert.equal(badRetention.status, 400);
+
+  const age35DaysIso = new Date(Date.now() - 35 * 86400_000).toISOString();
+  sqlite.prepare("UPDATE payment_screenshots SET uploaded_at=? WHERE order_id=?").run(age35DaysIso, ordFail.data.orderId);
+  // With default 60 days, 35-day-old screenshot is NOT purged
+  await worker.scheduled({}, env);
+  assert.ok(sqlite.prepare("SELECT image_data, purged_at FROM payment_screenshots WHERE order_id=?").get(ordFail.data.orderId).image_data);
+
+  // Set retention to 30 days (partial update) and verify both API and scheduled cleanup honor it while keeping other settings intact
+  const saveRet30 = await api(env, "/api/admin/settings/system", {
+    method: "POST",
+    token: admToken,
+    body: { screenshotRetentionDays: 30 }
+  });
+  assert.equal(saveRet30.status, 200);
+  assert.equal(saveRet30.data.settings.screenshot_retention_days, 30);
+  assert.equal(saveRet30.data.settings.ai_confidence_threshold, 84);
+  const paySet30 = await api(env, "/api/admin/payments/settings", { token: admToken });
+  assert.equal(paySet30.data.screenshotRetentionDays, 30);
+
+  await worker.scheduled({}, env);
+  const purged35 = sqlite.prepare("SELECT image_data, purged_at FROM payment_screenshots WHERE order_id=?").get(ordFail.data.orderId);
+  assert.ok(purged35.purged_at, "Screenshot older than 30-day configured retention must be purged");
+  assert.equal(purged35.image_data, "");
 });
 
 

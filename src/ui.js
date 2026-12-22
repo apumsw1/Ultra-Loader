@@ -2187,7 +2187,7 @@ async function renderPaymentSettingsPage(target){
         ? ("<span class='badge badge-warn'>ACTIVE (" + esc(ai.primaryProvider || "VISION") + ")</span>")
         : "<span class='badge badge-err'>WORKERS AI NOT BOUND</span>")
     + " &bull; Gemini: <span class='badge'>" + esc(ai.geminiStatus || (ai.geminiConfigured ? "CONFIGURED (OPTIONAL)" : "OPTIONAL / NOT CONFIGURED")) + "</span>"
-    + " &bull; Confidence Threshold: <b>" + esc(s.aiConfidenceThreshold || 75) + "%</b> &bull; Timestamp Tolerance: <b>" + esc(s.paymentTimeToleranceSec || 120) + "s</b> "
+    + " &bull; Confidence Threshold: <b>" + esc(s.aiConfidenceThreshold || 75) + "%</b> &bull; Timestamp Tolerance: <b>" + esc(s.paymentTimeToleranceSec || 120) + "s</b> &bull; Screenshot Retention: <b>" + esc(s.screenshotRetentionDays || 60) + " days</b> "
     + "<button type='button' class='secondary' style='margin-left:8px' onclick=\\"openAdminPage('sys_settings')\\">Tune AI Thresholds</button></div>"
     + "</div>"
     + "</div>";
@@ -3590,6 +3590,7 @@ async function renderSystemSettingsPage(target){
     + "<div><label>AI Verification Confidence Threshold (%)</label><input id='setConf' type='number' min='40' max='99' value='" + esc(cfg.ai_confidence_threshold || 75) + "'></div>"
     + "<div><label>Payment Timestamp Tolerance (seconds)</label><input id='setTol' type='number' min='30' max='900' value='" + esc(cfg.payment_time_tolerance_sec || 120) + "'></div>"
     + "<div><label>Legacy Global Key Price</label><input id='setKeyPrice' type='number' min='0' value='" + esc(cfg.key_price || 200) + "'></div>"
+    + "<div><label>Screenshot Retention Days</label><input id='setRetentionDays' type='number' min='1' max='3650' value='" + esc(cfg.screenshot_retention_days || 60) + "'></div>"
     + "<div><label>Workers AI Vision Model (Primary)</label><select id='setWorkersAiModel'>" + modelOptions + "</select></div>"
     + "</div>"
     + "<div class='btn-row' style='margin-top:10px'>"
@@ -3609,6 +3610,7 @@ async function saveSystemSettings(){
       aiConfidenceThreshold: Number($("setConf").value),
       paymentTimeToleranceSec: Number($("setTol").value),
       keyPrice: Number($("setKeyPrice").value),
+      screenshotRetentionDays: Number($("setRetentionDays") ? $("setRetentionDays").value : 60),
       workersAiModel: $("setWorkersAiModel") ? $("setWorkersAiModel").value : "@cf/moondream/moondream3.1-9B-A2B"
     });
     showToast("System settings saved");
@@ -3616,7 +3618,7 @@ async function saveSystemSettings(){
     if(target && currentAdminPage === "sys_settings"){
       await renderSystemSettingsPage(target);
     }
-    if($("sysSetMsg")) $("sysSetMsg").textContent = "Saved successfully (Active Workers AI model: " + ((res.settings && res.settings.workers_ai_vision_model) || "@cf/moondream/moondream3.1-9B-A2B") + ").";
+    if($("sysSetMsg")) $("sysSetMsg").textContent = "Saved successfully (Active Workers AI model: " + ((res.settings && res.settings.workers_ai_vision_model) || "@cf/moondream/moondream3.1-9B-A2B") + ", Screenshot Retention: " + ((res.settings && res.settings.screenshot_retention_days) || 60) + " days).";
   }catch(e){ if($("sysSetMsg")) $("sysSetMsg").textContent = e.message; }
 }
 
