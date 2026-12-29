@@ -482,6 +482,7 @@ function showView(){
     adm.classList.remove("hidden");
     adm.classList.add("ul-view-enter");
   }else if(role === "subadmin"){
+    closeRecordModal();
     document.body.classList.remove("ul-login-mode");
     if(bg) bg.classList.add("hidden");
     cleanupCyberLoginEffects();
@@ -2716,6 +2717,8 @@ async function renderDevicesPage(target){
 
 let adminSubTab = "accounts";
 let adminBalFilter = "ALL";
+let adminAppFilter = "ALL";
+let adminAppSearch = "";
 
 function fmtWalletTypeLabel(t){
   const m = {
@@ -2739,8 +2742,9 @@ async function renderSubadminsPage(target){
       return fallback;
     });
   }
-  const [subsRes, balReqRes, wtxRes, loginsRes, groupRes, domRes, keysRes, ovRes, payCfgRes] = await Promise.all([
+  const [subsRes, appsRes, balReqRes, wtxRes, loginsRes, groupRes, domRes, keysRes, ovRes, payCfgRes] = await Promise.all([
     safeFetch("/admin/subadmins", { subadmins: [] }, "Subadmins"),
+    safeFetch("/admin/subadmins/applications?status=" + encodeURIComponent(adminAppFilter) + "&q=" + encodeURIComponent(adminAppSearch), { applications: [], summary: {} }, "Applications"),
     safeFetch("/admin/subadmins/balance-requests?status=" + encodeURIComponent(adminBalFilter), { balanceRequests: [] }, "Balance Requests"),
     safeFetch("/admin/wallet/transactions", { transactions: [] }, "Wallet Transactions"),
     safeFetch("/admin/subadmins/login-history", { loginHistory: [] }, "Login History"),
@@ -2753,6 +2757,8 @@ async function renderSubadminsPage(target){
 
   const subs = subsRes.subadmins || [];
   cachedSubs = subs;
+  const apps = appsRes.applications || [];
+  const appsSum = appsRes.summary || {};
   const balReqs = balReqRes.balanceRequests || [];
   const wtx = wtxRes.transactions || [];
   const logins = loginsRes.loginHistory || [];
@@ -2769,14 +2775,15 @@ async function renderSubadminsPage(target){
 
   const subtabs = [
     ["accounts", "1. All Subadmins (" + subs.length + ")"],
-    ["create", "2. Create Subadmin"],
-    ["bal_reqs", "3. Balance Requests (" + balReqs.length + ")"],
-    ["wallet_tx", "4. Wallet Transactions"],
-    ["keys", "5. Generated Keys (" + keys.length + ")"],
-    ["pricing", "6. Pricing Overrides (" + overrides.length + ")"],
-    ["whatsapp", "7. WhatsApp Group Link"],
-    ["domain", "8. Server Domain Settings"],
-    ["logins", "9. Login History"]
+    ["apps", "2. Pending &amp; Apps (" + (appsSum.pending !== undefined ? appsSum.pending : apps.length) + ")"],
+    ["create", "3. Create Subadmin"],
+    ["bal_reqs", "4. Balance Requests (" + balReqs.length + ")"],
+    ["wallet_tx", "5. Wallet Transactions"],
+    ["keys", "6. Generated Keys (" + keys.length + ")"],
+    ["pricing", "7. Pricing Overrides (" + overrides.length + ")"],
+    ["whatsapp", "8. WhatsApp Group Link"],
+    ["domain", "9. Server Domain Settings"],
+    ["logins", "10. Login History"]
   ];
 
   const subtabHtml = "<div class='subtab-bar'>" + subtabs.map(function(st){
@@ -2807,6 +2814,45 @@ async function renderSubadminsPage(target){
             + "<button type='button' class='danger' onclick=\\"delSub('" + sid + "','" + uname + "')\\">Delete</button>"
             + "</div></div>";
         }).join("") || "<div class='item muted'>No subadmin accounts created yet.</div>");
+  }else if(adminSubTab === "apps"){
+    contentHtml = "<h3>Sub Admin Registration Applications</h3>"
+      + "<div class='kpi-grid' style='margin-bottom:10px'>"
+      + "<div class='kpi'><div class='lbl'>Total Apps</div><div class='val'>" + (appsSum.total !== undefined ? appsSum.total : apps.length) + "</div></div>"
+      + "<div class='kpi'><div class='lbl'>Pending Review</div><div class='val' style='color:#ffd073'>" + (appsSum.pending || 0) + "</div></div>"
+      + "<div class='kpi'><div class='lbl'>Approved</div><div class='val' style='color:var(--green2)'>" + (appsSum.approved || 0) + "</div></div>"
+      + "<div class='kpi'><div class='lbl'>Rejected</div><div class='val' style='color:#ff9aa9'>" + (appsSum.rejected || 0) + "</div></div>"
+      + "</div>"
+      + "<div class='toolbar'>"
+      + "<input id='adminAppSearchInp' value='" + esc(adminAppSearch) + "' placeholder='Search app ID, username, name, phone, country...' onkeydown=\\"if(event.keyCode===13){adminAppSearch=this.value.trim();renderAdminPage();}\\">"
+      + "<select onchange=\\"adminAppFilter=this.value;renderAdminPage()\\">"
+      + ["ALL","PENDING","APPROVED","REJECTED"].map(function(v){
+          return "<option value='" + v + "'" + (adminAppFilter === v ? " selected" : "") + ">" + v + "</option>";
+        }).join("")
+      + "</select>"
+      + "<button type='button' onclick=\\"adminAppSearch=($('adminAppSearchInp')?.value||'').trim();renderAdminPage()\\">Filter</button>"
+      + "<button type='button' class='secondary' onclick=\\"adminAppFilter='ALL';adminAppSearch='';renderAdminPage()\\">Clear</button>"
+      + "</div>"
+      + (apps.map(function(a){
+          const aid = esc(a.appId || a.id);
+          const isOpen = ["PENDING","APPLICANT_CONFIRMED","UNDER_REVIEW"].indexOf(a.applicationStatus) >= 0;
+          return "<div class='item'>"
+            + "<div class='item-top'>"
+            + "<div class='item-title'><b>@" + esc(a.username) + "</b> (" + esc((a.firstName + " " + a.lastName).trim()) + ") &mdash; <span class='badge'>" + aid + "</span> " + badgeFor(a.applicationStatus) + "</div>"
+            + "<div class='muted'>" + esc((a.registrationDate || a.createdAt || "").slice(0,19).replace("T"," ")) + "</div>"
+            + "</div>"
+            + "<div class='muted' style='margin-top:4px'>Mobile: <b>" + esc(a.mobileNumber || "-") + "</b> (" + esc(a.mobileVerificationStatus) + ") | WhatsApp: <b>" + esc(a.whatsappNumber || "-") + "</b> (" + esc(a.whatsappVerificationStatus) + ")</div>"
+            + "<div class='muted' style='margin-top:4px'>Country: " + esc(a.country || "-") + (a.location ? " (" + esc(a.location) + ")" : "") + " | DOB: " + esc(a.dateOfBirth || "-") + " | Applicant Confirmation: <b>" + esc(a.applicantSubmissionStatus || "PENDING") + "</b></div>"
+            + (a.rejectionReason ? "<div style='margin-top:4px;color:#ff9aa9'><b>Rejection Reason:</b> " + esc(a.rejectionReason) + "</div>" : "")
+            + (a.adminNote ? "<div style='margin-top:4px;color:var(--accent)'><b>Admin Note:</b> " + esc(a.adminNote) + "</div>" : "")
+            + "<div class='item-actions' style='margin-top:8px'>"
+            + "<button type='button' onclick=\\"openSubAppDetailModal('" + aid + "')\\">View Details</button>"
+            + "<button type='button' class='secondary' onclick=\\"downloadAdminAppPdf('" + aid + "')\\">Download PDF</button>"
+            + (isOpen
+                ? "<button type='button' class='green' onclick=\\"reviewSubApp('" + aid + "','APPROVE')\\">Approve</button>"
+                  + "<button type='button' class='danger' onclick=\\"reviewSubApp('" + aid + "','REJECT')\\">Reject</button>"
+                : "")
+            + "</div></div>";
+        }).join("") || "<div class='item muted'>No Sub Admin registration applications found.</div>");
   }else if(adminSubTab === "bal_reqs"){
     contentHtml = "<h3>SUB ADMIN BALANCE REQUESTS (UPI: " + esc(ownerUpiId) + ")</h3>"
       + "<div class='toolbar'>"
@@ -2954,6 +3000,7 @@ async function renderSubadminFormsPage(target){
 
   const typeOpts = [
     ["ALL", "All Form Types"],
+    ["REGISTRATION_FORM", "Registration Application"],
     ["BALANCE_REQUEST_FORM", "Balance Request Form"],
     ["SUPPORT_REQUEST", "Support Request"],
     ["KYC_VERIFICATION", "KYC / Verification"],
@@ -3160,6 +3207,77 @@ async function viewScreenshotModal(screenshotId, reqId){
       + "<div class='muted' style='margin-top:8px'>Screenshot verification is manual only — confirm funds in your bank/UPI app before approving.</div>");
   }catch(e){
     alert(e.message || "Could not load screenshot");
+  }
+}
+
+async function openSubAppDetailModal(appId){
+  try{
+    const d = await request("/admin/subadmins/applications/detail?id=" + encodeURIComponent(appId));
+    const a = d.application;
+    const isOpen = ["PENDING","APPLICANT_CONFIRMED","UNDER_REVIEW"].indexOf(a.applicationStatus) >= 0;
+    openRecordModal("Sub Admin Application — " + (a.appId || appId), ""
+      + "<div class='item'>"
+      + "<b>Application ID:</b> " + esc(a.appId) + " | <b>Status:</b> " + badgeFor(a.applicationStatus) + "<br>"
+      + "<b>Full Name:</b> " + esc((a.firstName + " " + a.lastName).trim()) + "<br>"
+      + "<b>Requested Username:</b> @" + esc(a.username) + " (Subadmin ID: " + esc(a.subadminId) + ")<br>"
+      + "<b>Mobile Number:</b> " + esc(a.mobileNumber) + " " + badgeFor(a.mobileVerificationStatus) + "<br>"
+      + "<b>WhatsApp Number:</b> " + esc(a.whatsappNumber) + " " + badgeFor(a.whatsappVerificationStatus) + "<br>"
+      + "<b>Date of Birth:</b> " + esc(a.dateOfBirth) + " | <b>Country:</b> " + esc(a.country) + (a.location ? " | <b>Location:</b> " + esc(a.location) : "") + "<br>"
+      + "<b>Registered At:</b> " + esc(fmtUtcShort(a.registrationDate || a.createdAt)) + "<br>"
+      + "<b>Applicant PDF Confirmation:</b> " + esc(a.applicantSubmissionStatus || "PENDING")
+      + (a.rejectionReason ? "<br><b>Rejection Reason:</b> <span style='color:#ff9aa9'>" + esc(a.rejectionReason) + "</span>" : "")
+      + (a.adminNote ? "<br><b>Admin Note:</b> <span style='color:var(--accent)'>" + esc(a.adminNote) + "</span>" : "")
+      + "</div>"
+      + "<div class='item-actions' style='margin-top:10px'>"
+      + "<button type='button' class='secondary' onclick=\\"downloadAdminAppPdf('" + esc(a.appId) + "')\\">Download Official PDF</button>"
+      + (isOpen
+          ? "<button type='button' class='green' onclick=\\"reviewSubApp('" + esc(a.appId) + "','APPROVE',true)\\">Approve Application</button>"
+            + "<button type='button' class='danger' onclick=\\"reviewSubApp('" + esc(a.appId) + "','REJECT',true)\\">Reject Application</button>"
+          : "")
+      + "</div>");
+  }catch(e){
+    alert(e.message || "Could not load application details");
+  }
+}
+
+async function downloadAdminAppPdf(appId){
+  try{
+    const r = await fetch("/api/admin/subadmins/applications/pdf?applicationId=" + encodeURIComponent(appId), {
+      headers: { "Authorization": "Bearer " + token }
+    });
+    if(!r.ok){
+      const errData = await r.json().catch(function(){ return {}; });
+      throw Error(errData.error || "Failed to download PDF");
+    }
+    const blob = await r.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = appId + "_application.pdf";
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(function(){ URL.revokeObjectURL(url); }, 4000);
+    showToast("Application PDF downloaded");
+  }catch(e){
+    alert(e.message || "Could not download PDF");
+  }
+}
+
+async function reviewSubApp(applicationId, action, fromModal){
+  const label = action === "REJECT" ? "Enter rejection reason (optional):" : "Enter optional approval note:";
+  const inp = prompt(label, "");
+  if(inp === null) return;
+  try{
+    const payload = { applicationId: applicationId, action: action, adminNote: inp.trim() };
+    if(action === "REJECT") payload.rejectionReason = inp.trim() || "Rejected by Main Admin";
+    const r = await request("/admin/subadmins/applications/review", "POST", payload);
+    if(!r.ok) throw Error(r.error || "Review failed");
+    if(fromModal) closeRecordModal();
+    showToast("Application " + (r.status || action));
+    renderAdminPage();
+  }catch(e){
+    alert(e.message || "Review failed");
   }
 }
 
@@ -3623,7 +3741,7 @@ async function saveFlashConfig(){
 // ==========================================
 // PUBLIC CONFIG & WHATSAPP LINK SYNC
 // ==========================================
-let publicPortalCfg = { upiId: "", upiConfigured: false, payeeName: "", upiVerificationStatus: "UNCONFIGURED", whatsappGroupUrl: "https://chat.whatsapp.com/LuwhqlOricn7spjB7fPM6s?s=cl&p=a&iam=2" };
+let publicPortalCfg = { upiId: "", upiConfigured: false, payeeName: "", upiVerificationStatus: "UNCONFIGURED", whatsappGroupUrl: "https://chat.whatsapp.com/LuwhqlOricn7spjB7fPM6s?s=cl&p=a&iam=2", whatsappOtpConfigured: false, countries: [] };
 
 function updateWaLinks(url){
   const targetUrl = url || publicPortalCfg.whatsappGroupUrl || "https://chat.whatsapp.com/LuwhqlOricn7spjB7fPM6s?s=cl&p=a&iam=2";
@@ -3642,6 +3760,290 @@ async function ensurePublicConfig(){
       updateWaLinks(d.whatsappGroupUrl);
     }
   }catch{}
+}
+
+// ==========================================
+// MAIN WEBSITE SUB ADMIN REGISTRATION (BLOCKED IN SUBADMIN DASHBOARD)
+// ==========================================
+let signupFlowState = { sessionId: "", mobileNumber: "", whatsappNumber: "", sameAsMobile: true, verified: false };
+
+function buildDialOptions(selectedDial){
+  const list = Array.isArray(publicPortalCfg.countries) && publicPortalCfg.countries.length
+    ? publicPortalCfg.countries
+    : [{ name: "India", dial: "+91", code: "IN" }, { name: "United States", dial: "+1", code: "US" }, { name: "United Kingdom", dial: "+44", code: "GB" }];
+  const sel = selectedDial || "+91";
+  return list.map(function(c){
+    return "<option value='" + esc(c.dial) + "'" + (c.dial === sel ? " selected" : "") + ">" + esc(c.name + " (" + c.dial + ")") + "</option>";
+  }).join("");
+}
+
+function buildCountryOptions(selectedCountry){
+  const list = Array.isArray(publicPortalCfg.countries) && publicPortalCfg.countries.length
+    ? publicPortalCfg.countries
+    : [{ name: "India", dial: "+91", code: "IN" }, { name: "United States", dial: "+1", code: "US" }, { name: "United Kingdom", dial: "+44", code: "GB" }];
+  const sel = selectedCountry || "India";
+  return list.map(function(c){
+    return "<option value='" + esc(c.name) + "'" + (c.name === sel ? " selected" : "") + ">" + esc(c.name) + "</option>";
+  }).join("");
+}
+
+async function openSubadminSignupModal(){
+  if(role === "subadmin"){
+    showToast("Sub Admin Registration is not available inside the Sub Admin Dashboard.");
+    return;
+  }
+  if(!publicPortalCfg.countries || !publicPortalCfg.countries.length){
+    await ensurePublicConfig();
+  }
+  signupFlowState = { sessionId: "", mobileNumber: "", whatsappNumber: "", sameAsMobile: true, verified: false };
+  renderSignupStep1();
+}
+
+function renderSignupStep1(){
+  const waNotice = !publicPortalCfg.whatsappOtpConfigured
+    ? "<div class='item' style='border-left:4px solid var(--warn);background:#251b0c;margin-bottom:10px'><span class='badge badge-warn'>WHATSAPP OTP SERVICE DIAGNOSTIC</span> Direct Meta WhatsApp OTP credentials may be unconfigured on this environment. Submitting will return live delivery status.</div>"
+    : "";
+  openRecordModal("Sub Admin Registration — Step 1 of 3", ""
+    + waNotice
+    + "<p class='muted' style='margin-top:0'>Verify your WhatsApp number with a 6-digit OTP to apply for a Sub Admin account. Main Admin approval is required before dashboard login.</p>"
+    + "<label>Mobile Country Code &amp; Number *</label>"
+    + "<div class='grid'>"
+    + "<select id='signupMobDial'>" + buildDialOptions("+91") + "</select>"
+    + "<input id='signupMobNum' type='tel' maxlength='15' placeholder='Enter mobile number'>"
+    + "</div>"
+    + "<label style='display:flex;align-items:center;gap:8px;margin-top:6px'><input id='signupSameAsMob' type='checkbox' checked onchange='toggleSignupSameMobile()'> WhatsApp number is same as Mobile Number</label>"
+    + "<div id='signupWaBox' class='hidden'>"
+    + "<label>WhatsApp Country Code &amp; Number *</label>"
+    + "<div class='grid'>"
+    + "<select id='signupWaDial'>" + buildDialOptions("+91") + "</select>"
+    + "<input id='signupWaNum' type='tel' maxlength='15' placeholder='Enter WhatsApp number'>"
+    + "</div></div>"
+    + "<button id='signupStep1Btn' type='button' class='green' style='width:100%;margin-top:10px' onclick='submitSignupStep1()'>Send WhatsApp OTP</button>"
+    + "<p id='signupStep1Msg' class='msg'></p>");
+}
+
+function toggleSignupSameMobile(){
+  const same = !!$("signupSameAsMob")?.checked;
+  if($("signupWaBox")) $("signupWaBox").classList.toggle("hidden", same);
+}
+
+async function submitSignupStep1(){
+  const msg = $("signupStep1Msg");
+  const btn = $("signupStep1Btn");
+  const mobDial = $("signupMobDial")?.value || "+91";
+  const mobNum = ($("signupMobNum")?.value || "").replace(/[^0-9]/g, "");
+  const sameAsMobile = !!$("signupSameAsMob")?.checked;
+  const waDial = sameAsMobile ? mobDial : ($("signupWaDial")?.value || mobDial);
+  const waNum = sameAsMobile ? mobNum : ($("signupWaNum")?.value || "").replace(/[^0-9]/g, "");
+
+  if(mobNum.length < 6){ if(msg) msg.textContent = "Enter a valid mobile number (at least 6 digits)."; return; }
+  if(waNum.length < 6){ if(msg) msg.textContent = "Enter a valid WhatsApp number (at least 6 digits)."; return; }
+
+  if(btn) btn.disabled = true;
+  if(msg) msg.textContent = "Sending 6-digit WhatsApp OTP...";
+  try{
+    const r = await fetch("/api/subadmin/signup/start", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        mobileCountryCode: mobDial,
+        mobileNumber: mobNum,
+        sameAsMobile: sameAsMobile,
+        whatsappCountryCode: waDial,
+        whatsappNumber: waNum
+      })
+    });
+    const d = await r.json().catch(function(){ return {}; });
+    if(!r.ok || !d.ok) throw Error(d.error || "Could not send WhatsApp OTP");
+    signupFlowState = {
+      sessionId: d.sessionId,
+      mobileNumber: d.mobileNumber,
+      whatsappNumber: d.whatsappNumber,
+      sameAsMobile: !!d.sameAsMobile,
+      verified: false
+    };
+    renderSignupStep2();
+  }catch(e){
+    if(msg) msg.textContent = e.message || "WhatsApp OTP delivery failed";
+    if(btn) btn.disabled = false;
+  }
+}
+
+function renderSignupStep2(){
+  openRecordModal("Sub Admin Registration — Step 2 of 3 (OTP Verification)", ""
+    + "<div class='item' style='border-left:3px solid var(--green)'>"
+    + "<b>OTP Sent via WhatsApp:</b> " + esc(signupFlowState.whatsappNumber || "-")
+    + "</div>"
+    + "<label>Enter 6-Digit WhatsApp OTP *</label>"
+    + "<input id='signupOtpCode' maxlength='8' inputmode='numeric' placeholder='e.g. 123456'>"
+    + "<div class='item-actions' style='margin-top:10px'>"
+    + "<button id='signupVerifyBtn' type='button' class='green' onclick='verifySignupOtp()'>Verify WhatsApp OTP</button>"
+    + "<button id='signupResendBtn' type='button' class='secondary' onclick='resendSignupOtp()'>Resend OTP</button>"
+    + "<button type='button' class='secondary' onclick='renderSignupStep1()'>Back</button>"
+    + "</div>"
+    + "<p id='signupStep2Msg' class='msg'></p>");
+}
+
+async function verifySignupOtp(){
+  const msg = $("signupStep2Msg");
+  const btn = $("signupVerifyBtn");
+  const otpCode = ($("signupOtpCode")?.value || "").trim();
+  if(!/^[0-9]{4,8}$/.test(otpCode)){ if(msg) msg.textContent = "Enter the 6-digit OTP sent to your WhatsApp."; return; }
+  if(btn) btn.disabled = true;
+  if(msg) msg.textContent = "Verifying OTP...";
+  try{
+    const r = await fetch("/api/subadmin/signup/verify-otp", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ sessionId: signupFlowState.sessionId, otpCode: otpCode })
+    });
+    const d = await r.json().catch(function(){ return {}; });
+    if(!r.ok || !d.ok) throw Error(d.error || "OTP verification failed");
+    signupFlowState.verified = true;
+    renderSignupStep3();
+  }catch(e){
+    if(msg) msg.textContent = e.message || "Invalid OTP";
+    if(btn) btn.disabled = false;
+  }
+}
+
+async function resendSignupOtp(){
+  const msg = $("signupStep2Msg");
+  if(msg) msg.textContent = "Resending WhatsApp OTP...";
+  try{
+    const r = await fetch("/api/subadmin/signup/resend-otp", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ sessionId: signupFlowState.sessionId })
+    });
+    const d = await r.json().catch(function(){ return {}; });
+    if(!r.ok || !d.ok) throw Error(d.error || "Could not resend OTP");
+    if(msg) msg.textContent = "A new 6-digit OTP has been sent to " + esc(signupFlowState.whatsappNumber);
+  }catch(e){
+    if(msg) msg.textContent = e.message || "Resend failed";
+  }
+}
+
+function renderSignupStep3(){
+  openRecordModal("Sub Admin Registration — Step 3 of 3 (Applicant Profile)", ""
+    + "<div class='item' style='border-left:3px solid var(--green)'>WhatsApp verified: <b>" + esc(signupFlowState.whatsappNumber) + "</b></div>"
+    + "<div class='grid'>"
+    + "<div><label>First Name *</label><input id='signupFirstName' maxlength='60' placeholder='e.g. Apurba' onblur='autoSuggestSignupUsername()'></div>"
+    + "<div><label>Last Name *</label><input id='signupLastName' maxlength='60' placeholder='e.g. Mandal'></div>"
+    + "</div>"
+    + "<div class='grid'>"
+    + "<div><label>Date of Birth *</label><input id='signupDob' type='date' onchange='autoSuggestSignupUsername()'></div>"
+    + "<div><label>Country *</label><select id='signupCountry'>" + buildCountryOptions("India") + "</select></div>"
+    + "</div>"
+    + "<label>City / Location (Optional)</label>"
+    + "<input id='signupLocation' maxlength='120' placeholder='City, State'>"
+    + "<label>Desired Username * (Auto-suggested: FIRSTNAME+DDMM)</label>"
+    + "<div style='display:flex;gap:8px;align-items:center'>"
+    + "<input id='signupUsername' maxlength='40' placeholder='e.g. APURBA1507'>"
+    + "<button type='button' class='secondary' onclick='autoSuggestSignupUsername()'>Suggest</button>"
+    + "</div>"
+    + "<div class='grid'>"
+    + "<div><label>Password * (min 8 chars)</label><input id='signupPass' type='password' minlength='8' placeholder='Password'></div>"
+    + "<div><label>Confirm Password *</label><input id='signupPass2' type='password' minlength='8' placeholder='Repeat password'></div>"
+    + "</div>"
+    + "<button id='signupStep3Btn' type='button' class='green' style='width:100%;margin-top:10px' onclick='submitSignupStep3()'>Submit Sub Admin Application</button>"
+    + "<p id='signupStep3Msg' class='msg'></p>");
+}
+
+async function autoSuggestSignupUsername(){
+  const fn = ($("signupFirstName")?.value || "").trim();
+  const dob = ($("signupDob")?.value || "").trim();
+  if(!fn) return;
+  try{
+    const r = await fetch("/api/subadmin/username/suggest?firstName=" + encodeURIComponent(fn) + "&dob=" + encodeURIComponent(dob));
+    const d = await r.json();
+    if(r.ok && d.ok && d.suggestedUsername && $("signupUsername") && !$("signupUsername").value.trim()){
+      $("signupUsername").value = d.suggestedUsername;
+    }
+  }catch{}
+}
+
+async function submitSignupStep3(){
+  const msg = $("signupStep3Msg");
+  const btn = $("signupStep3Btn");
+  const firstName = ($("signupFirstName")?.value || "").trim();
+  const lastName = ($("signupLastName")?.value || "").trim();
+  const dateOfBirth = ($("signupDob")?.value || "").trim();
+  const country = ($("signupCountry")?.value || "").trim();
+  const location = ($("signupLocation")?.value || "").trim();
+  const username = ($("signupUsername")?.value || "").trim();
+  const password = $("signupPass")?.value || "";
+  const password2 = $("signupPass2")?.value || "";
+
+  if(firstName.length < 2){ if(msg) msg.textContent = "First name must be at least 2 characters."; return; }
+  if(!lastName){ if(msg) msg.textContent = "Last name is required."; return; }
+  if(!dateOfBirth){ if(msg) msg.textContent = "Date of birth is required."; return; }
+  if(!username){ if(msg) msg.textContent = "Username is required."; return; }
+  if(password.length < 8){ if(msg) msg.textContent = "Password must be at least 8 characters."; return; }
+  if(password !== password2){ if(msg) msg.textContent = "Passwords do not match."; return; }
+
+  if(btn) btn.disabled = true;
+  if(msg) msg.textContent = "Submitting application and generating official PDF...";
+  try{
+    const r = await fetch("/api/subadmin/signup/complete", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        sessionId: signupFlowState.sessionId,
+        firstName: firstName,
+        lastName: lastName,
+        dateOfBirth: dateOfBirth,
+        country: country,
+        location: location,
+        username: username,
+        password: password
+      })
+    });
+    const d = await r.json().catch(function(){ return {}; });
+    if(!r.ok || !d.ok) throw Error(d.error || "Registration failed");
+    renderSignupSuccess(d);
+  }catch(e){
+    if(msg) msg.textContent = e.message || "Registration failed";
+    if(btn) btn.disabled = false;
+  }
+}
+
+function renderSignupSuccess(d){
+  const waUrl = d.whatsappGroupUrl || publicPortalCfg.whatsappGroupUrl || "https://chat.whatsapp.com/LuwhqlOricn7spjB7fPM6s?s=cl&p=a&iam=2";
+  openRecordModal("Application Submitted — " + esc(d.appId), ""
+    + "<div class='key-box'>"
+    + "<div style='font-weight:800;color:#62f3bd'>APPLICATION SUBMITTED (PENDING MAIN ADMIN APPROVAL)</div>"
+    + "<div style='margin-top:8px'><b>Application ID:</b> <code>" + esc(d.appId) + "</code><br>"
+    + "<b>Username:</b> @" + esc(d.username) + "<br>"
+    + "<b>Status:</b> " + badgeFor(d.applicationStatus || "PENDING") + "</div>"
+    + "<p class='muted' style='margin-top:8px'>Download your official application PDF and share it in the official WhatsApp group for faster Main Admin review.</p>"
+    + "<div class='item-actions' style='margin-top:10px'>"
+    + "<a class='btn green' href='" + esc(d.pdfUrl) + "' download='" + esc(d.appId) + "_application.pdf'>Download Official Application PDF</a>"
+    + "<a data-wa-group-link='1' class='btn wa-btn' href='" + esc(waUrl) + "' target='_blank' rel='noopener'>Join WhatsApp Group</a>"
+    + "<button id='signupConfirmSentBtn' type='button' class='secondary' onclick=\\"confirmApplicantPdfSent('" + esc(d.appId) + "','" + esc(d.pdfToken) + "')\\">I Sent PDF to WhatsApp Group</button>"
+    + "</div>"
+    + "<p id='signupConfirmMsg' class='msg'></p>"
+    + "</div>");
+}
+
+async function confirmApplicantPdfSent(appId, pdfToken){
+  const msg = $("signupConfirmMsg");
+  const btn = $("signupConfirmSentBtn");
+  if(btn) btn.disabled = true;
+  try{
+    const r = await fetch("/api/subadmin/application/confirm", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ appId: appId, token: pdfToken })
+    });
+    const d = await r.json().catch(function(){ return {}; });
+    if(!r.ok || !d.ok) throw Error(d.error || "Confirmation failed");
+    if(msg) msg.textContent = "Confirmed! Main Admin can now see your submission confirmation.";
+    showToast("Application submission confirmed!");
+  }catch(e){
+    if(msg) msg.textContent = e.message || "Confirmation failed";
+    if(btn) btn.disabled = false;
+  }
 }
 
 // ==========================================
@@ -4090,7 +4492,11 @@ if(token && role){
   start().catch(function(e){ alert(e.message); logout(); });
 }else{
   showView();
-  ensurePublicConfig();
+  ensurePublicConfig().then(function(){
+    if(!role && (location.pathname.indexOf("signup") >= 0 || location.pathname.indexOf("register") >= 0 || location.hash === "#signup" || location.hash === "#register")){
+      openSubadminSignupModal();
+    }
+  });
   loadCustomerApps();
   restoreActivePubOrder();
   if(location.hash === "#buy" || new URLSearchParams(location.search).get("buy") === "1"){

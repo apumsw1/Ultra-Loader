@@ -2146,9 +2146,14 @@ test("27. Gemini Interactions API (gemini-helium) Vision OCR Parsing, Real UPI F
   }
 });
 
-test("28. Sub Admin Self-Registration Permanently Disabled, Main Admin CRUD Control, Balance Request, Atomic Credit & Server Domain Settings", async () => {
+test("28. Three-Scenario Isolation: Main Website Registration, Main Admin Management/Approval, & Sub Admin Dashboard Exclusion", async () => {
   const sqlite = new DatabaseSync(":memory:");
   const env = makeEnv(sqlite);
+  let deliveredOtp = "";
+  env.WHATSAPP_OTP_SENDER = async ({ otpCode }) => {
+    deliveredOtp = otpCode;
+    return { success: true, messageId: "wamid.test.28" };
+  };
 
   // Admin login
   const admLogin = await api(env, "/api/admin/login", {
@@ -2159,54 +2164,115 @@ test("28. Sub Admin Self-Registration Permanently Disabled, Main Admin CRUD Cont
   const admToken = admLogin.data.token;
   await configureTestUpi(env, admToken, "store@okicici");
 
-  // 1. Public config exposes configured UPI ID and WhatsApp group URL (without signup countries)
+  // === TEST 1: Main Website Sub Admin Registration ===
+  const homeHtmlRes = await worker.fetch(new Request("https://worker.test/"), env);
+  assert.equal(homeHtmlRes.status, 200);
+  const homeHtml = await homeHtmlRes.text();
+  assert.ok(homeHtml.includes('id="openSubadminSignupBtn"'));
+  assert.ok(homeHtml.includes('openSubadminSignupModal()'));
+  assert.ok(homeHtml.includes("Sub Admin Registration"));
+
+  for (const regRoute of ["/signup", "/register", "/subadmin/signup", "/subadmin/register"]) {
+    const res = await worker.fetch(new Request(`https://worker.test${regRoute}`), env);
+    assert.equal(res.status, 200, `${regRoute} must remain available on Main Website`);
+    const body = await res.text();
+    assert.ok(body.includes("openSubadminSignupModal"));
+  }
+
   const pubCfg = await api(env, "/api/public/config");
   assert.equal(pubCfg.status, 200);
   assert.equal(pubCfg.data.ok, true);
   assert.equal(pubCfg.data.upiConfigured, true);
   assert.equal(pubCfg.data.upiId, "store@okicici");
   assert.ok(pubCfg.data.whatsappGroupUrl.includes("chat.whatsapp.com"));
-  assert.equal(pubCfg.data.countries, undefined);
+  assert.ok(Array.isArray(pubCfg.data.countries) && pubCfg.data.countries.length > 50);
 
-  // 2. All public Sub Admin registration APIs & direct URLs are permanently rejected (403)
-  const blockedRoutes = [
-    ["/signup", "GET", undefined],
-    ["/register", "GET", undefined],
-    ["/subadmin/signup", "GET", undefined],
-    ["/subadmin/register", "GET", undefined],
-    ["/api/subadmin/signup", "POST", {}],
-    ["/api/subadmin/signup/start", "POST", { mobileCountryCode: "+91", mobileNumber: "9876543210" }],
-    ["/api/subadmin/signup/verify-otp", "POST", { sessionId: "S1", otpCode: "123456" }],
-    ["/api/subadmin/signup/resend-otp", "POST", { sessionId: "S1" }],
-    ["/api/subadmin/signup/complete", "POST", { username: "HACK123", password: "Password123!" }],
-    ["/api/subadmin/register", "POST", { username: "HACK123", password: "Password123!" }],
-    ["/api/register", "POST", { username: "HACK123", password: "Password123!" }],
-    ["/api/subadmin/username/suggest?firstName=Apurba&dob=2000-07-15", "GET", undefined],
-    ["/api/subadmin/application/pdf?applicationId=APP-1&token=bad", "GET", undefined],
-    ["/api/subadmin/application/confirm", "POST", { appId: "APP-1", token: "bad" }]
-  ];
-  for (const [rPath, method, body] of blockedRoutes) {
-    const res = await api(env, rPath, body === undefined ? { method } : { method, body });
-    assert.equal(res.status, 403, `${method} ${rPath} must return 403`);
-    assert.match(res.data.error || "", /disabled/i);
-  }
+  const suggestRes = await api(env, "/api/subadmin/username/suggest?firstName=Apurba&dob=2000-07-15");
+  assert.equal(suggestRes.status, 200);
+  assert.equal(suggestRes.data.suggestedUsername, "APURBA1507");
 
-  // 3. Unauthenticated callers cannot create Sub Admin accounts via Main Admin API
-  const unauthCreate = await api(env, "/api/admin/subadmins", {
+  const startRes = await api(env, "/api/subadmin/signup/start", {
     method: "POST",
-    body: { username: "UNAUTH_SUB", password: "Password123!" }
+    body: {
+      mobileCountryCode: "+91",
+      mobileNumber: "9876543210",
+      sameAsMobile: true
+    }
   });
-  assert.equal(unauthCreate.status, 401);
+  assert.equal(startRes.status, 200);
+  assert.ok(startRes.data.sessionId);
+  assert.ok(/^[0-9]{6}$/.test(deliveredOtp));
 
-  // 4. Main Admin creates Sub Admin accounts (APPROVED & ACTIVE)
-  const createPrimary = await api(env, "/api/admin/subadmins", {
+  const verifyOtpRes = await api(env, "/api/subadmin/signup/verify-otp", {
     method: "POST",
-    token: admToken,
+    body: { sessionId: startRes.data.sessionId, otpCode: deliveredOtp }
+  });
+  assert.equal(verifyOtpRes.status, 200);
+  assert.equal(verifyOtpRes.data.verified, true);
+
+  const completeRes = await api(env, "/api/subadmin/signup/complete", {
+    method: "POST",
+    body: {
+      sessionId: startRes.data.sessionId,
+      firstName: "Apurba",
+      lastName: "Mandal",
+      dateOfBirth: "2000-07-15",
+      country: "India",
+      location: "Kolkata",
+      username: suggestRes.data.suggestedUsername,
+      password: "Password123!"
+    }
+  });
+  assert.equal(completeRes.status, 200);
+  assert.equal(completeRes.data.ok, true);
+  assert.equal(completeRes.data.applicationStatus, "PENDING");
+  const appId = completeRes.data.appId;
+  const pdfToken = completeRes.data.pdfToken;
+
+  // Applicant can download their official PDF & confirm submission
+  const pdfRes = await worker.fetch(new Request(`https://worker.test/api/subadmin/application/pdf?applicationId=${encodeURIComponent(appId)}&token=${encodeURIComponent(pdfToken)}`), env);
+  assert.equal(pdfRes.status, 200);
+  const pdfText = await pdfRes.text();
+  assert.ok(pdfText.startsWith("%PDF-"));
+  assert.equal(pdfText.includes("Password123!"), false);
+
+  const confirmRes = await api(env, "/api/subadmin/application/confirm", {
+    method: "POST",
+    body: { appId, token: pdfToken }
+  });
+  assert.equal(confirmRes.status, 200);
+  assert.equal(confirmRes.data.applicantSubmissionStatus, "CONFIRMED");
+
+  // Pending applicant cannot log in before Main Admin approval (403)
+  const pendLogin = await api(env, "/api/subadmin/login", {
+    method: "POST",
     body: { username: "APURBA1507", password: "Password123!" }
   });
-  assert.equal(createPrimary.status, 200);
-  assert.equal(createPrimary.data.ok, true);
+  assert.equal(pendLogin.status, 403);
 
+  // === TEST 2: Main Admin Panel Sub Admin Registration Review + Creation/Management ===
+  const appsList = await api(env, "/api/admin/subadmins/applications?status=PENDING", { token: admToken });
+  assert.equal(appsList.status, 200);
+  assert.ok(appsList.data.applications.some((a) => a.appId === appId && a.applicantSubmissionStatus === "CONFIRMED"));
+
+  const appDetail = await api(env, `/api/admin/subadmins/applications/detail?id=${encodeURIComponent(appId)}`, { token: admToken });
+  assert.equal(appDetail.status, 200);
+  assert.equal(appDetail.data.application.username, "APURBA1507");
+
+  const adminAppPdf = await worker.fetch(new Request(`https://worker.test/api/admin/subadmins/applications/pdf?applicationId=${encodeURIComponent(appId)}`, {
+    headers: { Authorization: `Bearer ${admToken}` }
+  }), env);
+  assert.equal(adminAppPdf.status, 200);
+
+  const approveApp = await api(env, "/api/admin/subadmins/applications/review", {
+    method: "POST",
+    token: admToken,
+    body: { applicationId: appId, action: "APPROVE", adminNote: "Verified applicant" }
+  });
+  assert.equal(approveApp.status, 200);
+  assert.equal(approveApp.data.approvalStatus, "APPROVED");
+
+  // Main Admin can also manually create, deactivate/reactivate, reset password & delete Sub Admin accounts
   const createDisposable = await api(env, "/api/admin/subadmins", {
     method: "POST",
     token: admToken,
@@ -2219,7 +2285,6 @@ test("28. Sub Admin Self-Registration Permanently Disabled, Main Admin CRUD Cont
   const tempSub = subList.data.subadmins.find((s) => s.username === "TEMP_SUB_1");
   assert.ok(tempSub);
 
-  // Main Admin deactivate -> reactivate -> reset password -> delete lifecycle
   const deactivateRes = await api(env, "/api/admin/subadmins/status", {
     method: "POST",
     token: admToken,
@@ -2260,7 +2325,8 @@ test("28. Sub Admin Self-Registration Permanently Disabled, Main Admin CRUD Cont
   });
   assert.equal(delTempRes.status, 200);
 
-  // Subadmin login succeeds for admin-created APURBA1507 and stays isolated from Admin endpoints
+  // === TEST 3: Sub Admin Dashboard Removal & Enforcement ===
+  // Approved Sub Admin logs in successfully
   const subLogin = await api(env, "/api/subadmin/login", {
     method: "POST",
     body: { username: "APURBA1507", password: "Password123!" }
@@ -2268,40 +2334,48 @@ test("28. Sub Admin Self-Registration Permanently Disabled, Main Admin CRUD Cont
   assert.equal(subLogin.status, 200);
   const subToken = subLogin.data.token;
 
-  // Subadmin token cannot call Main Admin Sub Admin creation or disabled application endpoints
-  const subCreateDenied = await api(env, "/api/admin/subadmins", {
+  // Sub Admin Dashboard HTML (<section id="subdash">...</section>) MUST NOT contain any Sub Admin Registration option
+  const subDashMatch = homeHtml.match(/<section id="subdash"[\s\S]*?<\/section>/);
+  assert.ok(subDashMatch, "HTML must include #subdash section");
+  const subDashHtml = subDashMatch[0];
+  for (const forbiddenInDash of [
+    "openSubadminSignupModal",
+    "Sub Admin Registration",
+    "Sub Admin Signup",
+    "REGISTRATION_FORM",
+    "SUBADMIN_REGISTRATION"
+  ]) {
+    assert.equal(subDashHtml.includes(forbiddenInDash), false, `#subdash must NOT contain registration UI token: ${forbiddenInDash}`);
+  }
+
+  // Client guard prevents opening signup modal while logged in as Sub Admin
+  assert.ok(homeHtml.includes('if(role === "subadmin")'));
+
+  // Authenticated Sub Admin token cannot call signup/registration routes or submit REGISTRATION_FORM (403)
+  for (const [subBlockedPath, subMethod, subBody] of [
+    ["/api/subadmin/username/suggest?firstName=Test&dob=2000-01-01", "GET", undefined],
+    ["/api/subadmin/signup/start", "POST", { mobileCountryCode: "+91", mobileNumber: "9111222333" }],
+    ["/api/subadmin/signup/verify-otp", "POST", { sessionId: "S1", otpCode: "123456" }],
+    ["/api/subadmin/signup/resend-otp", "POST", { sessionId: "S1" }],
+    ["/api/subadmin/signup/complete", "POST", { sessionId: "S1", username: "SUB2", password: "Password123!" }],
+    ["/api/subadmin/application/pdf?applicationId=APP-1&token=t", "GET", undefined],
+    ["/api/subadmin/application/confirm", "POST", { appId: "APP-1", token: "t" }],
+    ["/api/subadmin/forms", "POST", { formType: "REGISTRATION_FORM", subject: "Reg", details: "Sub admin reg form" }]
+  ]) {
+    const blockedRes = await api(env, subBlockedPath, subBody ? { method: subMethod, token: subToken, body: subBody } : { method: subMethod, token: subToken });
+    assert.equal(blockedRes.status, 403, `Subadmin must receive 403 on ${subMethod} ${subBlockedPath}`);
+  }
+
+  // Sub Admin token stays isolated from Main Admin routes (401)
+  const subAdminDenied = await api(env, "/api/admin/subadmins", {
     method: "POST",
     token: subToken,
     body: { username: "PRIV_ESC", password: "Password123!" }
   });
-  assert.equal(subCreateDenied.status, 401);
+  assert.equal(subAdminDenied.status, 401);
 
-  for (const [appPath, appMethod, appBody] of [
-    ["/api/admin/subadmins/applications", "GET", undefined],
-    ["/api/admin/subadmins/applications/detail?id=APP-1", "GET", undefined],
-    ["/api/admin/subadmins/applications/pdf?applicationId=APP-1", "GET", undefined],
-    ["/api/admin/subadmins/applications/review", "POST", { applicationId: "APP-1", action: "APPROVE" }]
-  ]) {
-    const unauthApp = await api(env, appPath, appBody ? { method: appMethod, body: appBody } : { method: appMethod });
-    assert.equal(unauthApp.status, 401);
-    const subApp = await api(env, appPath, appBody ? { method: appMethod, token: subToken, body: appBody } : { method: appMethod, token: subToken });
-    assert.equal(subApp.status, 401);
-    const admApp = await api(env, appPath, appBody ? { method: appMethod, token: admToken, body: appBody } : { method: appMethod, token: admToken });
-    assert.equal(admApp.status, 403);
-  }
-
-  // Legacy existing PENDING Sub Admin still blocked (403) until approved by admin
-  await api(env, "/api/admin/subadmins", {
-    method: "POST",
-    token: admToken,
-    body: { username: "LEGACY_PEND", password: "Password123!" }
-  });
-  sqlite.prepare("UPDATE subadmins SET active = 0, approval_status = 'PENDING' WHERE username = ?").run("LEGACY_PEND");
-  const pendLogin = await api(env, "/api/subadmin/login", {
-    method: "POST",
-    body: { username: "LEGACY_PEND", password: "Password123!" }
-  });
-  assert.equal(pendLogin.status, 403);
+  const subAppsDenied = await api(env, "/api/admin/subadmins/applications", { token: subToken });
+  assert.equal(subAppsDenied.status, 401);
 
   const dash = await api(env, "/api/subadmin/dashboard", { token: subToken });
   assert.equal(dash.status, 200);
@@ -4147,17 +4221,17 @@ test("37. Cyber Green 3D Login UI, Reduced Motion, Password Toggles & Admin/Suba
     assert.ok(html.includes(tok), `Login UI HTML must include: ${tok}`);
   }
   assert.equal(/ULTRA\s+VPN|TRADING/i.test(html), false);
-  for (const forbidden of [
+  assert.ok(html.includes('id="openSubadminSignupBtn"'));
+  assert.ok(html.includes("openSubadminSignupModal()"));
+  const subDashSection = (html.match(/<section id="subdash"[\s\S]*?<\/section>/) || [""])[0];
+  assert.ok(subDashSection.length > 0);
+  for (const forbiddenInSubDash of [
     "openSubadminSignupModal",
     "Sub Admin Signup",
     "Sub Admin Registration",
-    "Sub Admin Registration Applications",
-    "REGISTRATION_FORM",
-    "/api/subadmin/signup",
-    "downloadAdminAppPdf",
-    "openSubAppDetailModal"
+    "REGISTRATION_FORM"
   ]) {
-    assert.equal(html.includes(forbidden), false, `HTML must NOT contain disabled registration token: ${forbidden}`);
+    assert.equal(subDashSection.includes(forbiddenInSubDash), false, `#subdash must NOT contain registration token: ${forbiddenInSubDash}`);
   }
 
   // Verify single <script> tag parses cleanly and exposes animation + auth functions

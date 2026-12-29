@@ -1,6 +1,7 @@
 import { ADMIN_PAGE } from "./ui.js";
 import {
   handlePublicConfigApi,
+  handleSubadminSignupApi,
   handleSubadminDashboardApi,
   handleAdminSubadminExtensions
 } from "./subadmin.js";
@@ -7054,7 +7055,20 @@ export default {
     const url = new URL(request.url);
     const path = url.pathname;
 
-    if (path === "/" && request.method === "GET") {
+    if (
+      request.method === "GET" &&
+      (
+        path === "/" ||
+        path === "/signup" ||
+        path.startsWith("/signup/") ||
+        path === "/register" ||
+        path.startsWith("/register/") ||
+        path === "/subadmin/signup" ||
+        path.startsWith("/subadmin/signup/") ||
+        path === "/subadmin/register" ||
+        path.startsWith("/subadmin/register/")
+      )
+    ) {
       return new Response(ADMIN_PAGE, {
         headers: {
           ...CORS,
@@ -7080,24 +7094,6 @@ export default {
       });
     }
 
-    if (
-      path === "/signup" ||
-      path.startsWith("/signup/") ||
-      path === "/register" ||
-      path.startsWith("/register/") ||
-      path === "/subadmin/signup" ||
-      path.startsWith("/subadmin/signup/") ||
-      path === "/subadmin/register" ||
-      path.startsWith("/subadmin/register/") ||
-      path === "/subadmin/application" ||
-      path.startsWith("/subadmin/application/")
-    ) {
-      return json({
-        ok: false,
-        error: "Sub Admin self-registration is permanently disabled. Only the Main Admin can create Sub Admin accounts."
-      }, 403);
-    }
-
     if (!path.startsWith("/api/")) {
       return json({ error: "Not found" }, 404);
     }
@@ -7118,23 +7114,6 @@ export default {
       const db = env.ULTRA_LOADER;
       await init(db);
 
-      if (
-        path === "/api/subadmin/signup" ||
-        path.startsWith("/api/subadmin/signup/") ||
-        path === "/api/subadmin/register" ||
-        path.startsWith("/api/subadmin/register/") ||
-        path === "/api/register" ||
-        path.startsWith("/api/register/") ||
-        path.startsWith("/api/subadmin/username/") ||
-        path === "/api/subadmin/application" ||
-        path.startsWith("/api/subadmin/application/")
-      ) {
-        return json({
-          ok: false,
-          error: "Sub Admin self-registration is permanently disabled. Only the Main Admin can create Sub Admin accounts."
-        }, 403);
-      }
-
       if (path.startsWith("/api/public/")) {
         const res = await handlePublicConfigApi(request, env, db, path, json);
         if (res) return res;
@@ -7151,6 +7130,8 @@ export default {
 
       if (path.startsWith("/api/subadmin/")) {
         const authPayload = await auth(request, env);
+        const signupRes = await handleSubadminSignupApi(request, env, db, path, json, authPayload);
+        if (signupRes) return signupRes;
         if (authPayload && authPayload.role === "subadmin") {
           const res = await handleSubadminDashboardApi(request, env, db, path, json, authPayload);
           if (res) return res;
