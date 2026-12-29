@@ -1079,17 +1079,12 @@ export const LOGIN_HERO_AND_CARD_HTML = `
 
         <div class="ul-quick-actions">
           <div class="ul-quick-card">
-            <h3>3. Buy Activation Key</h3>
+            <h3>Buy Activation Key</h3>
             <p class="muted">Instant UPI / QR order &amp; AI screenshot verification. No login required.</p>
             <button id="openPublicBuyBtn" type="button" class="green" onclick="openPublicBuy()">BUY ACTIVATION KEY</button>
           </div>
           <div class="ul-quick-card">
-            <h3>4. Sub Admin Signup</h3>
-            <p class="muted">Apply with mobile &amp; WhatsApp verification and application PDF.</p>
-            <button type="button" class="warn" onclick="openSubadminSignupModal()">SUB ADMIN SIGNUP (Apply Now)</button>
-          </div>
-          <div class="ul-quick-card">
-            <h3>5. Support Community</h3>
+            <h3>Support Community</h3>
             <p class="muted">Join our official WhatsApp group for activation or payment help.</p>
             <a id="loginJoinWaBtn" data-wa-group-link="1" class="btn wa-btn" href="https://chat.whatsapp.com/LuwhqlOricn7spjB7fPM6s?s=cl&p=a&iam=2" target="_blank" rel="noopener"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12.04 2C6.58 2 2.13 6.45 2.13 11.91c0 1.75.46 3.46 1.33 4.97L2 22l5.25-1.38a9.87 9.87 0 0 0 4.79 1.23h.01c5.46 0 9.91-4.45 9.91-9.91 0-2.65-1.03-5.14-2.9-7.01A9.84 9.84 0 0 0 12.04 2m5.81 14.08c-.25.7-1.45 1.34-2.01 1.41-.51.07-1.15.1-1.85-.12-.43-.14-.98-.32-1.69-.63-2.97-1.28-4.91-4.29-5.06-4.49-.15-.2-1.21-1.61-1.21-3.07 0-1.46.77-2.18 1.04-2.48.27-.3.59-.38.79-.38.2 0 .4 0 .57.01.18.01.43-.07.67.51.25.6.84 2.07.92 2.22.07.15.12.33.02.53-.1.2-.15.33-.3.5-.15.17-.31.38-.45.51-.15.15-.3.31-.13.61.18.3.78 1.29 1.68 2.09 1.15 1.03 2.13 1.35 2.43 1.5.3.15.47.12.64-.07.17-.2.74-.86.94-1.16.2-.3.4-.25.67-.15.27.1 1.72.81 2.01.96.3.15.49.22.56.34.07.13.07.72-.18 1.42Z"/></svg> Join WhatsApp Group</a>
           </div>

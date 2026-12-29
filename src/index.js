@@ -1,6 +1,6 @@
 import { ADMIN_PAGE } from "./ui.js";
 import {
-  handleSubadminSignupApi,
+  handlePublicConfigApi,
   handleSubadminDashboardApi,
   handleAdminSubadminExtensions
 } from "./subadmin.js";
@@ -5470,11 +5470,11 @@ async function adminRoutes(req, env, db, path) {
     }
 
     const r = await db.prepare(
-      "UPDATE subadmins SET active=?,updated_at=? WHERE id=?"
-    ).bind(b.active ? 1 : 0, nowISO(), id).run();
+      "UPDATE subadmins SET active=?,approval_status=CASE WHEN ?=1 THEN 'APPROVED' ELSE approval_status END,account_status=?,updated_at=? WHERE id=?"
+    ).bind(b.active ? 1 : 0, b.active ? 1 : 0, b.active ? "ACTIVE" : "SUSPENDED", nowISO(), id).run();
 
     return (r.meta?.changes || 0)
-      ? json({ ok: true, active: b.active })
+      ? json({ ok: true, active: b.active, accountStatus: b.active ? "ACTIVE" : "SUSPENDED" })
       : json({ error: "Subadmin not found" }, 404);
   }
 
@@ -7080,6 +7080,24 @@ export default {
       });
     }
 
+    if (
+      path === "/signup" ||
+      path.startsWith("/signup/") ||
+      path === "/register" ||
+      path.startsWith("/register/") ||
+      path === "/subadmin/signup" ||
+      path.startsWith("/subadmin/signup/") ||
+      path === "/subadmin/register" ||
+      path.startsWith("/subadmin/register/") ||
+      path === "/subadmin/application" ||
+      path.startsWith("/subadmin/application/")
+    ) {
+      return json({
+        ok: false,
+        error: "Sub Admin self-registration is permanently disabled. Only the Main Admin can create Sub Admin accounts."
+      }, 403);
+    }
+
     if (!path.startsWith("/api/")) {
       return json({ error: "Not found" }, 404);
     }
@@ -7100,9 +7118,25 @@ export default {
       const db = env.ULTRA_LOADER;
       await init(db);
 
-      if (path.startsWith("/api/public/") || path.startsWith("/api/subadmin/signup/") || path.startsWith("/api/subadmin/username/") || path.startsWith("/api/subadmin/application/")) {
-        const maybeAdmin = await auth(request, env);
-        const res = await handleSubadminSignupApi(request, env, db, path, json, maybeAdmin);
+      if (
+        path === "/api/subadmin/signup" ||
+        path.startsWith("/api/subadmin/signup/") ||
+        path === "/api/subadmin/register" ||
+        path.startsWith("/api/subadmin/register/") ||
+        path === "/api/register" ||
+        path.startsWith("/api/register/") ||
+        path.startsWith("/api/subadmin/username/") ||
+        path === "/api/subadmin/application" ||
+        path.startsWith("/api/subadmin/application/")
+      ) {
+        return json({
+          ok: false,
+          error: "Sub Admin self-registration is permanently disabled. Only the Main Admin can create Sub Admin accounts."
+        }, 403);
+      }
+
+      if (path.startsWith("/api/public/")) {
+        const res = await handlePublicConfigApi(request, env, db, path, json);
         if (res) return res;
       }
 

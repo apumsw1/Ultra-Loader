@@ -10,9 +10,6 @@ import {
   normalizeUtr,
   utrNormSql
 } from "./forensics.js";
-import { generateSubAdminApplicationPdf } from "./pdf.js";
-import { sendWhatsAppOtp } from "./whatsapp.js";
-import { COUNTRIES } from "./countries.js";
 
 const enc = new TextEncoder();
 const DEFAULT_WA_GROUP_URL = "https://chat.whatsapp.com/LuwhqlOricn7spjB7fPM6s?s=cl&p=a&iam=2";
@@ -69,12 +66,6 @@ function b64u(bytes) {
   let s = "";
   for (const b of bytes) s += String.fromCharCode(b);
   return btoa(s).replace(/=/g, "").replace(/\+/g, "-").replace(/\//g, "_");
-}
-
-function secureOtp6() {
-  const arr = new Uint32Array(1);
-  crypto.getRandomValues(arr);
-  return String(100000 + (arr[0] % 900000));
 }
 
 async function passwordHash(password, salt) {
@@ -161,46 +152,7 @@ async function getActiveUpiConfig(db) {
   };
 }
 
-export function generateUsername(firstName, dobStr) {
-  const cleanFirst = cleanStr(firstName, 40).replace(/[^A-Za-z]/g, "").toUpperCase();
-  let ddmm = "0101";
-  const raw = cleanStr(dobStr, 30);
-  if (raw) {
-    // Handle ISO YYYY-MM-DD (from <input type="date">)
-    const isoMatch = raw.match(/^(\d{4})[\/\-\.](\d{1,2})[\/\-\.](\d{1,2})$/);
-    // Handle DD/MM/YYYY or DD-MM-YYYY or DD/MM
-    const dmyMatch = raw.match(/^(\d{1,2})[\/\-\.](\d{1,2})(?:[\/\-\.]\d{2,4})?$/);
-    if (isoMatch) {
-      const m = isoMatch[2].padStart(2, "0");
-      const d = isoMatch[3].padStart(2, "0");
-      ddmm = d + m;
-    } else if (dmyMatch) {
-      const d = dmyMatch[1].padStart(2, "0");
-      const m = dmyMatch[2].padStart(2, "0");
-      ddmm = d + m;
-    } else if (/^\d{4}$/.test(raw)) {
-      ddmm = raw;
-    }
-  }
-  return (cleanFirst || "USER") + ddmm;
-}
-
-export async function resolveUniqueUsername(db, firstName, dobStr) {
-  const base = generateUsername(firstName, dobStr);
-  let candidate = base;
-  let counter = 1;
-  while (counter < 1000) {
-    const existing = await db.prepare(
-      "SELECT id FROM subadmins WHERE LOWER(username)=LOWER(?)"
-    ).bind(candidate).first();
-    if (!existing) return candidate;
-    counter++;
-    candidate = `${base}-${counter}`;
-  }
-  return `${base}-${crypto.randomUUID().slice(0, 4).toUpperCase()}`;
-}
-
-export async function handleSubadminSignupApi(req, env, db, path, json, adminAuth = null) {
+export async function handlePublicConfigApi(req, env, db, path, json) {
   const method = req.method.toUpperCase();
 
   if (path === "/api/public/config" && method === "GET") {
@@ -216,396 +168,8 @@ export async function handleSubadminSignupApi(req, env, db, path, json, adminAut
       upiConfigured: upiCfg.configured,
       whatsappGroupUrl,
       serverDomain,
-      buyPageUrl,
-      whatsappOtpConfigured: Boolean(cleanStr(env?.WHATSAPP_ACCESS_TOKEN, 500) && cleanStr(env?.WHATSAPP_PHONE_NUMBER_ID, 100)),
-      countries: COUNTRIES
+      buyPageUrl
     });
-  }
-
-  if (path === "/api/subadmin/signup/start" && method === "POST") {
-    const b = await req.json().catch(() => ({}));
-    const mobileCountry = cleanStr(b.mobileCountryCode || "+91", 10);
-    const mobileNumber = cleanStr(b.mobileNumber, 30).replace(/[^0-9]/g, "");
-    const sameAsMobile = b.sameAsMobile === true;
-    const whatsappCountry = sameAsMobile ? mobileCountry : cleanStr(b.whatsappCountryCode || "+91", 10);
-    const whatsappNumber = sameAsMobile ? mobileNumber : cleanStr(b.whatsappNumber, 30).replace(/[^0-9]/g, "");
-
-    if (!/^\d{7,15}$/.test(mobileNumber)) {
-      return json({ error: "Valid mobile number (7–15 digits) is required" }, 400);
-    }
-    if (!/^\d{7,15}$/.test(whatsappNumber)) {
-      return json({ error: "Valid WhatsApp number (7–15 digits) is required" }, 400);
-    }
-
-    const dup = await db.prepare(
-      "SELECT id FROM subadmins WHERE (mobile_number=? AND mobile_number<>'') OR (whatsapp_number=? AND whatsapp_number<>'')"
-    ).bind(mobileNumber, whatsappNumber).first();
-    if (dup) {
-      return json({ error: "An account or application with this mobile or WhatsApp number already exists." }, 409);
-    }
-
-    const sessionId = "SESS-" + crypto.randomUUID().replace(/-/g, "").slice(0, 12).toUpperCase();
-    const now = new Date().toISOString();
-    const expiresAt = new Date(Date.now() + 30 * 60 * 1000).toISOString();
-
-    await db.prepare(`
-      INSERT INTO subadmin_signup_sessions(
-        id, mobile_number, mobile_country_code, whatsapp_number, whatsapp_country_code,
-        same_as_mobile, mobile_verified, whatsapp_verified, expires_at, consumed, created_at
-      ) VALUES(?, ?, ?, ?, ?, ?, 0, 0, ?, 0, ?)
-    `).bind(sessionId, mobileNumber, mobileCountry, whatsappNumber, whatsappCountry, sameAsMobile ? 1 : 0, expiresAt, now).run();
-
-    const otpCode = secureOtp6();
-    const otpHashed = await sha256(otpCode);
-    const otpId = "OTP-" + crypto.randomUUID().replace(/-/g, "").slice(0, 10).toUpperCase();
-    const otpExpires = new Date(Date.now() + 5 * 60 * 1000).toISOString();
-
-    let deliveryRes = {
-      success: false,
-      delivered: false,
-      configured: false,
-      error: "Meta WhatsApp Cloud API credentials are not configured."
-    };
-    try {
-      deliveryRes = await sendWhatsAppOtp({ env, toNumber: whatsappCountry + whatsappNumber, otpCode });
-    } catch (e) {
-      deliveryRes = { success: false, delivered: false, configured: false, error: cleanStr(e?.message || "OTP send failed", 180) };
-    }
-
-    await db.prepare(`
-      INSERT INTO whatsapp_otps(
-        id, session_id, whatsapp_number, otp_hash, expires_at, attempt_count, max_attempts,
-        status, delivery_status, delivery_error, meta_message_id, last_sent_at, created_at
-      ) VALUES(?, ?, ?, ?, ?, 0, 5, 'PENDING', ?, ?, ?, ?, ?)
-    `).bind(
-      otpId, sessionId, whatsappNumber, otpHashed, otpExpires,
-      deliveryRes.delivered ? "DELIVERED" : "FAILED",
-      deliveryRes.error || "",
-      deliveryRes.messageId || "",
-      now, now
-    ).run();
-
-    return json({
-      ok: true,
-      sessionId,
-      mobileCountryCode: mobileCountry,
-      mobileNumber,
-      whatsappCountryCode: whatsappCountry,
-      whatsappNumber,
-      sameAsMobile,
-      otpDelivery: deliveryRes,
-      resendCooldownSec: 60,
-      note: deliveryRes.delivered
-        ? "WhatsApp OTP sent via Meta Cloud API."
-        : "WhatsApp OTP could not be delivered (account will remain UNVERIFIED). You may continue filling the registration form."
-    });
-  }
-
-  if (path === "/api/subadmin/signup/verify-otp" && method === "POST") {
-    const b = await req.json().catch(() => ({}));
-    const sessionId = cleanStr(b.sessionId, 60);
-    const otpCode = cleanStr(b.otpCode, 10).replace(/[^0-9]/g, "");
-    if (!sessionId || !/^\d{6}$/.test(otpCode)) {
-      return json({ error: "Session ID and 6-digit OTP code are required" }, 400);
-    }
-
-    const session = await db.prepare("SELECT * FROM subadmin_signup_sessions WHERE id=?").bind(sessionId).first();
-    if (!session || session.consumed === 1) {
-      return json({ error: "Signup session not found or already completed." }, 404);
-    }
-
-    const otpRecord = await db.prepare(
-      "SELECT * FROM whatsapp_otps WHERE session_id=? AND status='PENDING' ORDER BY created_at DESC LIMIT 1"
-    ).bind(sessionId).first();
-    if (!otpRecord) {
-      return json({ error: "No active OTP session found or OTP already verified." }, 404);
-    }
-
-    if (Date.parse(otpRecord.expires_at) <= Date.now()) {
-      await db.prepare("UPDATE whatsapp_otps SET status='EXPIRED' WHERE id=?").bind(otpRecord.id).run();
-      return json({ error: "OTP has expired (5 minute limit). Please resend OTP." }, 400);
-    }
-
-    const maxAttempts = Number(otpRecord.max_attempts || 5);
-    if (Number(otpRecord.attempt_count) >= maxAttempts) {
-      await db.prepare("UPDATE whatsapp_otps SET status='LOCKED' WHERE id=?").bind(otpRecord.id).run();
-      return json({ error: "Maximum incorrect OTP attempts exceeded." }, 400);
-    }
-
-    const hashedInput = await sha256(otpCode);
-    if (hashedInput !== otpRecord.otp_hash) {
-      const nextAttempts = Number(otpRecord.attempt_count) + 1;
-      const nextStatus = nextAttempts >= maxAttempts ? "LOCKED" : "PENDING";
-      await db.prepare("UPDATE whatsapp_otps SET attempt_count=?, status=? WHERE id=?").bind(nextAttempts, nextStatus, otpRecord.id).run();
-      return json({ error: `Incorrect OTP. ${Math.max(0, maxAttempts - nextAttempts)} attempts remaining.` }, 400);
-    }
-
-    const markMobile = Number(session.same_as_mobile) === 1 ? 1 : 0;
-    await db.batch([
-      db.prepare("UPDATE whatsapp_otps SET status='VERIFIED' WHERE id=?").bind(otpRecord.id),
-      db.prepare("UPDATE subadmin_signup_sessions SET whatsapp_verified=1, mobile_verified=CASE WHEN ?=1 THEN 1 ELSE mobile_verified END WHERE id=?")
-        .bind(markMobile, sessionId)
-    ]);
-
-    return json({
-      ok: true,
-      verified: true,
-      whatsappVerificationStatus: "VERIFIED",
-      mobileVerificationStatus: markMobile ? "VERIFIED" : "UNVERIFIED",
-      message: "WhatsApp number verified successfully!"
-    });
-  }
-
-  if (path === "/api/subadmin/signup/resend-otp" && method === "POST") {
-    const b = await req.json().catch(() => ({}));
-    const sessionId = cleanStr(b.sessionId, 60);
-    if (!sessionId) return json({ error: "Session ID required" }, 400);
-
-    const session = await db.prepare("SELECT * FROM subadmin_signup_sessions WHERE id=?").bind(sessionId).first();
-    if (!session || session.consumed === 1) return json({ error: "Signup session not found or already used" }, 404);
-
-    const lastOtp = await db.prepare(
-      "SELECT * FROM whatsapp_otps WHERE session_id=? ORDER BY created_at DESC LIMIT 1"
-    ).bind(sessionId).first();
-    const nowMs = Date.now();
-    if (lastOtp && (nowMs - Date.parse(lastOtp.created_at) < 60000)) {
-      const waitSec = Math.ceil((60000 - (nowMs - Date.parse(lastOtp.created_at))) / 1000);
-      return json({ error: `Please wait ${waitSec} seconds before requesting another OTP.`, retryAfterSec: waitSec }, 429);
-    }
-
-    const otpCode = secureOtp6();
-    const otpHashed = await sha256(otpCode);
-    const otpId = "OTP-" + crypto.randomUUID().replace(/-/g, "").slice(0, 10).toUpperCase();
-    const otpExpires = new Date(nowMs + 5 * 60 * 1000).toISOString();
-    const nowIso = new Date(nowMs).toISOString();
-
-    let deliveryRes = {
-      success: false,
-      delivered: false,
-      configured: false,
-      error: "Meta WhatsApp Cloud API credentials are not configured."
-    };
-    try {
-      deliveryRes = await sendWhatsAppOtp({ env, toNumber: session.whatsapp_country_code + session.whatsapp_number, otpCode });
-    } catch (e) {
-      deliveryRes = { success: false, delivered: false, configured: false, error: cleanStr(e?.message || "OTP send failed", 180) };
-    }
-
-    await db.batch([
-      db.prepare("UPDATE whatsapp_otps SET status='SUPERSEDED' WHERE session_id=? AND status='PENDING'").bind(sessionId),
-      db.prepare(`
-        INSERT INTO whatsapp_otps(
-          id, session_id, whatsapp_number, otp_hash, expires_at, attempt_count, max_attempts,
-          status, delivery_status, delivery_error, meta_message_id, last_sent_at, created_at
-        ) VALUES(?, ?, ?, ?, ?, 0, 5, 'PENDING', ?, ?, ?, ?, ?)
-      `).bind(
-        otpId, sessionId, session.whatsapp_number, otpHashed, otpExpires,
-        deliveryRes.delivered ? "DELIVERED" : "FAILED",
-        deliveryRes.error || "",
-        deliveryRes.messageId || "",
-        nowIso, nowIso
-      )
-    ]);
-
-    return json({ ok: true, resent: true, resendCooldownSec: 60, otpDelivery: deliveryRes });
-  }
-
-  if (path === "/api/subadmin/username/suggest" && method === "GET") {
-    const url = new URL(req.url);
-    const firstName = url.searchParams.get("firstName") || "";
-    const dob = url.searchParams.get("dob") || "";
-    const base = generateUsername(firstName, dob);
-    const username = await resolveUniqueUsername(db, firstName, dob);
-    return json({ ok: true, base, username, wasDuplicate: base !== username });
-  }
-
-  if (path === "/api/subadmin/signup/complete" && method === "POST") {
-    const b = await req.json().catch(() => ({}));
-    const sessionId = cleanStr(b.sessionId, 60);
-    const firstName = cleanStr(b.firstName, 80);
-    const lastName = cleanStr(b.lastName, 80);
-    const username = cleanStr(b.username, 50);
-    const dob = cleanStr(b.dateOfBirth, 30);
-    const country = cleanStr(b.country, 80);
-    const location = cleanStr(b.location, 120);
-    const password = String(b.password || "");
-    const confirmPassword = String(b.confirmPassword || "");
-
-    if (!firstName || !lastName || !username || !dob || !country || !password) {
-      return json({ error: "All required fields (First Name, Last Name, Username, Date of Birth, Country, Password) must be filled." }, 400);
-    }
-    if (password.length < 8 || password.length > 200) {
-      return json({ error: "Password must be between 8 and 200 characters long." }, 400);
-    }
-    if (password !== confirmPassword) {
-      return json({ error: "Password and Confirm Password do not match." }, 400);
-    }
-    if (!/^[A-Za-z0-9_.-]{3,50}$/.test(username)) {
-      return json({ error: "Username must be 3–50 letters, numbers, hyphens, underscores, or dots." }, 400);
-    }
-
-    const existingU = await db.prepare(
-      "SELECT id FROM subadmins WHERE LOWER(username)=LOWER(?)"
-    ).bind(username).first();
-    if (existingU) {
-      const suggestion = await resolveUniqueUsername(db, firstName, dob);
-      return json({ error: `Username "${username}" already exists. Try "${suggestion}".`, suggestedUsername: suggestion }, 409);
-    }
-
-    let session = null;
-    if (sessionId) {
-      session = await db.prepare("SELECT * FROM subadmin_signup_sessions WHERE id=?").bind(sessionId).first();
-      if (!session) return json({ error: "Signup session not found." }, 404);
-      if (Number(session.consumed) === 1) return json({ error: "Signup session has already been submitted." }, 409);
-      if (Date.parse(session.expires_at) <= Date.now()) return json({ error: "Signup session expired. Please restart registration." }, 400);
-    }
-
-    const mobileNumber = session ? session.mobile_number : cleanStr(b.mobileNumber, 30).replace(/[^0-9]/g, "");
-    const mobileCountryCode = session ? session.mobile_country_code : cleanStr(b.mobileCountryCode || "+91", 10);
-    const whatsappNumber = session ? session.whatsapp_number : cleanStr(b.whatsappNumber, 30).replace(/[^0-9]/g, "");
-    const whatsappCountryCode = session ? session.whatsapp_country_code : cleanStr(b.whatsappCountryCode || "+91", 10);
-    const mobileVer = session && Number(session.mobile_verified) === 1 ? "VERIFIED" : "UNVERIFIED";
-    const whatsappVer = session && Number(session.whatsapp_verified) === 1 ? "VERIFIED" : "UNVERIFIED";
-
-    if (!/^\d{7,15}$/.test(mobileNumber) || !/^\d{7,15}$/.test(whatsappNumber)) {
-      return json({ error: "Valid mobile and WhatsApp numbers are required." }, 400);
-    }
-
-    const dupPhone = await db.prepare(
-      "SELECT id FROM subadmins WHERE (mobile_number=? AND mobile_number<>'') OR (whatsapp_number=? AND whatsapp_number<>'')"
-    ).bind(mobileNumber, whatsappNumber).first();
-    if (dupPhone) {
-      return json({ error: "An account or application with this mobile or WhatsApp number already exists." }, 409);
-    }
-
-    const subadminId = "SUB-" + crypto.randomUUID().replace(/-/g, "").slice(0, 12).toUpperCase();
-    const appId = "APP-" + crypto.randomUUID().replace(/-/g, "").slice(0, 10).toUpperCase();
-    const salt = b64u(crypto.getRandomValues(new Uint8Array(16)));
-    const passwordHashHex = await passwordHash(password, salt);
-    const now = new Date().toISOString();
-    const pdfToken = b64u(crypto.getRandomValues(new Uint8Array(24)));
-    const pdfTokenHash = await sha256(pdfToken);
-
-    const stmts = [
-      db.prepare(`
-        INSERT INTO subadmins(
-          id, username, password_hash, salt, balance, active, created_at, updated_at,
-          first_name, last_name, mobile_number, mobile_country_code, whatsapp_number, whatsapp_country_code,
-          mobile_verification_status, whatsapp_verification_status, date_of_birth, country, location,
-          approval_status, account_status, applicant_submission_status
-        ) VALUES(?, ?, ?, ?, 0, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING', 'PENDING', 'PENDING')
-      `).bind(
-        subadminId, username, passwordHashHex, salt, now, now,
-        firstName, lastName, mobileNumber, mobileCountryCode,
-        whatsappNumber, whatsappCountryCode,
-        mobileVer, whatsappVer, dob, country, location
-      ),
-      db.prepare(`
-        INSERT INTO subadmin_applications(
-          id, subadmin_id, application_status, pdf_token_hash, registration_date, created_at, updated_at
-        ) VALUES(?, ?, 'PENDING', ?, ?, ?, ?)
-      `).bind(appId, subadminId, pdfTokenHash, now, now, now)
-    ];
-
-    if (session) {
-      stmts.push(
-        db.prepare("UPDATE subadmin_signup_sessions SET consumed=1 WHERE id=? AND consumed=0").bind(session.id)
-      );
-    }
-
-    await db.batch(stmts);
-
-    const whatsappGroupUrl = await getSetting(db, "subadmin_whatsapp_group_url", DEFAULT_WA_GROUP_URL);
-
-    return json({
-      ok: true,
-      subadminId,
-      appId,
-      username,
-      applicationStatus: "PENDING",
-      accountStatus: "PENDING",
-      mobileVerificationStatus: mobileVer,
-      whatsappVerificationStatus: whatsappVer,
-      pdfToken,
-      pdfDownloadUrl: `/api/subadmin/application/pdf?applicationId=${encodeURIComponent(appId)}&token=${encodeURIComponent(pdfToken)}`,
-      whatsappGroupUrl
-    });
-  }
-
-  if (path === "/api/subadmin/application/pdf" && method === "GET") {
-    const url = new URL(req.url);
-    const appId = cleanStr(url.searchParams.get("applicationId"), 80);
-    const token = cleanStr(url.searchParams.get("token"), 120);
-    if (!appId) return new Response("Application ID required", { status: 400 });
-
-    const appRec = await db.prepare("SELECT * FROM subadmin_applications WHERE id=?").bind(appId).first();
-    if (!appRec) return new Response("Application not found", { status: 404 });
-
-    const isAdmin = adminAuth && adminAuth.role === "admin";
-    const tokenValid = Boolean(token) && (await sha256(token)) === appRec.pdf_token_hash;
-    if (!isAdmin && !tokenValid) {
-      return new Response("Unauthorized PDF download token", { status: 403 });
-    }
-
-    const sub = await db.prepare(`
-      SELECT first_name, last_name, username, mobile_number, mobile_country_code,
-             whatsapp_number, whatsapp_country_code, date_of_birth, country, location,
-             mobile_verification_status, whatsapp_verification_status
-      FROM subadmins WHERE id=?
-    `).bind(appRec.subadmin_id).first();
-    if (!sub) return new Response("Subadmin record not found", { status: 404 });
-
-    const whatsappGroupUrl = await getSetting(db, "subadmin_whatsapp_group_url", DEFAULT_WA_GROUP_URL);
-
-    const pdfBytes = generateSubAdminApplicationPdf({
-      appId: appRec.id,
-      firstName: sub.first_name,
-      lastName: sub.last_name,
-      username: sub.username,
-      mobileNumber: `${sub.mobile_country_code || ""} ${sub.mobile_number}`.trim(),
-      whatsappNumber: `${sub.whatsapp_country_code || ""} ${sub.whatsapp_number}`.trim(),
-      dateOfBirth: sub.date_of_birth,
-      country: sub.country,
-      location: sub.location,
-      createdAt: appRec.registration_date,
-      mobileVerificationStatus: sub.mobile_verification_status,
-      whatsappVerificationStatus: sub.whatsapp_verification_status,
-      applicationStatus: appRec.application_status,
-      whatsappGroupUrl
-    });
-
-    return new Response(pdfBytes, {
-      status: 200,
-      headers: {
-        "Content-Type": "application/pdf",
-        "Content-Disposition": `attachment; filename="UltraLoader_SubAdmin_Application_${appId}.pdf"`,
-        "Cache-Control": "no-store"
-      }
-    });
-  }
-
-  if (path === "/api/subadmin/application/confirm" && method === "POST") {
-    const b = await req.json().catch(() => ({}));
-    const appId = cleanStr(b.appId || b.applicationId, 80);
-    const token = cleanStr(b.token || b.pdfToken, 120);
-    if (!appId || !token) return json({ error: "Application ID and confirmation token are required" }, 400);
-
-    const appRec = await db.prepare("SELECT * FROM subadmin_applications WHERE id=?").bind(appId).first();
-    if (!appRec) return json({ error: "Application not found" }, 404);
-    if ((await sha256(token)) !== appRec.pdf_token_hash) {
-      return json({ error: "Unauthorized confirmation token" }, 403);
-    }
-    if (appRec.application_status === "APPROVED" || appRec.application_status === "REJECTED") {
-      return json({ error: `Application has already been ${appRec.application_status}.` }, 409);
-    }
-
-    const now = new Date().toISOString();
-    await db.batch([
-      db.prepare("UPDATE subadmin_applications SET application_status='APPLICANT_CONFIRMED', updated_at=? WHERE id=?").bind(now, appId),
-      db.prepare("UPDATE subadmins SET applicant_submission_status='APPLICANT_CONFIRMED', applicant_confirmed_at=?, updated_at=? WHERE id=?").bind(now, now, appRec.subadmin_id)
-    ]);
-
-    return json({ ok: true, status: "APPLICANT_CONFIRMED", confirmedAt: now });
   }
 
   return null;
@@ -1075,156 +639,8 @@ export async function handleSubadminDashboardApi(req, env, db, path, json, subad
 export async function handleAdminSubadminExtensions(req, env, db, path, json) {
   const method = req.method.toUpperCase();
 
-  if (path === "/api/admin/subadmins/applications" && method === "GET") {
-    const url = new URL(req.url);
-    const statusFilter = cleanStr(url.searchParams.get("status") || "ALL", 30).toUpperCase();
-    const q = cleanStr(url.searchParams.get("q"), 80).toLowerCase();
-
-    let sql = `
-      SELECT a.id, a.subadmin_id, a.application_status, a.registration_date, a.review_date,
-             a.reviewed_by, a.rejection_reason, a.created_at, a.updated_at,
-             s.username, s.first_name, s.last_name, s.mobile_number, s.mobile_country_code,
-             s.whatsapp_number, s.whatsapp_country_code, s.date_of_birth, s.country, s.location,
-             s.mobile_verification_status, s.whatsapp_verification_status,
-             s.applicant_submission_status, s.applicant_confirmed_at, s.approval_status, s.account_status, s.active
-      FROM subadmin_applications a
-      JOIN subadmins s ON s.id = a.subadmin_id
-    `;
-    const params = [];
-    const conditions = [];
-
-    if (statusFilter && statusFilter !== "ALL") {
-      if (statusFilter === "PENDING") {
-        conditions.push("a.application_status IN ('PENDING','APPLICANT_CONFIRMED')");
-      } else {
-        conditions.push("a.application_status = ?");
-        params.push(statusFilter);
-      }
-    }
-    if (q) {
-      conditions.push("(LOWER(s.username) LIKE ? OR LOWER(s.first_name) LIKE ? OR LOWER(s.last_name) LIKE ? OR s.mobile_number LIKE ? OR LOWER(a.id) LIKE ?)");
-      const lq = `%${q}%`;
-      params.push(lq, lq, lq, lq, lq);
-    }
-
-    if (conditions.length > 0) sql += " WHERE " + conditions.join(" AND ");
-    sql += " ORDER BY a.created_at DESC LIMIT 500";
-
-    const r = await db.prepare(sql).bind(...params).all();
-    return json({ ok: true, applications: r.results || [] });
-  }
-
-  if (path === "/api/admin/subadmins/applications/detail" && method === "GET") {
-    const url = new URL(req.url);
-    const id = cleanStr(url.searchParams.get("id"), 80);
-    if (!id) return json({ error: "Application ID required" }, 400);
-
-    const appRec = await db.prepare(`
-      SELECT a.id, a.subadmin_id, a.application_status, a.registration_date, a.review_date,
-             a.reviewed_by, a.rejection_reason, a.created_at, a.updated_at,
-             s.username, s.first_name, s.last_name, s.mobile_number, s.mobile_country_code,
-             s.whatsapp_number, s.whatsapp_country_code, s.date_of_birth, s.country, s.location,
-             s.mobile_verification_status, s.whatsapp_verification_status,
-             s.applicant_submission_status, s.applicant_confirmed_at, s.approval_status, s.account_status,
-             s.balance, s.active
-      FROM subadmin_applications a
-      JOIN subadmins s ON s.id = a.subadmin_id
-      WHERE a.id = ?
-    `).bind(id).first();
-
-    if (!appRec) return json({ error: "Application not found" }, 404);
-    return json({ ok: true, application: appRec });
-  }
-
-  if (path === "/api/admin/subadmins/applications/pdf" && method === "GET") {
-    return await handleSubadminSignupApi(req, env, db, "/api/subadmin/application/pdf", json, { role: "admin" });
-  }
-
-  async function reviewSubadminApplicationRecord({ appId, action, reason = "", adminNote = "" }) {
-    const appRec = await db.prepare("SELECT * FROM subadmin_applications WHERE id=?").bind(appId).first();
-    if (!appRec) return { status: 404, payload: { error: "Application not found" } };
-
-    const now = new Date().toISOString();
-    const noteToSave = cleanStr(adminNote || reason, 300);
-
-    if (action === "ADD_NOTE" || action === "UNDER_REVIEW") {
-      await db.batch([
-        db.prepare(`
-          UPDATE subadmin_applications
-          SET admin_note=?, reviewed_by='MAIN', updated_at=?
-          WHERE id=?
-        `).bind(noteToSave, now, appId),
-        writeAuditStmt(db, {
-          actor: "MAIN",
-          module: "SUBADMIN_APP",
-          action,
-          targetType: "APPLICATION",
-          targetId: appId,
-          summary: `${action === "UNDER_REVIEW" ? "Marked application under review" : "Added admin note to application"} ${appId}${noteToSave ? " — " + noteToSave : ""}`,
-          details: { subadminId: appRec.subadmin_id, adminNote: noteToSave },
-          createdAt: now
-        })
-      ]);
-      return {
-        status: 200,
-        payload: {
-          ok: true,
-          applicationId: appId,
-          status: appRec.application_status,
-          adminNote: noteToSave
-        }
-      };
-    }
-
-    const nextAppStatus = action === "APPROVE" ? "APPROVED" : "REJECTED";
-    const nextAccountStatus = action === "APPROVE" ? "ACTIVE" : "REJECTED";
-    const isActive = action === "APPROVE" ? 1 : 0;
-
-    await db.batch([
-      db.prepare(`
-        UPDATE subadmin_applications
-        SET application_status=?, review_date=?, reviewed_by='MAIN', rejection_reason=?,
-            admin_note=CASE WHEN ?<>'' THEN ? ELSE admin_note END, updated_at=?
-        WHERE id=?
-      `).bind(nextAppStatus, now, action === "REJECT" ? reason : "", noteToSave, noteToSave, now, appId),
-      db.prepare(`
-        UPDATE subadmins
-        SET approval_status=?, account_status=?, active=?,
-            approved_at=CASE WHEN ?='APPROVE' THEN ? ELSE approved_at END,
-            rejected_at=CASE WHEN ?='REJECT' THEN ? ELSE rejected_at END,
-            rejection_reason=?, updated_at=?
-        WHERE id=?
-      `).bind(nextAppStatus, nextAccountStatus, isActive, action, now, action, now, action === "REJECT" ? reason : "", now, appRec.subadmin_id),
-      writeAuditStmt(db, {
-        actor: "MAIN",
-        module: "SUBADMIN_APP",
-        action: nextAppStatus,
-        targetType: "APPLICATION",
-        targetId: appId,
-        summary: `${nextAppStatus} subadmin application ${appId}${noteToSave ? " — " + noteToSave : ""}`,
-        details: { subadminId: appRec.subadmin_id, reason: noteToSave },
-        createdAt: now
-      })
-    ]);
-
-    return {
-      status: 200,
-      payload: { ok: true, applicationId: appId, status: nextAppStatus, accountStatus: nextAccountStatus, adminNote: noteToSave }
-    };
-  }
-
-  if (path === "/api/admin/subadmins/applications/review" && method === "POST") {
-    const b = await req.json().catch(() => ({}));
-    const appId = cleanStr(b.applicationId, 80);
-    const action = cleanStr(b.action, 30).toUpperCase();
-    const reason = cleanStr(b.reason || b.rejectionReason || b.adminNote, 300);
-
-    if (!appId || !["APPROVE", "REJECT"].includes(action)) {
-      return json({ error: "Valid applicationId and action (APPROVE, REJECT) required" }, 400);
-    }
-
-    const res = await reviewSubadminApplicationRecord({ appId, action, reason, adminNote: reason });
-    return json(res.payload, res.status);
+  if (path === "/api/admin/subadmins/applications" || path.startsWith("/api/admin/subadmins/applications/")) {
+    return json({ ok: false, error: "Sub Admin self-registration applications are permanently disabled." }, 403);
   }
 
   if (path === "/api/admin/subadmins/suspend" && method === "POST") {
@@ -1640,7 +1056,7 @@ export async function handleAdminSubadminExtensions(req, env, db, path, json) {
     const subFilterClause = subadminIdFilter ? " WHERE t.subadmin_id = ?" : "";
     const subBind = subadminIdFilter ? [subadminIdFilter] : [];
 
-    const [formsRes, appsRes, balRes] = await Promise.all([
+    const [formsRes, balRes] = await Promise.all([
       db.prepare(`
         SELECT t.id, t.subadmin_id, t.form_type, t.subject, t.details_json, t.details_text,
                t.attachment_name, t.attachment_mime, t.attachment_size,
@@ -1649,18 +1065,6 @@ export async function handleAdminSubadminExtensions(req, env, db, path, json) {
                t.created_at, t.updated_at,
                s.username, s.first_name, s.last_name
         FROM subadmin_forms t
-        JOIN subadmins s ON s.id = t.subadmin_id
-        ${subFilterClause}
-        ORDER BY t.created_at DESC LIMIT 300
-      `).bind(...subBind).all(),
-      db.prepare(`
-        SELECT t.id, t.subadmin_id, t.application_status, t.registration_date, t.review_date,
-               t.reviewed_by, t.rejection_reason, COALESCE(t.admin_note,'') AS admin_note,
-               t.created_at, t.updated_at,
-               s.username, s.first_name, s.last_name, s.mobile_country_code, s.mobile_number,
-               s.whatsapp_country_code, s.whatsapp_number, s.date_of_birth, s.country, s.location,
-               s.mobile_verification_status, s.whatsapp_verification_status, s.applicant_submission_status
-        FROM subadmin_applications t
         JOIN subadmins s ON s.id = t.subadmin_id
         ${subFilterClause}
         ORDER BY t.created_at DESC LIMIT 300
@@ -1704,49 +1108,6 @@ export async function handleAdminSubadminExtensions(req, env, db, path, json) {
         reviewedBy: r.reviewed_by || "",
         reviewedAt: r.reviewed_at || "",
         statusHistory: parseJsonSafe(r.status_history_json, [{ status: r.status || "PENDING", actor: r.username, note: "Submitted", at: r.created_at }])
-      });
-    }
-
-    for (const a of (appsRes.results || [])) {
-      const fullName = `${a.first_name || ""} ${a.last_name || ""}`.trim();
-      const timeline = [{ status: "PENDING", actor: a.username, note: "Registration application submitted", at: a.registration_date || a.created_at }];
-      if (a.applicant_submission_status === "CONFIRMED") {
-        timeline.push({ status: "APPLICANT_CONFIRMED", actor: a.username, note: "Applicant confirmed WhatsApp PDF submission", at: a.updated_at });
-      }
-      if (a.review_date) {
-        timeline.push({ status: a.application_status, actor: a.reviewed_by || "MAIN", note: a.admin_note || a.rejection_reason || `Application ${a.application_status}`, at: a.review_date });
-      }
-      normalized.push({
-        id: a.id,
-        sourceType: "APPLICATION",
-        subadminId: a.subadmin_id,
-        username: a.username,
-        fullName,
-        formType: "REGISTRATION_FORM",
-        subject: `Sub Admin Registration (${fullName || a.username})`,
-        submittedAt: a.registration_date || a.created_at,
-        updatedAt: a.updated_at,
-        detailsSummary: `Name: ${fullName || a.username} | Mobile: ${(a.mobile_country_code || "") + " " + (a.mobile_number || "")} [${a.mobile_verification_status}] | WhatsApp: ${(a.whatsapp_country_code || "") + " " + (a.whatsapp_number || "")} [${a.whatsapp_verification_status}] | Country: ${a.country || "-"}`,
-        details: {
-          firstName: a.first_name,
-          lastName: a.last_name,
-          dateOfBirth: a.date_of_birth,
-          country: a.country,
-          location: a.location,
-          mobile: `${a.mobile_country_code || ""} ${a.mobile_number || ""}`.trim(),
-          whatsapp: `${a.whatsapp_country_code || ""} ${a.whatsapp_number || ""}`.trim()
-        },
-        hasAttachment: true,
-        attachmentType: "PDF",
-        attachmentName: `UltraLoader_SubAdmin_Application_${a.id}.pdf`,
-        attachmentMime: "application/pdf",
-        attachmentSize: 0,
-        attachmentId: a.id,
-        status: a.application_status || "PENDING",
-        adminNote: a.admin_note || a.rejection_reason || "",
-        reviewedBy: a.reviewed_by || "",
-        reviewedAt: a.review_date || "",
-        statusHistory: timeline
       });
     }
 
@@ -1914,19 +1275,14 @@ export async function handleAdminSubadminExtensions(req, env, db, path, json) {
         const fRow = await db.prepare("SELECT id FROM subadmin_forms WHERE id=?").bind(id).first();
         if (fRow) sourceType = "FORM";
         else {
-          const aRow = await db.prepare("SELECT id FROM subadmin_applications WHERE id=?").bind(id).first();
-          if (aRow) sourceType = "APPLICATION";
-          else {
-            const bRow = await db.prepare("SELECT id FROM subadmin_balance_requests WHERE id=?").bind(id).first();
-            if (bRow) sourceType = "BALANCE_REQUEST";
-          }
+          const bRow = await db.prepare("SELECT id FROM subadmin_balance_requests WHERE id=?").bind(id).first();
+          if (bRow) sourceType = "BALANCE_REQUEST";
         }
       }
     }
 
     if (sourceType === "APPLICATION") {
-      const res = await reviewSubadminApplicationRecord({ appId: id, action, reason: adminNote, adminNote });
-      return json({ ...res.payload, sourceType: "APPLICATION", id }, res.status);
+      return json({ ok: false, error: "Sub Admin self-registration applications are permanently disabled." }, 403);
     }
 
     if (sourceType === "BALANCE_REQUEST") {
