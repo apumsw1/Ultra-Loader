@@ -1,3 +1,5 @@
+import { LOGIN_CYBER_CSS, LOGIN_BACKGROUND_HTML, LOGIN_HERO_AND_CARD_HTML, LOGIN_ANIMATION_JS } from "./login_ui.js";
+
 export const ADMIN_PAGE = `<!doctype html>
 <html lang="en">
 <head>
@@ -98,9 +100,11 @@ button:disabled{opacity:.55;cursor:not-allowed}
   .dash-menu-card{padding:12px}
   .dash-menu-icon{width:36px;height:36px}
 }
+${LOGIN_CYBER_CSS}
 </style>
 </head>
-<body>
+<body class="ul-login-mode">
+${LOGIN_BACKGROUND_HTML}
 
 <div id="toastBox" class="toast hidden"></div>
 
@@ -108,42 +112,7 @@ button:disabled{opacity:.55;cursor:not-allowed}
      CUSTOMER-FACING PORTAL & LOGIN
 =========================================== -->
 <div id="publicWrap" class="public-wrap">
-  <header style="margin-bottom:10px">
-    <h1>ULTRA LOADER</h1>
-    <p class="muted" style="margin:0">Online License Activation, AI Payment Verification &amp; Official App Releases</p>
-  </header>
-
-  <!-- 1. EXISTING CUSTOMER / ADMIN / SUBADMIN LOGIN INTERFACE -->
-  <section id="login" class="panel">
-    <div class="grid">
-      <div>
-        <h2>Admin Login</h2>
-        <input id="apass" type="password" placeholder="Admin password">
-        <button id="adminLoginBtn" type="button" onclick="adminLogin()">Sign in</button>
-        <p id="loginmsg" class="msg"></p>
-      </div>
-      <div>
-        <h3>Subadmin Login</h3>
-        <input id="suser" placeholder="Username">
-        <input id="spass" type="password" placeholder="Password">
-        <button type="button" onclick="subLogin()">Subadmin Sign in</button>
-      </div>
-    </div>
-    <hr style="border:0;border-top:1px solid #263b5a;margin:14px 0">
-    <h3>3. Buy Activation Key</h3>
-    <p class="muted">Purchase an activation key directly via UPI / QR payment with automatic AI screenshot verification. No login required.</p>
-    <button id="openPublicBuyBtn" type="button" class="green" onclick="openPublicBuy()">BUY ACTIVATION KEY</button>
-
-    <hr style="border:0;border-top:1px solid #263b5a;margin:14px 0">
-    <h3>4. Sub Admin Registration &amp; Signup</h3>
-    <p class="muted">Apply to become an authorized Sub Admin with mobile &amp; WhatsApp verification, application PDF generation, and wallet balance top-up.</p>
-    <button type="button" class="warn" onclick="openSubadminSignupModal()">SUB ADMIN SIGNUP (Apply Now)</button>
-
-    <hr style="border:0;border-top:1px solid #263b5a;margin:14px 0">
-    <h3>5. Support &amp; Official Community</h3>
-    <p class="muted">Need help with activation, payment verification, or app updates? Join our official WhatsApp group.</p>
-    <a id="loginJoinWaBtn" data-wa-group-link="1" class="btn wa-btn" href="https://chat.whatsapp.com/LuwhqlOricn7spjB7fPM6s?s=cl&p=a&iam=2" target="_blank" rel="noopener"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12.04 2C6.58 2 2.13 6.45 2.13 11.91c0 1.75.46 3.46 1.33 4.97L2 22l5.25-1.38a9.87 9.87 0 0 0 4.79 1.23h.01c5.46 0 9.91-4.45 9.91-9.91 0-2.65-1.03-5.14-2.9-7.01A9.84 9.84 0 0 0 12.04 2m5.81 14.08c-.25.7-1.45 1.34-2.01 1.41-.51.07-1.15.1-1.85-.12-.43-.14-.98-.32-1.69-.63-2.97-1.28-4.91-4.29-5.06-4.49-.15-.2-1.21-1.61-1.21-3.07 0-1.46.77-2.18 1.04-2.48.27-.3.59-.38.79-.38.2 0 .4 0 .57.01.18.01.43-.07.67.51.25.6.84 2.07.92 2.22.07.15.12.33.02.53-.1.2-.15.33-.3.5-.15.17-.31.38-.45.51-.15.15-.3.31-.13.61.18.3.78 1.29 1.68 2.09 1.15 1.03 2.13 1.35 2.43 1.5.3.15.47.12.64-.07.17-.2.74-.86.94-1.16.2-.3.4-.25.67-.15.27.1 1.72.81 2.01.96.3.15.49.22.56.34.07.13.07.72-.18 1.42Z"/></svg> Join WhatsApp Group</a>
-  </section>
+${LOGIN_HERO_AND_CARD_HTML}
 
   <!-- 2. UNIFIED ACTIVATION KEY & PAYMENT TRACKING CENTER -->
   <section id="activationSection" class="panel">
@@ -496,15 +465,34 @@ async function copyKey(key){
 }
 
 function showView(){
-  $("publicWrap").classList.add("hidden");
-  $("adminShell").classList.add("hidden");
-  $("subdash").classList.add("hidden");
+  const pub = $("publicWrap");
+  const adm = $("adminShell");
+  const sub = $("subdash");
+  const bg = $("ulCyberBg");
+  pub.classList.add("hidden");
+  adm.classList.add("hidden");
+  sub.classList.add("hidden");
+  pub.classList.remove("ul-view-enter");
+  adm.classList.remove("ul-view-enter");
+  sub.classList.remove("ul-view-enter");
   if(role === "admin"){
-    $("adminShell").classList.remove("hidden");
+    document.body.classList.remove("ul-login-mode");
+    if(bg) bg.classList.add("hidden");
+    cleanupCyberLoginEffects();
+    adm.classList.remove("hidden");
+    adm.classList.add("ul-view-enter");
   }else if(role === "subadmin"){
-    $("subdash").classList.remove("hidden");
+    document.body.classList.remove("ul-login-mode");
+    if(bg) bg.classList.add("hidden");
+    cleanupCyberLoginEffects();
+    sub.classList.remove("hidden");
+    sub.classList.add("ul-view-enter");
   }else{
-    $("publicWrap").classList.remove("hidden");
+    document.body.classList.add("ul-login-mode");
+    if(bg) bg.classList.remove("hidden");
+    pub.classList.remove("hidden");
+    pub.classList.add("ul-view-enter");
+    initCyberLoginEffects();
   }
 }
 
@@ -515,6 +503,7 @@ function saveSession(t, r){
 }
 
 function logout(){
+  cleanupCyberLoginEffects();
   sessionStorage.clear();
   location.reload();
 }
@@ -522,34 +511,74 @@ function logout(){
 async function adminLogin(){
   const btn = $("adminLoginBtn");
   const msg = $("loginmsg");
-  const password = $("apass").value;
-  if(!password.trim()){ msg.textContent = "Enter admin password"; $("apass").focus(); return; }
-  if(btn) btn.disabled = true;
-  msg.textContent = "Signing in...";
+  const inp = $("apass");
+  const password = inp ? inp.value : "";
+  if(btn && btn.disabled) return;
+  if(!password.trim()){
+    setAuthMsgState(msg, "error", "Enter admin password");
+    setAuthBtnState(btn, "error", "Sign in as Admin");
+    if(inp) inp.focus();
+    return;
+  }
+  setAuthBtnState(btn, "loading", "Verifying Admin...");
+  setPortalScanningState(true, "VERIFYING ADMIN CREDENTIALS...");
+  setAuthMsgState(msg, "loading", "Authenticating with ULTRA LOADER server...");
   try{
     const d = await request("/admin/login", "POST", { password: password });
     if(!d.ok || !d.token) throw Error(d.error || "Login failed");
     saveSession(d.token, "admin");
-    msg.textContent = "";
+    setAuthBtnState(btn, "success", "Access Granted");
+    setPortalScanningState(false, "ACCESS GRANTED");
+    setAuthMsgState(msg, "success", "Authenticated. Loading Admin Dashboard...");
+    await new Promise(function(resolve){ setTimeout(resolve, 320); });
+    setAuthMsgState(msg, "", "");
+    setAuthBtnState(btn, "idle", "Sign in as Admin");
     await start();
   }catch(e){
-    msg.textContent = e.message || "Admin login failed";
-  }finally{
-    if(btn) btn.disabled = false;
+    setAuthBtnState(btn, "error", "Sign in as Admin");
+    setPortalScanningState(false, "AUTH GATEWAY READY");
+    setAuthMsgState(msg, "error", e.message || "Admin login failed");
   }
 }
 
 async function subLogin(){
-  const username = $("suser").value.trim();
-  const password = $("spass").value;
-  if(!username || !password){ alert("Enter subadmin username and password"); return; }
+  const btn = $("subLoginBtn");
+  const msg = $("subloginmsg");
+  const userEl = $("suser");
+  const passEl = $("spass");
+  const username = userEl ? userEl.value.trim() : "";
+  const password = passEl ? passEl.value : "";
+  if(btn && btn.disabled) return;
+  if(!username){
+    setAuthMsgState(msg, "error", "Enter subadmin username");
+    setAuthBtnState(btn, "error", "Subadmin Sign in");
+    if(userEl) userEl.focus();
+    return;
+  }
+  if(!password){
+    setAuthMsgState(msg, "error", "Enter subadmin password");
+    setAuthBtnState(btn, "error", "Subadmin Sign in");
+    if(passEl) passEl.focus();
+    return;
+  }
+  setAuthBtnState(btn, "loading", "Verifying Subadmin...");
+  setPortalScanningState(true, "VERIFYING SUBADMIN CREDENTIALS...");
+  setAuthMsgState(msg, "loading", "Authenticating Subadmin account...");
   try{
     const d = await request("/subadmin/login", "POST", { username: username, password: password });
     if(!d.ok || !d.token) throw Error(d.error || "Subadmin login failed");
     saveSession(d.token, "subadmin");
+    setAuthBtnState(btn, "success", "Access Granted");
+    setPortalScanningState(false, "ACCESS GRANTED");
+    setAuthMsgState(msg, "success", "Authenticated. Loading Subadmin Panel...");
+    await new Promise(function(resolve){ setTimeout(resolve, 320); });
+    setAuthMsgState(msg, "", "");
+    setAuthBtnState(btn, "idle", "Subadmin Sign in");
     await start();
   }catch(e){
-    alert(e.message || "Subadmin login failed");
+    setAuthBtnState(btn, "error", "Subadmin Sign in");
+    setPortalScanningState(false, "AUTH GATEWAY READY");
+    setAuthMsgState(msg, "error", e.message || "Subadmin login failed");
   }
 }
 
@@ -4441,10 +4470,13 @@ function renderUpiQrSvg(text){
   return "<svg xmlns='http://www.w3.org/2000/svg' width='220' height='220' viewBox='0 0 " + dim + " " + dim + "' shape-rendering='crispEdges'><rect width='100%' height='100%' fill='#ffffff'/><path d='" + path + "' fill='#000000'/></svg>";
 }
 
+${LOGIN_ANIMATION_JS}
+
 // Initial boot
 if(token && role){
   start().catch(function(e){ alert(e.message); logout(); });
 }else{
+  showView();
   ensurePublicConfig();
   loadCustomerApps();
   restoreActivePubOrder();

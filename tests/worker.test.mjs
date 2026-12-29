@@ -4102,6 +4102,159 @@ test("36. Workers AI Primary Provider, Optional Gemini Status, Selected Model Ex
   assert.equal(purged35.image_data, "");
 });
 
+test("37. Cyber Green 3D Login UI, Reduced Motion, Password Toggles & Admin/Subadmin Auth Flows", async () => {
+  const sqlite = new DatabaseSync(":memory:");
+  const env = makeEnv(sqlite);
+
+  const pageRes = await worker.fetch(new Request("https://worker.test/"), env);
+  assert.equal(pageRes.status, 200);
+  const html = await pageRes.text();
+
+  // Verify Cyber Green multi-layer login architecture & required interactive IDs
+  const requiredTokens = [
+    'id="ulCyberBg"',
+    'id="ulCyberGrid"',
+    'id="ulCyberCanvas"',
+    'id="ulLogoStage"',
+    'id="ulLogo3d"',
+    'id="ulLoginCardWrap"',
+    'id="ulMotionToggle"',
+    'id="tabAdminLogin"',
+    'id="tabSubadminLogin"',
+    'id="adminLoginPane"',
+    'id="subadminLoginPane"',
+    'id="apass"',
+    'id="adminLoginBtn"',
+    'id="loginmsg"',
+    'id="suser"',
+    'id="spass"',
+    'id="subLoginBtn"',
+    'id="subloginmsg"',
+    'id="openPublicBuyBtn"',
+    'id="loginJoinWaBtn"',
+    'toggleCyberPassword(\'apass\', this)',
+    'toggleCyberPassword(\'spass\', this)',
+    'switchLoginRole(\'admin\')',
+    'switchLoginRole(\'subadmin\')',
+    'prefers-reduced-motion: reduce',
+    'aria-selected="true"',
+    'aria-live="polite"',
+    '#00ff88',
+    '#030604',
+    'AUTH GATEWAY READY'
+  ];
+  for (const tok of requiredTokens) {
+    assert.ok(html.includes(tok), `Login UI HTML must include: ${tok}`);
+  }
+  assert.equal(/ULTRA\s+VPN|TRADING/i.test(html), false);
+
+  // Verify single <script> tag parses cleanly and exposes animation + auth functions
+  const scriptMatches = html.match(/<script>([\s\S]*?)<\/script>/g) || [];
+  assert.equal(scriptMatches.length, 1, "HTML must keep single inline <script> block");
+  const scriptBody = scriptMatches[0].slice("<script>".length, -"</script>".length);
+  new Function(scriptBody);
+  for (const fnName of [
+    "initCyberLoginEffects",
+    "cleanupCyberLoginEffects",
+    "switchLoginRole",
+    "toggleCyberPassword",
+    "setAuthBtnState",
+    "setAuthMsgState",
+    "adminLogin",
+    "subLogin"
+  ]) {
+    assert.ok(scriptBody.includes(`function ${fnName}(`), `Missing client function: ${fnName}`);
+  }
+
+  // Verify real Admin Login & invalid password handling
+  const badAdmin = await api(env, "/api/admin/login", {
+    method: "POST",
+    body: { password: "wrong-admin-password" }
+  });
+  assert.equal(badAdmin.status, 401);
+
+  const okAdmin = await api(env, "/api/admin/login", {
+    method: "POST",
+    body: { password: "admin-secret-password" }
+  });
+  assert.equal(okAdmin.status, 200);
+  assert.equal(okAdmin.data.ok, true);
+  assert.ok(okAdmin.data.token);
+  const adminToken = okAdmin.data.token;
+
+  // Create Subadmins in APPROVED, PENDING, REJECTED, and SUSPENDED states
+  await api(env, "/api/admin/subadmins", {
+    method: "POST",
+    token: adminToken,
+    body: { username: "cyber_sub_ok", password: "SubPassword123!" }
+  });
+  await api(env, "/api/admin/subadmins", {
+    method: "POST",
+    token: adminToken,
+    body: { username: "cyber_sub_susp", password: "SubPassword123!" }
+  });
+  sqlite.prepare("UPDATE subadmins SET active = 0, approval_status = 'SUSPENDED' WHERE username = ?").run("cyber_sub_susp");
+
+  await api(env, "/api/admin/subadmins", {
+    method: "POST",
+    token: adminToken,
+    body: { username: "cyber_sub_pend", password: "SubPassword123!" }
+  });
+  sqlite.prepare("UPDATE subadmins SET active = 0, approval_status = 'PENDING' WHERE username = ?").run("cyber_sub_pend");
+
+  await api(env, "/api/admin/subadmins", {
+    method: "POST",
+    token: adminToken,
+    body: { username: "cyber_sub_rej", password: "SubPassword123!" }
+  });
+  sqlite.prepare("UPDATE subadmins SET active = 0, approval_status = 'REJECTED', rejection_reason = 'Incomplete docs' WHERE username = ?").run("cyber_sub_rej");
+
+  // Subadmin invalid credentials -> 401
+  const badSub = await api(env, "/api/subadmin/login", {
+    method: "POST",
+    body: { username: "cyber_sub_ok", password: "wrong-password" }
+  });
+  assert.equal(badSub.status, 401);
+
+  // Subadmin status gating -> 403 for PENDING, REJECTED, SUSPENDED
+  const pendSub = await api(env, "/api/subadmin/login", {
+    method: "POST",
+    body: { username: "cyber_sub_pend", password: "SubPassword123!" }
+  });
+  assert.equal(pendSub.status, 403);
+  assert.match(pendSub.data.error, /pending/i);
+
+  const rejSub = await api(env, "/api/subadmin/login", {
+    method: "POST",
+    body: { username: "cyber_sub_rej", password: "SubPassword123!" }
+  });
+  assert.equal(rejSub.status, 403);
+  assert.match(rejSub.data.error, /rejected/i);
+
+  const suspSub = await api(env, "/api/subadmin/login", {
+    method: "POST",
+    body: { username: "cyber_sub_susp", password: "SubPassword123!" }
+  });
+  assert.equal(suspSub.status, 403);
+  assert.match(suspSub.data.error, /suspended/i);
+
+  // Approved Subadmin login succeeds and stays isolated from Admin-only endpoints
+  const okSub = await api(env, "/api/subadmin/login", {
+    method: "POST",
+    body: { username: "cyber_sub_ok", password: "SubPassword123!" }
+  });
+  assert.equal(okSub.status, 200);
+  assert.equal(okSub.data.ok, true);
+  assert.ok(okSub.data.token);
+
+  const subAdminAccessDenied = await api(env, "/api/admin/overview", { token: okSub.data.token });
+  assert.equal(subAdminAccessDenied.status, 401);
+
+  const adminOverviewOk = await api(env, "/api/admin/overview", { token: adminToken });
+  assert.equal(adminOverviewOk.status, 200);
+});
+
+
 
 
 
