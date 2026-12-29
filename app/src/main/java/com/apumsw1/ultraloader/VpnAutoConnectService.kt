@@ -174,8 +174,7 @@ class VpnAutoConnectService : AccessibilityService() {
         if (!VpnAutomationBridge.isArmed()) {
             if (event != null &&
                 PaymentSignalBridge.isArmed() &&
-                (eventPkg == PaymentPurchaseSupport.PACKAGE_PHONEPE ||
-                    eventPkg == PaymentPurchaseSupport.PACKAGE_GPAY)
+                eventPkg in PaymentPurchaseSupport.SUPPORTED_UPI_PACKAGES
             ) {
                 val now = SystemClock.elapsedRealtime()
                 if (now - lastPaymentScanAtMs >= 700L) {
@@ -890,11 +889,7 @@ class VpnAutoConnectService : AccessibilityService() {
                 rawText = combined,
                 expectedOrderId = PaymentSignalBridge.activeOrderId()
             ) ?: return
-            val source = if (expectedPkg == PaymentPurchaseSupport.PACKAGE_PHONEPE) {
-                "PHONEPE_SCREEN_SIGNAL"
-            } else {
-                "GPAY_SCREEN_SIGNAL"
-            }
+            val source = UpiPaymentHelper.screenSourceForPackage(expectedPkg)
             PaymentSignalBridge.recordSignal(
                 signal = classified.first,
                 source = source,

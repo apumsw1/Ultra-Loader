@@ -1,28 +1,42 @@
 package com.apumsw1.ultraloader
 
 import android.app.Activity
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
-import android.os.Build
+import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.util.Base64
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
+import com.google.zxing.BarcodeFormat
+import com.google.zxing.EncodeHintType
+import com.google.zxing.qrcode.QRCodeWriter
 import org.json.JSONObject
 import java.io.BufferedReader
+import java.io.ByteArrayOutputStream
 import java.io.InputStreamReader
 import java.net.HttpURLConnection
 import java.net.URL
@@ -35,6 +49,7 @@ class PackagePurchaseActivity : AppCompatActivity() {
         private const val REQ_UPI_PAY = 4201
         private const val PACKAGE_POLL_MS = 5000L
         private const val ORDER_STATUS_POLL_MS = 3000L
+        private const val MAX_UPLOAD_BYTES = 1_200_000
     }
 
     private val bgColor = 0xFF07111F.toInt()
@@ -67,27 +82,45 @@ class PackagePurchaseActivity : AppCompatActivity() {
     private var activeOrderId: String? = null
     private var currentOrder: PaymentOrderSnapshot? = null
     private var pendingSignalReportedForReturn = false
+    private var qrExpanded = false
+    private var renderedQrPayload: String? = null
+    private var uploadInProgress = false
 
     private lateinit var upiSubtitleText: TextView
     private lateinit var connectivityBanner: TextView
     private lateinit var syncBadge: TextView
     private lateinit var packageSelectionSection: LinearLayout
     private lateinit var packagesContainer: LinearLayout
-    private lateinit var phonePeButton: TextView
-    private lateinit var gpayButton: TextView
+    private val methodButtons = linkedMapOf<String, TextView>()
     private lateinit var upiPayeeNoticeText: TextView
     private lateinit var payButton: TextView
+    private lateinit var webCheckoutButton: TextView
     private lateinit var refreshPackagesButton: TextView
 
     private lateinit var orderStatusSection: LinearLayout
     private lateinit var orderSummaryText: TextView
     private lateinit var paymentStatusBadge: TextView
     private lateinit var clientSignalNotice: TextView
+    private lateinit var qrCodeCard: LinearLayout
+    private lateinit var qrImageView: ImageView
+    private lateinit var qrCaptionText: TextView
+    private lateinit var toggleQrButton: TextView
+    private lateinit var copyUpiIdButton: TextView
+    private lateinit var copyRemarkButton: TextView
+    private lateinit var uploadScreenshotButton: TextView
     private lateinit var issuedKeyBox: LinearLayout
     private lateinit var issuedKeyValueText: TextView
     private lateinit var copyAndReturnButton: TextView
     private lateinit var retryOrderButton: TextView
     private lateinit var newPurchaseButton: TextView
+
+    private val pickScreenshotLauncher = registerForActivityResult(
+        ActivityResultContracts.PickVisualMedia()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            uploadPaymentScreenshot(uri)
+        }
+    }
 
     private val packagePollRunnable = object : Runnable {
         override fun run() {
@@ -141,7 +174,9 @@ class PackagePurchaseActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        @Suppress("DEPRECATION")
         window.statusBarColor = bgColor
+        @Suppress("DEPRECATION")
         window.navigationBarColor = bgColor
         connectivityManager = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
 
@@ -263,10 +298,11 @@ class PackagePurchaseActivity : AppCompatActivity() {
     }
 
     private fun buildUi() {
+        val basePad = dp(16)
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(bgColor)
-            setPadding(dp(16), dp(16), dp(16), dp(24))
+            setPadding(basePad, basePad, basePad, dp(24))
         }
 
         val scroll = ScrollView(this).apply {
@@ -275,13 +311,26 @@ class PackagePurchaseActivity : AppCompatActivity() {
             addView(root)
         }
 
+        ViewCompat.setOnApplyWindowInsetsListener(scroll) { _, insets ->
+            val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
+            root.setPadding(
+                basePad + bars.left,
+                basePad + bars.top,
+                basePad + bars.right,
+                dp(24) + bars.bottom
+            )
+            insets
+        }
+
         val topBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
 
         val backBtn = makeActionButton("← BACK", roundedBg(panelColor, 10, cyan, 1), cyan).apply {
-            setPadding(dp(12), dp(8), dp(12), dp(8))
+            minHeight = dp(48)
+            minimumWidth = dp(48)
+            setPadding(dp(12), dp(10), dp(12), dp(10))
             setOnClickListener { finish() }
         }
 
@@ -315,7 +364,7 @@ class PackagePurchaseActivity : AppCompatActivity() {
 
         addSpace(root, 12)
 
-        // SECTION 1: LIVE PACKAGE SELECTION + UPI APP CHOICE
+        // SECTION 1: LIVE PACKAGE SELECTION + PAYMENT OPTIONS
         packageSelectionSection = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
         }
@@ -331,7 +380,8 @@ class PackagePurchaseActivity : AppCompatActivity() {
         )
         refreshPackagesButton = makeActionButton("REFRESH", roundedBg(panelColor, 8, cyan, 1), cyan).apply {
             textSize = 11f
-            setPadding(dp(10), dp(6), dp(10), dp(6))
+            minHeight = dp(48)
+            setPadding(dp(12), dp(8), dp(12), dp(8))
             setOnClickListener {
                 if (!isOnlineNow()) {
                     toast("Internet connection is required to refresh live packages")
@@ -353,36 +403,55 @@ class PackagePurchaseActivity : AppCompatActivity() {
         addSpace(packageSelectionSection, 16)
 
         packageSelectionSection.addView(
-            makeText("2. SELECT UPI PAYMENT APP", 13f, white, bold = true)
+            makeText("2. CHOOSE PAYMENT OPTION", 13f, white, bold = true)
         )
         addSpace(packageSelectionSection, 8)
 
-        val methodRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
+        val paymentOptions = listOf(
+            PaymentPurchaseSupport.METHOD_PHONEPE to "PhonePe",
+            PaymentPurchaseSupport.METHOD_GPAY to "Google Pay",
+            PaymentPurchaseSupport.METHOD_PAYTM to "Paytm",
+            PaymentPurchaseSupport.METHOD_BHIM to "BHIM UPI",
+            PaymentPurchaseSupport.METHOD_UPI_OTHER to "Other UPI Apps",
+            PaymentPurchaseSupport.METHOD_QR_OTHER_PHONE to "Scan UPI QR"
+        )
+
+        methodButtons.clear()
+        paymentOptions.chunked(2).forEachIndexed { rowIndex, rowItems ->
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply {
+                    if (rowIndex > 0) topMargin = dp(8)
+                }
+            }
+            rowItems.forEachIndexed { colIndex, (methodCode, label) ->
+                val btn = makeActionButton(
+                    label,
+                    roundedBg(panelColor, 12, 0xFF334E73.toInt(), 1),
+                    muted
+                ).apply {
+                    minHeight = dp(50)
+                    layoutParams = LinearLayout.LayoutParams(0, dp(50), 1f).apply {
+                        if (colIndex == 0) {
+                            setMargins(0, 0, dp(5), 0)
+                        } else {
+                            setMargins(dp(5), 0, 0, 0)
+                        }
+                    }
+                    setOnClickListener {
+                        selectedMethod = methodCode
+                        updateMethodStyles()
+                        updatePayButtonState()
+                    }
+                }
+                methodButtons[methodCode] = btn
+                row.addView(btn)
+            }
+            packageSelectionSection.addView(row)
         }
-        phonePeButton = makeActionButton("PhonePe", roundedBg(cardColor, 12, cyan, 2), white).apply {
-            layoutParams = LinearLayout.LayoutParams(0, dp(52), 1f).apply {
-                setMargins(0, 0, dp(6), 0)
-            }
-            setOnClickListener {
-                selectedMethod = PaymentPurchaseSupport.METHOD_PHONEPE
-                updateMethodStyles()
-                updatePayButtonState()
-            }
-        }
-        gpayButton = makeActionButton("Google Pay", roundedBg(panelColor, 12, 0xFF334E73.toInt(), 1), muted).apply {
-            layoutParams = LinearLayout.LayoutParams(0, dp(52), 1f).apply {
-                setMargins(dp(6), 0, 0, 0)
-            }
-            setOnClickListener {
-                selectedMethod = PaymentPurchaseSupport.METHOD_GPAY
-                updateMethodStyles()
-                updatePayButtonState()
-            }
-        }
-        methodRow.addView(phonePeButton)
-        methodRow.addView(gpayButton)
-        packageSelectionSection.addView(methodRow)
 
         addSpace(packageSelectionSection, 10)
 
@@ -396,10 +465,26 @@ class PackagePurchaseActivity : AppCompatActivity() {
         addSpace(packageSelectionSection, 14)
 
         payButton = makeActionButton("PAY NOW", gradientBg(0xFF068B5F.toInt(), 0xFF15C98E.toInt(), 12), white).apply {
+            minHeight = dp(54)
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(54))
             setOnClickListener { onPayClicked() }
         }
         packageSelectionSection.addView(payButton)
+
+        addSpace(packageSelectionSection, 10)
+
+        webCheckoutButton = makeActionButton(
+            "OPEN WEB CHECKOUT PORTAL",
+            roundedBg(panelColor, 12, 0xFF3B5A82.toInt(), 1),
+            cyan
+        ).apply {
+            minHeight = dp(48)
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(48))
+            setOnClickListener {
+                ActivationManager.openWebPurchaseFallback(this@PackagePurchaseActivity)
+            }
+        }
+        packageSelectionSection.addView(webCheckoutButton)
 
         addSpace(packageSelectionSection, 10)
 
@@ -421,7 +506,7 @@ class PackagePurchaseActivity : AppCompatActivity() {
 
         root.addView(packageSelectionSection)
 
-        // SECTION 2: ORDER STATUS & ADMIN VERIFICATION VIEW
+        // SECTION 2: ORDER STATUS, QR CODE, SCREENSHOT UPLOAD & ADMIN VERIFICATION VIEW
         orderStatusSection = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             visibility = View.GONE
@@ -443,6 +528,106 @@ class PackagePurchaseActivity : AppCompatActivity() {
 
         orderSummaryText = makeText("Loading order details...", 13f, white)
         orderStatusSection.addView(orderSummaryText)
+
+        addSpace(orderStatusSection, 10)
+
+        // Quick copy row for UPI ID & Unique Remark
+        val copyToolsRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+        }
+        copyUpiIdButton = makeActionButton("COPY UPI ID", roundedBg(cardColor, 10, 0xFF3A5B84.toInt(), 1), cyan).apply {
+            textSize = 12f
+            minHeight = dp(48)
+            layoutParams = LinearLayout.LayoutParams(0, dp(48), 1f).apply {
+                setMargins(0, 0, dp(5), 0)
+            }
+            setOnClickListener {
+                val upi = currentOrder?.recipientUpi.orEmpty()
+                if (upi.isNotBlank()) {
+                    copyToClipboard("UPI ID", upi)
+                    toast("UPI ID copied: $upi")
+                }
+            }
+        }
+        copyRemarkButton = makeActionButton("COPY REMARK", roundedBg(cardColor, 10, 0xFF3A5B84.toInt(), 1), cyan).apply {
+            textSize = 12f
+            minHeight = dp(48)
+            layoutParams = LinearLayout.LayoutParams(0, dp(48), 1f).apply {
+                setMargins(dp(5), 0, 0, 0)
+            }
+            setOnClickListener {
+                val remark = currentOrder?.uniqueRemark.orEmpty()
+                if (remark.isNotBlank()) {
+                    copyToClipboard("Payment Remark", remark)
+                    toast("Payment remark copied: $remark")
+                }
+            }
+        }
+        copyToolsRow.addView(copyUpiIdButton)
+        copyToolsRow.addView(copyRemarkButton)
+        orderStatusSection.addView(copyToolsRow)
+
+        addSpace(orderStatusSection, 10)
+
+        // Scannable QR card
+        qrCodeCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            visibility = View.GONE
+            setPadding(dp(14), dp(14), dp(14), dp(14))
+            background = roundedBg(white, 14, cyan, 2)
+        }
+        qrImageView = ImageView(this).apply {
+            contentDescription = "UPI Payment QR Code"
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            layoutParams = LinearLayout.LayoutParams(dp(220), dp(220))
+        }
+        qrCaptionText = makeText(
+            "Scan with PhonePe, Google Pay, Paytm, BHIM, or any UPI app",
+            12f,
+            0xFF102038.toInt(),
+            bold = true
+        ).apply {
+            gravity = Gravity.CENTER
+        }
+        qrCodeCard.addView(qrImageView)
+        addSpace(qrCodeCard, 8)
+        qrCodeCard.addView(qrCaptionText)
+        orderStatusSection.addView(qrCodeCard)
+
+        addSpace(orderStatusSection, 10)
+
+        toggleQrButton = makeActionButton("SHOW UPI QR CODE", roundedBg(cardColor, 10, cyan, 1), cyan).apply {
+            minHeight = dp(48)
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(48))
+            setOnClickListener {
+                qrExpanded = !qrExpanded
+                updateQrVisibility()
+            }
+        }
+        orderStatusSection.addView(toggleQrButton)
+
+        addSpace(orderStatusSection, 10)
+
+        uploadScreenshotButton = makeActionButton(
+            "UPLOAD PAYMENT SCREENSHOT",
+            gradientBg(0xFF0B6BD3.toInt(), 0xFF1EA7F5.toInt(), 10),
+            white
+        ).apply {
+            minHeight = dp(48)
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(48))
+            setOnClickListener {
+                if (!isOnlineNow()) {
+                    toast("Internet connection is required to upload screenshot")
+                    return@setOnClickListener
+                }
+                if (uploadInProgress) return@setOnClickListener
+                pickScreenshotLauncher.launch(
+                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                )
+            }
+        }
+        orderStatusSection.addView(uploadScreenshotButton)
 
         addSpace(orderStatusSection, 10)
 
@@ -470,6 +655,7 @@ class PackagePurchaseActivity : AppCompatActivity() {
         issuedKeyBox.addView(issuedKeyValueText)
         addSpace(issuedKeyBox, 12)
         copyAndReturnButton = makeActionButton("COPY KEY & GO TO ACTIVATION", gradientBg(0xFF087BEA.toInt(), 0xFF20B9F0.toInt(), 10), white).apply {
+            minHeight = dp(48)
             setOnClickListener {
                 val k = currentOrder?.activationKey.orEmpty()
                 if (k.isNotBlank()) {
@@ -493,21 +679,29 @@ class PackagePurchaseActivity : AppCompatActivity() {
         val orderButtonsRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
         }
-        retryOrderButton = makeActionButton("RE-OPEN UPI APP", roundedBg(cardColor, 10, cyan, 1), cyan).apply {
+        retryOrderButton = makeActionButton("OPEN UPI APP", roundedBg(cardColor, 10, cyan, 1), cyan).apply {
+            minHeight = dp(48)
             layoutParams = LinearLayout.LayoutParams(0, dp(48), 1f).apply {
                 setMargins(0, 0, dp(6), 0)
             }
             setOnClickListener {
-                val uri = currentOrder?.upiUri.orEmpty()
-                val method = currentOrder?.paymentMethod ?: selectedMethod
-                if (uri.isNotBlank() && isOnlineNow()) {
-                    launchUpiPaymentIntent(currentOrder!!.orderId, currentOrder!!.amount, method, uri)
+                val order = currentOrder
+                val uri = order?.upiUri.orEmpty()
+                val method = order?.paymentMethod ?: selectedMethod
+                if (order != null && uri.isNotBlank() && isOnlineNow()) {
+                    val launchMethod = if (UpiPaymentHelper.isDirectAppMethod(method)) {
+                        method
+                    } else {
+                        PaymentPurchaseSupport.METHOD_UPI_OTHER
+                    }
+                    launchUpiPaymentIntent(order.orderId, order.amount, launchMethod, uri)
                 } else {
                     toast("Create a new order or reconnect to internet first")
                 }
             }
         }
         newPurchaseButton = makeActionButton("START NEW ORDER", roundedBg(0xFF1D2C42.toInt(), 10, 0xFF476489.toInt(), 1), white).apply {
+            minHeight = dp(48)
             layoutParams = LinearLayout.LayoutParams(0, dp(48), 1f).apply {
                 setMargins(dp(6), 0, 0, 0)
             }
@@ -516,6 +710,8 @@ class PackagePurchaseActivity : AppCompatActivity() {
                 UpiPaymentHelper.clearActiveOrder(this@PackagePurchaseActivity)
                 activeOrderId = null
                 currentOrder = null
+                qrExpanded = false
+                renderedQrPayload = null
                 showPackageSelectionMode()
                 if (isOnlineNow()) {
                     fetchLivePackages(silent = false)
@@ -610,12 +806,16 @@ class PackagePurchaseActivity : AppCompatActivity() {
     }
 
     private fun updateMethodStyles() {
-        val isPhonePe = selectedMethod == PaymentPurchaseSupport.METHOD_PHONEPE
-        phonePeButton.background = roundedBg(if (isPhonePe) cardColor else panelColor, 12, if (isPhonePe) cyan else 0xFF334E73.toInt(), if (isPhonePe) 2 else 1)
-        phonePeButton.setTextColor(if (isPhonePe) cyan else muted)
-
-        gpayButton.background = roundedBg(if (!isPhonePe) cardColor else panelColor, 12, if (!isPhonePe) cyan else 0xFF334E73.toInt(), if (!isPhonePe) 2 else 1)
-        gpayButton.setTextColor(if (!isPhonePe) cyan else muted)
+        for ((methodCode, button) in methodButtons) {
+            val isSelected = methodCode == selectedMethod
+            button.background = roundedBg(
+                if (isSelected) cardColor else panelColor,
+                12,
+                if (isSelected) cyan else 0xFF334E73.toInt(),
+                if (isSelected) 2 else 1
+            )
+            button.setTextColor(if (isSelected) cyan else muted)
+        }
     }
 
     private fun updatePayButtonState() {
@@ -627,7 +827,12 @@ class PackagePurchaseActivity : AppCompatActivity() {
             !isOnline -> "OFFLINE — CHECKOUT DISABLED"
             !activeUpiConfigured || activeUpiId.isBlank() -> "UPI NOT CONFIGURED BY ADMIN"
             chosenPkg == null -> "SELECT A PACKAGE TO CONTINUE"
-            else -> "PAY ${chosenPkg.currencySymbol()}${chosenPkg.price} VIA ${if (selectedMethod == PaymentPurchaseSupport.METHOD_PHONEPE) "PHONEPE" else "GOOGLE PAY"}"
+            selectedMethod == PaymentPurchaseSupport.METHOD_QR_OTHER_PHONE ->
+                "SHOW UPI QR (${chosenPkg.currencySymbol()}${chosenPkg.price})"
+            selectedMethod == PaymentPurchaseSupport.METHOD_UPI_OTHER ->
+                "CHOOSE UPI APP (${chosenPkg.currencySymbol()}${chosenPkg.price})"
+            else ->
+                "PAY ${chosenPkg.currencySymbol()}${chosenPkg.price} VIA ${UpiPaymentHelper.methodDisplayName(selectedMethod).uppercase()}"
         }
     }
 
@@ -717,7 +922,6 @@ class PackagePurchaseActivity : AppCompatActivity() {
                     }
                     return@runOnUiThread
                 }
-                val versionChanged = parsed.version != currentVersion
                 currentVersion = parsed.version
                 activeUpiConfigured = parsed.upiConfigured
                 activeUpiId = parsed.upiId
@@ -737,11 +941,7 @@ class PackagePurchaseActivity : AppCompatActivity() {
                         "Receiver UPI ID is not configured on the server right now. Contact support or check back later."
                 }
                 syncBadge.text = "Synced live v${parsed.version} • ${parsed.packages.size} active package(s)"
-                if (versionChanged || packagesContainer.childCount == 0) {
-                    renderPackages()
-                } else {
-                    renderPackages()
-                }
+                renderPackages()
             }
         }
     }
@@ -755,11 +955,19 @@ class PackagePurchaseActivity : AppCompatActivity() {
             toast("Select a package first")
             return
         }
-        val targetAppPkg = UpiPaymentHelper.targetPackageForMethod(selectedMethod)
-        if (!UpiPaymentHelper.isPackageInstalled(this, targetAppPkg)) {
-            val appName = if (selectedMethod == PaymentPurchaseSupport.METHOD_PHONEPE) "PhonePe" else "Google Pay"
-            toast("$appName app is not installed on this phone")
-            return
+
+        if (selectedMethod == PaymentPurchaseSupport.METHOD_UPI_OTHER) {
+            if (!UpiPaymentHelper.hasAnyUpiAppInstalled(this)) {
+                toast("No UPI app detected. Use Scan UPI QR or Open Web Checkout Portal.")
+                return
+            }
+        } else if (UpiPaymentHelper.isDirectAppMethod(selectedMethod)) {
+            val targetAppPkg = UpiPaymentHelper.targetPackageForMethod(selectedMethod)
+            if (targetAppPkg.isNotBlank() && !UpiPaymentHelper.isPackageInstalled(this, targetAppPkg)) {
+                val appName = UpiPaymentHelper.methodDisplayName(selectedMethod)
+                toast("$appName is not installed. Try Other UPI Apps or Scan UPI QR.")
+                return
+            }
         }
 
         payButton.isEnabled = false
@@ -779,7 +987,7 @@ class PackagePurchaseActivity : AppCompatActivity() {
                 if (isFinishing || isDestroyed) return@runOnUiThread
                 updatePayButtonState()
                 val order = raw?.let { UpiPaymentHelper.parseOrderStatusJson(it) }
-                if (order == null || order.upiUri.isBlank()) {
+                if (order == null || (order.upiUri.isBlank() && order.qrPayload.isBlank())) {
                     val errMsg = try {
                         JSONObject(raw.orEmpty()).optString("error", "")
                     } catch (_: Exception) {
@@ -792,10 +1000,14 @@ class PackagePurchaseActivity : AppCompatActivity() {
 
                 activeOrderId = order.orderId
                 currentOrder = order
+                qrExpanded = order.paymentMethod == PaymentPurchaseSupport.METHOD_QR_OTHER_PHONE
                 UpiPaymentHelper.saveActiveOrder(this, order.orderId, order.paymentMethod)
                 showOrderStatusMode()
                 renderOrderStatus(order)
-                launchUpiPaymentIntent(order.orderId, order.amount, order.paymentMethod, order.upiUri)
+
+                if (UpiPaymentHelper.isDirectAppMethod(order.paymentMethod) && order.upiUri.isNotBlank()) {
+                    launchUpiPaymentIntent(order.orderId, order.amount, order.paymentMethod, order.upiUri)
+                }
             }
         }
     }
@@ -810,10 +1022,17 @@ class PackagePurchaseActivity : AppCompatActivity() {
         PaymentSignalBridge.arm(orderId = orderId, expectedAmount = amount, method = paymentMethod)
         try {
             val intent = UpiPaymentHelper.buildSafeUpiIntent(upiUri, paymentMethod)
-            startActivityForResult(intent, REQ_UPI_PAY)
+            if (paymentMethod.equals(PaymentPurchaseSupport.METHOD_UPI_OTHER, ignoreCase = true)) {
+                val chooser = Intent.createChooser(intent, "Choose UPI App")
+                startActivityForResult(chooser, REQ_UPI_PAY)
+            } else {
+                startActivityForResult(intent, REQ_UPI_PAY)
+            }
         } catch (_: Exception) {
             PaymentSignalBridge.disarm()
-            toast("Unable to open selected UPI app")
+            toast("Unable to open selected UPI app. Use Scan UPI QR below.")
+            qrExpanded = true
+            updateQrVisibility()
         }
     }
 
@@ -861,6 +1080,127 @@ class PackagePurchaseActivity : AppCompatActivity() {
         }
     }
 
+    private fun uploadPaymentScreenshot(uri: Uri) {
+        val orderId = activeOrderId ?: currentOrder?.orderId ?: return
+        uploadInProgress = true
+        uploadScreenshotButton.isEnabled = false
+        uploadScreenshotButton.text = "UPLOADING SCREENSHOT..."
+
+        val deviceId = ActivationManager.getStableDeviceId(this)
+        executor.execute {
+            val encoded = encodeImageForUpload(uri)
+            if (encoded == null) {
+                runOnUiThread {
+                    if (isFinishing || isDestroyed) return@runOnUiThread
+                    uploadInProgress = false
+                    uploadScreenshotButton.isEnabled = true
+                    uploadScreenshotButton.text = "UPLOAD PAYMENT SCREENSHOT"
+                    toast("Could not read selected image file")
+                }
+                return@execute
+            }
+
+            val payload = JSONObject()
+                .put("orderId", orderId)
+                .put("deviceId", deviceId)
+                .put("imageBase64", encoded)
+                .toString()
+
+            val raw = httpPost("${PaymentPurchaseSupport.BASE_API_URL}/api/payments/upload", payload)
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                uploadInProgress = false
+                uploadScreenshotButton.isEnabled = true
+                uploadScreenshotButton.text = "UPLOAD PAYMENT SCREENSHOT"
+
+                val parsed = raw?.let { UpiPaymentHelper.parseOrderStatusJson(it) }
+                val err = try {
+                    JSONObject(raw.orEmpty()).optString("error", "")
+                } catch (_: Exception) {
+                    ""
+                }
+
+                if (parsed != null && err.isBlank()) {
+                    currentOrder = parsed
+                    renderOrderStatus(parsed)
+                    toast("Payment screenshot submitted for verification")
+                } else {
+                    toast(err.ifBlank { "Screenshot upload failed. Check connection and try again." })
+                }
+            }
+        }
+    }
+
+    private fun encodeImageForUpload(uri: Uri): String? {
+        return try {
+            val rawBytes = contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: return null
+            if (rawBytes.isEmpty()) return null
+            val uploadBytes = if (rawBytes.size <= MAX_UPLOAD_BYTES) {
+                rawBytes
+            } else {
+                val bmp = BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size) ?: return null
+                val out = ByteArrayOutputStream()
+                var quality = 85
+                bmp.compress(Bitmap.CompressFormat.JPEG, quality, out)
+                while (out.size() > MAX_UPLOAD_BYTES && quality > 40) {
+                    out.reset()
+                    quality -= 15
+                    bmp.compress(Bitmap.CompressFormat.JPEG, quality, out)
+                }
+                bmp.recycle()
+                out.toByteArray()
+            }
+            "data:image/jpeg;base64," + Base64.encodeToString(uploadBytes, Base64.NO_WRAP)
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun updateQrVisibility() {
+        val payload = currentOrder?.let { it.qrPayload.ifBlank { it.upiUri } }.orEmpty()
+        val hasQr = payload.isNotBlank() && currentOrder?.paymentStatus != "Successful"
+        toggleQrButton.visibility = if (hasQr) View.VISIBLE else View.GONE
+        if (hasQr && qrExpanded) {
+            if (renderedQrPayload != payload) {
+                val bmp = generateQrBitmap(payload, dp(220).coerceAtLeast(420))
+                if (bmp != null) {
+                    qrImageView.setImageBitmap(bmp)
+                    renderedQrPayload = payload
+                }
+            }
+            val sym = if (currentOrder?.currency.equals("USD", ignoreCase = true)) "$" else "₹"
+            qrCaptionText.text = "Scan to pay $sym${currentOrder?.amount ?: 0} • Remark: ${currentOrder?.uniqueRemark.orEmpty()}"
+            qrCodeCard.visibility = View.VISIBLE
+            toggleQrButton.text = "HIDE UPI QR CODE"
+        } else {
+            qrCodeCard.visibility = View.GONE
+            toggleQrButton.text = "SHOW UPI QR CODE"
+        }
+    }
+
+    private fun generateQrBitmap(content: String, sizePx: Int): Bitmap? {
+        return try {
+            val hints = mapOf(
+                EncodeHintType.MARGIN to 1
+            )
+            val matrix = QRCodeWriter().encode(content, BarcodeFormat.QR_CODE, sizePx, sizePx, hints)
+            val w = matrix.width
+            val h = matrix.height
+            val pixels = IntArray(w * h)
+            for (y in 0 until h) {
+                val offset = y * w
+                for (x in 0 until w) {
+                    pixels[offset + x] = if (matrix[x, y]) Color.BLACK else Color.WHITE
+                }
+            }
+            Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).apply {
+                setPixels(pixels, 0, w, 0, 0, w, h)
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     private fun renderOrderStatus(order: PaymentOrderSnapshot) {
         val sym = if (order.currency.equals("USD", ignoreCase = true)) "$" else "₹"
         orderSummaryText.text = buildString {
@@ -874,12 +1214,16 @@ class PackagePurchaseActivity : AppCompatActivity() {
                 appendLine("Unique Payment Remark: ${order.uniqueRemark}")
             }
             val recvNameLabel = if (order.recipientName.isNotBlank()) order.recipientName else "UPI NAME VERIFICATION UNAVAILABLE"
-            appendLine("Method: ${order.paymentMethod} → ${order.recipientUpi} ($recvNameLabel)")
+            appendLine("Method: ${UpiPaymentHelper.methodDisplayName(order.paymentMethod)} → ${order.recipientUpi} ($recvNameLabel)")
             if (order.upiTxnRef.isNotBlank()) {
                 appendLine("Ref/UTR: ${order.upiTxnRef}")
             }
             append("Activation Status: ${order.activationStatus}")
         }
+
+        copyUpiIdButton.visibility = if (order.recipientUpi.isNotBlank()) View.VISIBLE else View.GONE
+        copyRemarkButton.visibility = if (order.uniqueRemark.isNotBlank()) View.VISIBLE else View.GONE
+        updateQrVisibility()
 
         when {
             order.paymentStatus == "Successful" -> {
@@ -904,6 +1248,7 @@ class PackagePurchaseActivity : AppCompatActivity() {
                     )
                 }
                 retryOrderButton.visibility = View.GONE
+                uploadScreenshotButton.visibility = View.GONE
             }
             order.paymentStatus == "Cancelled" -> {
                 paymentStatusBadge.text = "● PAYMENT STATUS: CANCELLED"
@@ -911,10 +1256,11 @@ class PackagePurchaseActivity : AppCompatActivity() {
                 paymentStatusBadge.background = roundedBg(0xFF292010.toInt(), 10, amber, 1)
 
                 clientSignalNotice.text =
-                    "Detected Signal: Cancelled (${order.clientSignalSource.ifBlank { "UPI_INTENT" }}). No key issued. Tap Re-open UPI App or Start New Order."
+                    "Detected Signal: Cancelled (${order.clientSignalSource.ifBlank { "UPI_INTENT" }}). No key issued. Tap Open UPI App or Start New Order."
                 clientSignalNotice.setTextColor(amber)
                 issuedKeyBox.visibility = View.GONE
                 retryOrderButton.visibility = View.VISIBLE
+                uploadScreenshotButton.visibility = View.GONE
             }
             order.paymentStatus == "Failed" -> {
                 paymentStatusBadge.text = "● PAYMENT STATUS: FAILED"
@@ -922,10 +1268,11 @@ class PackagePurchaseActivity : AppCompatActivity() {
                 paymentStatusBadge.background = roundedBg(0xFF2B111C.toInt(), 10, red, 1)
 
                 clientSignalNotice.text =
-                    "Detected Signal: Failed (${order.clientSignalSource.ifBlank { "UPI_INTENT" }}). No key issued. Tap Re-open UPI App or Start New Order."
+                    "Detected Signal: Failed (${order.clientSignalSource.ifBlank { "UPI_INTENT" }}). No key issued. Tap Open UPI App or Start New Order."
                 clientSignalNotice.setTextColor(red)
                 issuedKeyBox.visibility = View.GONE
                 retryOrderButton.visibility = View.VISIBLE
+                uploadScreenshotButton.visibility = View.GONE
             }
             else -> {
                 paymentStatusBadge.text = "● PAYMENT STATUS: PENDING ADMIN CONFIRMATION"
@@ -936,12 +1283,21 @@ class PackagePurchaseActivity : AppCompatActivity() {
                     PaymentPurchaseSupport.SIGNAL_DETECTED_SUCCESS ->
                         "Detected Client Signal: SUCCESS (${order.clientSignalSource}). Note: Phone screen/notification detection is NOT bank verification — your order stays Pending until Main Admin confirms receipt on ${order.recipientUpi} and generates your key."
                     else ->
-                        "Awaiting UPI completion & Main Admin confirmation on ${order.recipientUpi}. Keep this screen open or check back anytime."
+                        "Pay using your chosen UPI app or scan the QR code above, then upload your screenshot or await Main Admin confirmation on ${order.recipientUpi}."
                 }
                 clientSignalNotice.setTextColor(cyan)
                 issuedKeyBox.visibility = View.GONE
                 retryOrderButton.visibility = View.VISIBLE
+                uploadScreenshotButton.visibility = View.VISIBLE
             }
+        }
+    }
+
+    private fun copyToClipboard(label: String, value: String) {
+        try {
+            val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
+            cm.setPrimaryClip(ClipData.newPlainText(label, value))
+        } catch (_: Exception) {
         }
     }
 

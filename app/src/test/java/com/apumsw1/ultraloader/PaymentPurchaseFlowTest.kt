@@ -270,4 +270,56 @@ class PaymentPurchaseFlowTest {
         assertEquals("UL-CONFIRMEDKEY123", ActivationManager.consumePendingPurchasedKey(context))
         assertNull(ActivationManager.peekPendingPurchasedKey(context))
     }
+
+    @Test
+    fun supportsPaytmBhimOtherUpiAndQrPaymentMethods() {
+        assertEquals(
+            PaymentPurchaseSupport.PACKAGE_PAYTM,
+            UpiPaymentHelper.targetPackageForMethod(PaymentPurchaseSupport.METHOD_PAYTM)
+        )
+        assertEquals(
+            PaymentPurchaseSupport.PACKAGE_BHIM,
+            UpiPaymentHelper.targetPackageForMethod(PaymentPurchaseSupport.METHOD_BHIM)
+        )
+        assertEquals(
+            "",
+            UpiPaymentHelper.targetPackageForMethod(PaymentPurchaseSupport.METHOD_UPI_OTHER)
+        )
+        assertEquals(
+            "",
+            UpiPaymentHelper.targetPackageForMethod(PaymentPurchaseSupport.METHOD_QR_OTHER_PHONE)
+        )
+
+        assertTrue(UpiPaymentHelper.isDirectAppMethod(PaymentPurchaseSupport.METHOD_PAYTM))
+        assertTrue(UpiPaymentHelper.isDirectAppMethod(PaymentPurchaseSupport.METHOD_BHIM))
+        assertTrue(UpiPaymentHelper.isDirectAppMethod(PaymentPurchaseSupport.METHOD_UPI_OTHER))
+        assertFalse(UpiPaymentHelper.isDirectAppMethod(PaymentPurchaseSupport.METHOD_QR_OTHER_PHONE))
+
+        val otherIntent = UpiPaymentHelper.buildSafeUpiIntent(
+            "upi://pay?pa=merchant@okicici&am=200",
+            PaymentPurchaseSupport.METHOD_UPI_OTHER
+        )
+        assertNull(otherIntent.`package`)
+
+        val paytmIntent = UpiPaymentHelper.buildSafeUpiIntent(
+            "upi://pay?pa=merchant@okicici&am=200",
+            PaymentPurchaseSupport.METHOD_PAYTM
+        )
+        assertEquals(PaymentPurchaseSupport.PACKAGE_PAYTM, paytmIntent.`package`)
+
+        val paytmSignal = UpiPaymentHelper.classifyUpiTextSignal(
+            pkg = PaymentPurchaseSupport.PACKAGE_PAYTM,
+            rawText = "Money sent ₹200. UTR: 556677889900"
+        )
+        assertNotNull(paytmSignal)
+        assertEquals(PaymentPurchaseSupport.SIGNAL_DETECTED_SUCCESS, paytmSignal!!.first)
+        assertEquals("556677889900", paytmSignal.third)
+
+        val bhimSignal = UpiPaymentHelper.classifyUpiTextSignal(
+            pkg = PaymentPurchaseSupport.PACKAGE_BHIM,
+            rawText = "Transaction failed for ₹200"
+        )
+        assertNotNull(bhimSignal)
+        assertEquals(PaymentPurchaseSupport.SIGNAL_FAILED, bhimSignal!!.first)
+    }
 }

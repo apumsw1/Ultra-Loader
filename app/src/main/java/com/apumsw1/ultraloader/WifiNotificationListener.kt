@@ -684,11 +684,7 @@ class WifiNotificationListener : NotificationListenerService() {
                 rawText = combined,
                 expectedOrderId = PaymentSignalBridge.activeOrderId()
             ) ?: return
-            val source = if (sbn.packageName == PaymentPurchaseSupport.PACKAGE_PHONEPE) {
-                "PHONEPE_NOTIFICATION"
-            } else {
-                "GPAY_NOTIFICATION"
-            }
+            val source = UpiPaymentHelper.notificationSourceForPackage(sbn.packageName)
             PaymentSignalBridge.recordSignal(
                 signal = classified.first,
                 source = source,

@@ -11,10 +11,25 @@ import java.util.Locale
 
 object PaymentPurchaseSupport {
     const val BASE_API_URL = "https://ultra-loader.ultraloader.workers.dev"
+    const val WEB_CHECKOUT_URL = "https://ultra-loader.ultraloader.workers.dev"
     const val PACKAGE_PHONEPE = "com.phonepe.app"
     const val PACKAGE_GPAY = "com.google.android.apps.nbu.paisa.user"
+    const val PACKAGE_PAYTM = "net.one97.paytm"
+    const val PACKAGE_BHIM = "in.org.npci.upiapp"
+
     const val METHOD_PHONEPE = "PHONEPE"
     const val METHOD_GPAY = "GPAY"
+    const val METHOD_PAYTM = "PAYTM"
+    const val METHOD_BHIM = "BHIM"
+    const val METHOD_UPI_OTHER = "UPI_OTHER"
+    const val METHOD_QR_OTHER_PHONE = "QR_OTHER_PHONE"
+
+    val SUPPORTED_UPI_PACKAGES = setOf(
+        PACKAGE_PHONEPE,
+        PACKAGE_GPAY,
+        PACKAGE_PAYTM,
+        PACKAGE_BHIM
+    )
 
     const val SIGNAL_DETECTED_SUCCESS = "DETECTED_SUCCESS"
     const val SIGNAL_PENDING = "PENDING"
@@ -72,7 +87,8 @@ data class PaymentOrderSnapshot(
     val adminConfirmed: Boolean,
     val awaitingAdminConfirmation: Boolean,
     val activationKey: String?,
-    val upiUri: String
+    val upiUri: String,
+    val qrPayload: String = ""
 )
 
 data class DetectedPaymentSignal(
@@ -269,7 +285,8 @@ object UpiPaymentHelper {
                 adminConfirmed = obj.optBoolean("adminConfirmed", false),
                 awaitingAdminConfirmation = obj.optBoolean("awaitingAdminConfirmation", true),
                 activationKey = rawKey.trim().takeIf { it.isNotBlank() && it != "null" },
-                upiUri = obj.optString("upiUri", "")
+                upiUri = obj.optString("upiUri", ""),
+                qrPayload = obj.optString("qrPayload", obj.optString("upiUri", ""))
             )
         } catch (_: Exception) {
             null
@@ -331,7 +348,7 @@ object UpiPaymentHelper {
         rawText: String,
         expectedOrderId: String? = null
     ): Triple<String, String, String>? {
-        if (pkg != PaymentPurchaseSupport.PACKAGE_PHONEPE && pkg != PaymentPurchaseSupport.PACKAGE_GPAY) {
+        if (pkg !in PaymentPurchaseSupport.SUPPORTED_UPI_PACKAGES) {
             return null
         }
         val cleanText = rawText.trim()
@@ -417,11 +434,67 @@ object UpiPaymentHelper {
         }
     }
 
+    fun hasAnyUpiAppInstalled(context: Context): Boolean {
+        return try {
+            val probe = Intent(Intent.ACTION_VIEW, Uri.parse("upi://pay"))
+            val matches = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                context.packageManager.queryIntentActivities(
+                    probe,
+                    PackageManager.ResolveInfoFlags.of(0L)
+                )
+            } else {
+                @Suppress("DEPRECATION")
+                context.packageManager.queryIntentActivities(probe, 0)
+            }
+            matches.isNotEmpty()
+        } catch (_: Exception) {
+            false
+        }
+    }
+
     fun targetPackageForMethod(paymentMethod: String): String {
         return when (paymentMethod.trim().uppercase(Locale.US)) {
             PaymentPurchaseSupport.METHOD_PHONEPE -> PaymentPurchaseSupport.PACKAGE_PHONEPE
             PaymentPurchaseSupport.METHOD_GPAY -> PaymentPurchaseSupport.PACKAGE_GPAY
+            PaymentPurchaseSupport.METHOD_PAYTM -> PaymentPurchaseSupport.PACKAGE_PAYTM
+            PaymentPurchaseSupport.METHOD_BHIM -> PaymentPurchaseSupport.PACKAGE_BHIM
             else -> ""
+        }
+    }
+
+    fun methodDisplayName(paymentMethod: String): String {
+        return when (paymentMethod.trim().uppercase(Locale.US)) {
+            PaymentPurchaseSupport.METHOD_PHONEPE -> "PhonePe"
+            PaymentPurchaseSupport.METHOD_GPAY -> "Google Pay"
+            PaymentPurchaseSupport.METHOD_PAYTM -> "Paytm"
+            PaymentPurchaseSupport.METHOD_BHIM -> "BHIM UPI"
+            PaymentPurchaseSupport.METHOD_UPI_OTHER -> "Other UPI App"
+            PaymentPurchaseSupport.METHOD_QR_OTHER_PHONE -> "Scan QR Code"
+            else -> "UPI App"
+        }
+    }
+
+    fun isDirectAppMethod(paymentMethod: String): Boolean {
+        return !paymentMethod.trim().equals(PaymentPurchaseSupport.METHOD_QR_OTHER_PHONE, ignoreCase = true)
+    }
+
+    fun notificationSourceForPackage(pkg: String): String {
+        return when (pkg) {
+            PaymentPurchaseSupport.PACKAGE_PHONEPE -> "PHONEPE_NOTIFICATION"
+            PaymentPurchaseSupport.PACKAGE_GPAY -> "GPAY_NOTIFICATION"
+            PaymentPurchaseSupport.PACKAGE_PAYTM -> "PAYTM_NOTIFICATION"
+            PaymentPurchaseSupport.PACKAGE_BHIM -> "BHIM_NOTIFICATION"
+            else -> "UPI_NOTIFICATION"
+        }
+    }
+
+    fun screenSourceForPackage(pkg: String): String {
+        return when (pkg) {
+            PaymentPurchaseSupport.PACKAGE_PHONEPE -> "PHONEPE_SCREEN_SIGNAL"
+            PaymentPurchaseSupport.PACKAGE_GPAY -> "GPAY_SCREEN_SIGNAL"
+            PaymentPurchaseSupport.PACKAGE_PAYTM -> "PAYTM_SCREEN_SIGNAL"
+            PaymentPurchaseSupport.PACKAGE_BHIM -> "BHIM_SCREEN_SIGNAL"
+            else -> "UPI_SCREEN_SIGNAL"
         }
     }
 
